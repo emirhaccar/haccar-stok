@@ -48,17 +48,19 @@ ws_toplar = sh.worksheet("toplar")
 ws_sevkiyat = sh.worksheet("sevkiyatlar")
 
 def tablo_cek(ws, kolonlar):
-    veri = ws.get_all_records()
-    if not veri:
+    # Ham metin olarak çekip sayı dönüşümünü kendimiz kontrol ediyoruz (TR yerel ayar hatasını önler)
+    tum_satirlar = ws.get_all_values()
+    if len(tum_satirlar) <= 1:
         return pd.DataFrame(columns=kolonlar)
-    df = pd.DataFrame(veri)
+    basliklar = tum_satirlar[0]
+    df = pd.DataFrame(tum_satirlar[1:], columns=basliklar)
     for k in kolonlar:
         if k not in df.columns:
             df[k] = ""
     return df
 
 def sayi_temizle(val):
-    """Tablodan veya kullanıcıdan gelen sayıyı bozmadan float'a çevirir."""
+    """Hem Türkçe virgüllü ('68,10') hem noktalı ('68.10') sayıları hatasız float yapar."""
     try:
         if pd.isna(val) or str(val).strip() == "":
             return 0.0
@@ -73,8 +75,11 @@ def sayi_temizle(val):
     except Exception:
         return 0.0
 
+def tr_sayi_yaz(val):
+    """Türkçe Google E-Tablo'nun binlik ayırıcı sanmaması için sayıyı virgüllü metin olarak yazar."""
+    return f"{sayi_temizle(val):.2f}".replace(".", ",")
+
 def ocr_sayi_duzelt(val, max_makul=250.0):
-    """Sadece AI fiş okumasında virgül unutulursa (örn. 6810 -> 68.10) düzeltir."""
     num = sayi_temizle(val)
     if num >= max_makul:
         num = round(num / 100.0, 2)
@@ -194,7 +199,6 @@ df_sevkiyat = tablo_cek(ws_sevkiyat, ["id", "fis_no", "tarih", "firma", "renk_no
 
 st.title("🧵 Haccar Tekstil | Stok & Sevkiyat")
 
-# Kalıcı Başarı Bildirimi (Sayfa yenilense bile kaybolmaz)
 if "basari_mesaji" in st.session_state:
     st.success(st.session_state["basari_mesaji"])
     st.toast(st.session_state["basari_mesaji"], icon="✅")
@@ -274,9 +278,9 @@ with tab1:
             else:
                 with st.spinner("Google Sheets'e kaydediliyor..."):
                     if df_kartela.empty or secili_renk_no not in df_kartela["renk_no"].astype(str).values:
-                        ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad], value_input_option="RAW")
+                        ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad], value_input_option="USER_ENTERED")
                     if eslesen.empty:
-                        ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="RAW")
+                        ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="USER_ENTERED")
                     son_id = int(pd.to_numeric(df_toplar["id"]).max()) if not df_toplar.empty else 0
                     yeni_satirlar = []
                     eklenen_sayisi = 0
@@ -286,8 +290,8 @@ with tab1:
                         if mt_val > 0:
                             son_id += 1
                             eklenen_sayisi += 1
-                            yeni_satirlar.append([son_id, secili_renk_no, b_ad, b_kod, mt_val, kg_val, "Depoda"])
-                    ws_toplar.append_rows(yeni_satirlar, value_input_option="RAW")
+                            yeni_satirlar.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), "Depoda"])
+                    ws_toplar.append_rows(yeni_satirlar, value_input_option="USER_ENTERED")
                 del st.session_state["okunan_fis"]
                 st.session_state["basari_mesaji"] = f"✅ Başarıyla stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
                 st.rerun()
@@ -319,7 +323,7 @@ with tab2:
                     else:
                         sec_r = m_kartela.split(" | ")[0].strip()
                         yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
-                        ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", round(m_mt, 2), round(m_kg, 2), "Depoda"], value_input_option="RAW")
+                        ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda"], value_input_option="USER_ENTERED")
                         st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) başarıyla stoğa eklendi!"
                         st.rerun()
 
@@ -407,13 +411,13 @@ with tab2:
                         str(r["renk_no"]).strip(),
                         str(r["boyahane"] if pd.notna(r["boyahane"]) else "").strip(),
                         str(r["boyahane_kodu"] if pd.notna(r["boyahane_kodu"]) else "").strip(),
-                        sayi_temizle(r["metre"]),
-                        sayi_temizle(r["kg"]),
+                        tr_sayi_yaz(r["metre"]),
+                        tr_sayi_yaz(r["kg"]),
                         str(r["durum"]).strip()
                     ])
 
                 ws_toplar.clear()
-                ws_toplar.update("A1", satirlar_listesi, value_input_option="RAW")
+                ws_toplar.update("A1", satirlar_listesi, value_input_option="USER_ENTERED")
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
@@ -474,19 +478,19 @@ with tab3:
                                 svk_kg = round(float(satir["kg"]) * oran, 2)
                                 kalan_mt = round(float(satir["metre"]) - svk_mt, 2)
                                 kalan_kg = round(float(satir["kg"]) - svk_kg, 2)
-                                guncellenecek_hucreler.append(gspread.Cell(satir_no, 5, kalan_mt))
-                                guncellenecek_hucreler.append(gspread.Cell(satir_no, 6, kalan_kg))
+                                guncellenecek_hucreler.append(gspread.Cell(satir_no, 5, tr_sayi_yaz(kalan_mt)))
+                                guncellenecek_hucreler.append(gspread.Cell(satir_no, 6, tr_sayi_yaz(kalan_kg)))
                             else:
                                 svk_mt = float(satir["metre"])
                                 svk_kg = float(satir["kg"])
                                 guncellenecek_hucreler.append(gspread.Cell(satir_no, 7, "Sevk Edildi"))
 
                             son_svk_id += 1
-                            svk_rows.append([son_svk_id, fis_no, tarih, firma, satir["renk_no"], svk_mt, svk_kg])
+                            svk_rows.append([son_svk_id, fis_no, tarih, firma, satir["renk_no"], tr_sayi_yaz(svk_mt), tr_sayi_yaz(svk_kg)])
 
                         if guncellenecek_hucreler:
-                            ws_toplar.update_cells(guncellenecek_hucreler)
-                        ws_sevkiyat.append_rows(svk_rows, value_input_option="RAW")
+                            ws_toplar.update_cells(guncellenecek_hucreler, value_input_option="USER_ENTERED")
+                        ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
                     st.session_state["basari_mesaji"] = f"✅ Sevkiyat ({fis_no}) tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
                     st.rerun()
 
@@ -555,7 +559,7 @@ with tab6:
                 if not df_kartela.empty and r_no.strip() in df_kartela["renk_no"].astype(str).values:
                     st.error("Bu Renk No zaten kayıtlı!")
                 else:
-                    ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip()], value_input_option="RAW")
+                    ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip()], value_input_option="USER_ENTERED")
                     st.session_state["basari_mesaji"] = f"✅ {r_no.strip()} - {k_ad.strip()} kartelaya eklendi!"
                     st.rerun()
     with c2:
