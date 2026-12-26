@@ -41,8 +41,8 @@ st.markdown("""
         height: 44px !important;
         min-height: 44px !important;
         font-size: 14px !important;
-        padding-left: 6px !important;
-        padding-right: 6px !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
         white-space: nowrap !important;
         width: 100% !important;
     }
@@ -63,9 +63,9 @@ st.markdown("""
         font-size: 15px !important;
         font-weight: 500 !important;
     }
-    /* Mobilde 2'li buton satırlarının ekrana tam %48-%48 sığmasını sağla */
+    /* Mobilde yalnızca 2'li buton satırlarının ekrana tam %48-%48 sığmasını sağla (input satırlarını ezme) */
     @media (max-width: 768px) {
-        div[data-testid="stHorizontalBlock"]:has(button),
+        div[data-testid="stHorizontalBlock"]:has(button):not(:has(input)):not(:has(div[data-baseweb="select"])),
         div[data-testid="stHorizontalBlock"]:has(iframe) {
             display: flex !important;
             flex-direction: row !important;
@@ -74,7 +74,7 @@ st.markdown("""
             gap: 8px !important;
             width: 100% !important;
         }
-        div[data-testid="stHorizontalBlock"]:has(button) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(button):not(:has(input)):not(:has(div[data-baseweb="select"])) > div[data-testid="stColumn"],
         div[data-testid="stHorizontalBlock"]:has(iframe) > div[data-testid="stColumn"] {
             flex: 1 1 48% !important;
             width: 48% !important;
@@ -1307,29 +1307,24 @@ elif aktif_sekme == SEKMELER[1]:
         if df_kartela.empty:
             st.warning("Önce 'Özet, Kartela & Müşteriler' sekmesinden en az bir kartela kartı oluşturun.")
         else:
-            mc1, mc2, mc3, mc4, mc5 = st.columns([2, 1.5, 1, 1, 1])
             kartela_secenekleri = df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")"
-            with mc1:
-                m_kartela = st.selectbox("Kalite & Renk Seç", kartela_secenekleri, key="manuel_k")
-            with mc2:
-                m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş", key="manuel_b")
-            with mc3:
+            m_kartela = st.selectbox("Kalite & Renk Seç", kartela_secenekleri, key="manuel_k")
+            m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş", key="manuel_b")
+            mc_mt, mc_kg = st.columns(2)
+            with mc_mt:
                 m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f", key="manuel_mt")
-            with mc4:
+            with mc_kg:
                 m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f", key="manuel_kg")
-            with mc5:
-                st.write("")
-                st.write("")
-                if st.button("Topu Ekle", type="primary", use_container_width=True):
-                    if m_mt <= 0:
-                        st.error("Metre 0'dan büyük olmalı.")
-                    else:
-                        sec_r = m_kartela.split(" | ")[0].strip()
-                        yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
-                        ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda"], value_input_option="USER_ENTERED")
-                        onbellegi_temizle()
-                        st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) başarıyla stoğa eklendi!"
-                        st.rerun()
+            if st.button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True, key="btn_manuel_top_ekle"):
+                if m_mt <= 0:
+                    st.error("Metre 0'dan büyük olmalı.")
+                else:
+                    sec_r = m_kartela.split(" | ")[0].strip()
+                    yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
+                    ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda"], value_input_option="USER_ENTERED")
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) başarıyla stoğa eklendi!"
+                    st.rerun()
 
     if df_toplar.empty:
         st.info("Henüz kayıtlı top bulunmuyor.")
