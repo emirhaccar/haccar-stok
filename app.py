@@ -1068,29 +1068,11 @@ if "son_sevkiyat_wa" in st.session_state:
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
 if aktif_sekme == SEKMELER[0]:
     st.subheader("📸 Fotoğraftan Çeki Listesi İçeri Al")
-    kaynak_secimi = st.radio(
-        "Fotoğraf Kaynağı",
-        ["📁 Galeriden / Dosyadan Seç", "📷 Kamerayla Şimdi Çek"],
-        horizontal=True,
-        key="fis_foto_kaynak"
-    )
-
-    yuklenen_foto = None
-    if kaynak_secimi == "📁 Galeriden / Dosyadan Seç":
-        yuklenen_foto = st.file_uploader(
-            "Boyahane çeki listesi fotoğrafını seçin",
-            type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
-            key="fis_uploader"
-        )
-    else:
-        yuklenen_foto = st.camera_input("Fişin fotoğrafını çekin", key="fis_kamera")
-
+    yuklenen_foto = st.file_uploader("Boyahane çeki listesi fotoğrafını çek veya galeriden seç")
     if yuklenen_foto is not None:
-        foto_bytes = yuklenen_foto.getvalue()
-        st.image(foto_bytes, caption="Seçilen Fiş", width=260)
-        if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary", use_container_width=True):
+        if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary"):
             with st.spinner("Yapay zeka fişteki barkod, metre ve kiloları okuyor..."):
-                st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(foto_bytes)
+                st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(yuklenen_foto.getvalue())
 
     if "okunan_fis" in st.session_state:
         fis = st.session_state["okunan_fis"]
