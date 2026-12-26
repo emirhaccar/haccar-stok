@@ -5,6 +5,7 @@ from datetime import datetime
 import io
 import json
 import os
+import re
 import time
 import base64
 import urllib.request
@@ -139,6 +140,18 @@ def tum_verileri_yukle():
 def onbellegi_temizle():
     tum_verileri_yukle.clear()
 
+def sonraki_fis_no_getir(df_sevkiyat):
+    """1001'den başlayarak sıradaki boş fiş numarasını üretir."""
+    en_yuksek = 1000
+    if not df_sevkiyat.empty and "fis_no" in df_sevkiyat.columns:
+        for val in df_sevkiyat["fis_no"].dropna().astype(str):
+            temiz = val.strip()
+            if temiz.isdigit():
+                num = int(temiz)
+                if num > en_yuksek:
+                    en_yuksek = num
+    return str(en_yuksek + 1)
+
 def sayi_temizle(val):
     try:
         if pd.isna(val) or str(val).strip() == "":
@@ -184,7 +197,7 @@ def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Mü�
         return yeni_ad, True
     return secim.strip(), False
 
-# --- 3. 3 SÜTUN × 5 KOLON (25'Lİ BLOKLAR HALİNDE 75 TOP/SAYFA) & SABİT LOGOLU PDF OLUŞTURUCU ---
+# --- 3. SADE TASARIMLI, DİNAMİK YAZI BOYUTLU & SABİT LOGOLU PDF OLUŞTURUCU ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -206,27 +219,62 @@ def font_hazirla():
             continue
     return None
 
-@st.cache_resource
-def sabit_logo_getir():
+def sabit_logo_stream_getir():
+    """Uygulama dizinindeki logo dosyasını PIL ile RGB JPEG olarak hazırlar (önbellek kilidi olmadan)."""
     uygulama_dizini = os.path.dirname(os.path.abspath(__file__))
-    for dosya_adi in ["logo.png", "logo.jpg", "logo.jpeg", "LOGO.png", "LOGO.jpg"]:
-        tam_yol = os.path.join(uygulama_dizini, dosya_adi)
-        if os.path.exists(tam_yol):
-            with open(tam_yol, "rb") as f:
-                return f.read()
-        if os.path.exists(dosya_adi):
-            with open(dosya_adi, "rb") as f:
-                return f.read()
-    return None
+    aranacak_dizinler = [uygulama_dizini, os.getcwd(), "."]
+    aday_isimler = ["logo.jpg", "logo.png", "logo.jpeg", "LOGO.jpg", "LOGO.png", "LOGO.jpeg"]
 
-def metin_sigdir(pdf, metin, max_genislik):
-    """Metin hücre genişliğinden büyükse sonunu kesip nokta koyar."""
+    bulunan_yol = None
+    for dizin in aranacak_dizinler:
+        if not os.path.isdir(dizin):
+            continue
+        mevcut_dosyalar = os.listdir(dizin)
+        for aday in aday_isimler:
+            if aday in mevcut_dosyalar:
+                bulunan_yol = os.path.join(dizin, aday)
+                break
+        if bulunan_yol:
+            break
+        # Büyük/küçük harf farkı varsa yakala
+        for f_name in mevcut_dosyalar:
+            if f_name.lower().startswith("logo.") and f_name.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                bulunan_yol = os.path.join(dizin, f_name)
+                break
+        if bulunan_yol:
+            break
+
+    if not bulunan_yol or not os.path.exists(bulunan_yol):
+        return None
+
+    try:
+        img = Image.open(bulunan_yol)
+        if img.mode in ("RGBA", "P", "LA"):
+            arka_plan = Image.new("RGB", img.size, (255, 255, 255))
+            if img.mode == "P":
+                img = img.convert("RGBA")
+            arka_plan.paste(img, mask=img.split()[-1])
+            img = arka_plan
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=92)
+        buf.seek(0)
+        return buf
+    except Exception:
+        return None
+
+def sigan_hucre_yaz(pdf, font_adi, genislik, yukseklik, metin, hiza="L", border=0, baz_boyut=6.8, min_boyut=3.6):
+    """Metin hücre genişliğinden büyükse kesmek yerine yazı boyutunu tam sığacak kadar küçültür."""
     s = str(metin)
-    if pdf.get_string_width(s) <= max_genislik - 1.2:
-        return s
-    while len(s) > 1 and pdf.get_string_width(s + ".") > max_genislik - 1.2:
-        s = s[:-1]
-    return s + "."
+    boyut = baz_boyut
+    pdf.set_font(font_adi, "", boyut)
+    hedef_genislik = genislik - 0.8
+    while boyut > min_boyut and pdf.get_string_width(s) > hedef_genislik:
+        boyut -= 0.25
+        pdf.set_font(font_adi, "", boyut)
+    pdf.cell(genislik, yukseklik, s, border=border, align=hiza)
 
 def pdf_olustur(kalemler_df, fis_no, firma, tarih):
     font_path = font_hazirla()
@@ -244,12 +292,10 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
         tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
         tr_temizle = lambda s: str(s).translate(tr_map)
 
-    sabit_logo = sabit_logo_getir()
-
     def antet_ciz():
-        if sabit_logo is not None:
-            img_stream = io.BytesIO(sabit_logo)
-            pdf.image(img_stream, x=6, y=7, w=42)
+        logo_buf = sabit_logo_stream_getir()
+        if logo_buf is not None:
+            pdf.image(logo_buf, x=6, y=6, w=45)
         else:
             pdf.set_xy(6, 9)
             pdf.set_font(font_adi, "B", 13)
@@ -262,30 +308,30 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
         pdf.set_font(font_adi, "", 8.5)
         pdf.cell(94, 5, tr_temizle(f"Fiş No: {fis_no}   |   Tarih: {tarih}"), ln=True, align="R")
 
+        pdf.set_draw_color(180, 180, 180)
         pdf.set_xy(6, 26)
         pdf.set_font(font_adi, "B", 9.5)
-        pdf.cell(198, 6, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+        pdf.cell(198, 6.5, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
 
     antet_ciz()
 
-    # A4 Genişlik: 210mm -> Sol/Sağ 6mm marj -> 198mm kullanılabilir alan
-    # 3 Ana Sütun x 64mm = 192mm + 2 x 3mm ara boşluk = 198mm
-    # Her ana sütun kendi içinde 5 kolona ayrılır:
-    # 1. No (6mm) | 2. Kalite (17mm) | 3. Renk (20mm) | 4. Mt (11mm) | 5. Kg (10mm) = 64mm
-    blok_x_koordinatlari = [6.0, 73.0, 140.0]
-    kolon_genislikleri = [6.0, 17.0, 20.0, 11.0, 10.0]
+    # 3 Sade Sütun Bloğu (Sol: 6mm, Orta: 74mm, Sağ: 142mm)
+    # Her blok 62mm genişliğinde ve kendi içinde 5 kolona ayrılır:
+    # 1. No (5.5mm) | 2. Kalite (16.5mm) | 3. Renk (20.0mm) | 4. Mt (10.5mm) | 5. Kg (9.5mm) = 62.0mm
+    blok_x_koordinatlari = [6.0, 74.0, 142.0]
+    kolon_genislikleri = [5.5, 16.5, 20.0, 10.5, 9.5]
     kolon_basliklari = ["No", "Kalite", "Renk", "Mt", "Kg"]
     kolon_hizalari = ["C", "L", "L", "R", "R"]
-    satir_yuksekligi = 5.6
+    satir_yuksekligi = 5.7
     baslik_yuksekligi = 6.2
     blok_satir_kapasitesi = 25  # Önce 1-25 Sol, sonra 26-50 Orta, sonra 51-75 Sağ
 
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
-        pdf.set_fill_color(235, 235, 235)
+        pdf.set_draw_color(120, 120, 120)
         pdf.set_font(font_adi, "B", 6.8)
         for i in range(5):
-            pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border=1, align=kolon_hizalari[i], fill=True)
+            pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border="TB", align=kolon_hizalari[i])
 
     kayitlar = []
     for idx, (_, row) in enumerate(kalemler_df.iterrows(), start=1):
@@ -304,7 +350,7 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
 
     toplam_top = len(kayitlar)
     sayfa_basi_kapasite = blok_satir_kapasitesi * 3  # 75 top / sayfa
-    tablo_ust_y = 34.5
+    tablo_ust_y = 35.0
 
     for sayfa_baslangic in range(0, max(toplam_top, 1), sayfa_basi_kapasite):
         if sayfa_baslangic > 0:
@@ -314,17 +360,16 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
         sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
         dilim_adedi = len(sayfa_dilimi)
 
-        # Kaç blok gerekiyorsa (1-25 -> 1 blok, 26-50 -> 2 blok, 51-75 -> 3 blok) başlıklarını çiz
         gereken_blok = max(1, min(3, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
         for b_idx in range(gereken_blok):
             blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
 
-        pdf.set_font(font_adi, "", 6.4)
+        pdf.set_draw_color(228, 228, 228)
         max_satir_bu_sayfada = 0
 
         for i, item in enumerate(sayfa_dilimi):
-            blok_no = i // blok_satir_kapasitesi      # 0..24 -> 0 (Sol), 25..49 -> 1 (Orta), 50..74 -> 2 (Sağ)
-            satir_no = i % blok_satir_kapasitesi      # 0..24
+            blok_no = i // blok_satir_kapasitesi      # 0..24 -> Sol, 25..49 -> Orta, 50..74 -> Sağ
+            satir_no = i % blok_satir_kapasitesi
             if satir_no + 1 > max_satir_bu_sayfada:
                 max_satir_bu_sayfada = satir_no + 1
 
@@ -334,11 +379,19 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
             pdf.set_xy(x_cur, y_cur)
             for k_idx in range(5):
                 hucre_metni = tr_temizle(item[k_idx])
-                if k_idx in (1, 2):
-                    hucre_metni = metin_sigdir(pdf, hucre_metni, kolon_genislikleri[k_idx])
-                pdf.cell(kolon_genislikleri[k_idx], satir_yuksekligi, hucre_metni, border=1, align=kolon_hizalari[k_idx])
+                sigan_hucre_yaz(
+                    pdf,
+                    font_adi=font_adi,
+                    genislik=kolon_genislikleri[k_idx],
+                    yukseklik=satir_yuksekligi,
+                    metin=hucre_metni,
+                    hiza=kolon_hizalari[k_idx],
+                    border="B",
+                    baz_boyut=6.6,
+                    min_boyut=3.5
+                )
 
-        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 4
+        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 5
 
     # Alt Kumaş Toplamı ve Genel Toplam Alanı
     grup = kalemler_df.groupby("Kalite Adı", as_index=False).agg(
@@ -352,6 +405,7 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
         antet_ciz()
         son_y = 36
 
+    pdf.set_draw_color(140, 140, 140)
     pdf.set_xy(6, son_y)
     pdf.set_font(font_adi, "B", 9)
     pdf.cell(198, 6, tr_temizle("Kumaş Toplamı"), ln=True)
@@ -503,7 +557,7 @@ with tab1:
                     df_musteriler, df_sevkiyat, key_prefix="direkt", etiket="Müşteri / Firma Seçin (İlk 2 harfi yazın)"
                 )
             with dc2:
-                direkt_fis_no = st.text_input("Sevkiyat Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="direkt_fis")
+                direkt_fis_no = st.text_input("Sevkiyat Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="direkt_fis")
 
         buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
         if st.button(buton_etiketi, type="primary", use_container_width=True):
@@ -549,7 +603,7 @@ with tab1:
                 onbellegi_temizle()
                 del st.session_state["okunan_fis"]
                 if islem_yonu.startswith("🚚"):
-                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma}' firmasına sevk edildi! 'Çeki Listesi' sekmesinden görüntüleyebilirsiniz."
+                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma}' firmasına (Fiş No: {direkt_fis_no.strip()}) sevk edildi!"
                 else:
                     st.session_state["basari_mesaji"] = f"✅ Başarıyla stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
                 st.rerun()
@@ -705,7 +759,7 @@ with tab3:
                     df_musteriler, df_sevkiyat, key_prefix="svk", etiket="1. Müşteri / Firma (İlk 2 harfi yazın)"
                 )
             with c2:
-                fis_no = st.text_input("Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="svk_fis_no")
+                fis_no = st.text_input("Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="svk_fis_no")
 
             sc1, sc2 = st.columns(2)
             with sc1:
@@ -799,13 +853,13 @@ with tab3:
                                 guncellenecek_hucreler.append(gspread.Cell(satir_no, 7, "Sevk Edildi"))
 
                             son_svk_id += 1
-                            svk_rows.append([son_svk_id, fis_no, tarih, firma, satir["renk_no"], tr_sayi_yaz(svk_mt), tr_sayi_yaz(svk_kg)])
+                            svk_rows.append([son_svk_id, fis_no.strip(), tarih, firma, satir["renk_no"], tr_sayi_yaz(svk_mt), tr_sayi_yaz(svk_kg)])
 
                         if guncellenecek_hucreler:
                             ws_toplar.update_cells(guncellenecek_hucreler, value_input_option="USER_ENTERED")
                         ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
                     onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat ({fis_no} → {firma}) tamamlandı! 'Çeki Listesi' sekmesinden ön izleyebilir, kaydedebilir veya paylaşabilirsiniz."
+                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) tamamlandı! 'Çeki Listesi' sekmesinden ön izleyebilir, kaydedebilir veya paylaşabilirsiniz."
                     st.rerun()
 
 # === SEKME 4: ÇEKİ LİSTESİ ===
@@ -847,7 +901,7 @@ with tab4:
 
         arama_metni = st.text_input(
             "🔍 Çeki Listesi Ara (Müşteri adı, kumaş kalitesi, renk no veya fiş no yazın)",
-            placeholder="Örn: İpekyol, Tafta, 5321, SVK-...",
+            placeholder="Örn: İpekyol, Tafta, 5321, 1001...",
             key="ceki_arama"
         )
 
@@ -876,7 +930,7 @@ with tab4:
                 selection_mode="single-row",
                 column_config={
                     "Tarih": st.column_config.DateColumn("Tarih", format="DD.MM.YYYY", width="small"),
-                    "Fiş No": st.column_config.TextColumn("Fiş No", width="medium"),
+                    "Fiş No": st.column_config.TextColumn("Fiş No", width="small"),
                     "Müşteri / Firma": st.column_config.TextColumn("Müşteri / Firma", width="medium"),
                     "Kumaşlar": st.column_config.TextColumn("Kumaşlar", width="large"),
                     "Top": st.column_config.NumberColumn("Top", format="%d", width="small"),
