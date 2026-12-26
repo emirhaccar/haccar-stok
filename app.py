@@ -24,9 +24,9 @@ st.set_page_config(page_title="Haccar Tekstil | Stok & Sevkiyat", layout="wide")
 st.markdown("""
 <style>
     div[data-testid="stDataEditor"] td, div[data-testid="stDataFrame"] td {
-        padding-top: 8px !important;
-        padding-bottom: 8px !important;
-        font-size: 15px !important;
+        padding-top: 6px !important;
+        padding-bottom: 6px !important;
+        font-size: 14px !important;
     }
     button[kind="primary"], button[kind="secondary"] {
         min-height: 46px !important;
@@ -135,7 +135,6 @@ def tum_verileri_yukle():
                     df = pd.DataFrame(columns=kolonlar)
                 else:
                     basliklar = tum_satirlar[0]
-                    # Satır uzunluklarını başlığa göre dengele
                     veri_satirlari = [
                         r + [""] * (len(basliklar) - len(r)) if len(r) < len(basliklar) else r[:len(basliklar)]
                         for r in tum_satirlar[1:]
@@ -569,7 +568,6 @@ def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mes
             const byteArray = new Uint8Array(byteNumbers);
             const file = new File([byteArray], {guvenli_dosya}, {{ type: 'application/pdf' }});
 
-            // Masaüstünde doğrudan numaralı WhatsApp sohbetini aç; mobilde dosya paylaşımını destekliyorsa paylaş
             const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
             if (isMobile && navigator.canShare && navigator.canShare({{ files: [file] }})) {{
                 await navigator.share({{
@@ -615,7 +613,6 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
     if not silinecek_svk_satirlari:
         return 0
 
-    # Toplar tablosunu çek ve iade edilecek topları güncelle
     tum_toplar = ws_toplar.get_all_values()
     iade_edilen_top_sayisi = 0
 
@@ -633,12 +630,10 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
             svk_kg = sayi_temizle(svk_r[kg_kolon_idx]) if len(svk_r) > kg_kolon_idx else 0.0
 
             eslesti = False
-            # 1. Öncelik: Doğrudan top_id ile eşleştir
             if hedef_top_id:
                 for t_r in top_satirlar:
                     if str(t_r[0]).strip() == hedef_top_id:
                         if str(t_r[6]).strip() == "Depoda":
-                            # Parça kesim yapılmışsa kesilen metreyi mevcut topa geri ekle
                             yeni_mt = round(sayi_temizle(t_r[4]) + svk_mt, 2)
                             yeni_kg = round(sayi_temizle(t_r[5]) + svk_kg, 2)
                             t_r[4] = tr_sayi_yaz(yeni_mt)
@@ -649,7 +644,6 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
                         iade_edilen_top_sayisi += 1
                         break
 
-            # 2. Öncelik (Eski kayıtlar için): Renk + Metre + Kilo ile 'Sevk Edildi' topu bul
             if not eslesti:
                 for t_r in top_satirlar:
                     if (
@@ -663,7 +657,6 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
                         iade_edilen_top_sayisi += 1
                         break
 
-            # 3. Öncelik: Eşleşen kayıt bulunamazsa yeni top olarak stoğa geri aç
             if not eslesti and svk_mt > 0:
                 mevcut_idler = [int(r[0]) for r in top_satirlar if str(r[0]).strip().isdigit()]
                 yeni_id = (max(mevcut_idler) + 1) if mevcut_idler else 1
@@ -693,7 +686,7 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
     Bu bir boyahane / fason kumaş çeki listesi fotoğrafıdır. Fotoğraf yan veya ters çekilmiş olabilir, önce metni doğru yöne çevirerek dikkatlice oku.
     Sadece aşağıdaki JSON formatında yanıt ver, başka açıklama yazma:
     {
-      "boyahane": "Fişi kesen boyahane veya fason firma adı (NOT: 'HACCAR TEKSTİL' malın sahibi/müşteridir, onu boyahane olarak YAZMA! Başlıkta başka boyahane adı okunmuyorsa 'Fason Boyahane' yaz)",
+      "boyahane": "Fişi kesen boyahane veya fason firma adı (NOT: 'HACCAR TEKSTİL' malın sahibi/müşteridir, onu boyahane olarak YAZMA! Eğer fişte 'Acarer' geçiyorsa VEYA kumaş/renk bilgisi 'Abraham Saten' / 'Petrol' gibi Acarer Boyahanesi çeki listesi şablonundaysa mutlaka 'Acarer Boyahanesi' yaz. Başlıkta başka boyahane adı okunmuyorsa 'Fason Boyahane' yaz)",
       "kumas_cinsi": "Fişte yazan kumaş cinsi / kalitesi",
       "boyahane_renk_kodu": "Fişte yazan renk-varyant adı ve kodu",
       "toplar": [
@@ -712,6 +705,14 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
         config=types.GenerateContentConfig(response_mime_type="application/json")
     )
     veri = json.loads(resp.text)
+
+    # İşletme Kuralı: Abraham Saten / Petrol şablonu her zaman Acarer Boyahanesi'ne aittir
+    kumas_kontrol = tr_kucuk(veri.get("kumas_cinsi", ""))
+    renk_kontrol = tr_kucuk(veri.get("boyahane_renk_kodu", ""))
+    boyahane_kontrol = tr_kucuk(veri.get("boyahane", ""))
+    if ("abraham" in kumas_kontrol or "petrol" in renk_kontrol or "acarer" in boyahane_kontrol):
+        veri["boyahane"] = "Acarer Boyahanesi"
+
     for t in veri.get("toplar", []):
         t["metre"] = ocr_sayi_duzelt(t.get("metre", 0), max_makul=250.0)
         t["kg"] = ocr_sayi_duzelt(t.get("kg", 0), max_makul=120.0)
@@ -1096,22 +1097,45 @@ with tab3:
             else:
                 filtrelenmis_stok = kalite_stok.copy()
 
-            st.markdown("#### 4. Sevk Edilecek Topları Tablodan İşaretleyin")
-            tumunu_sec = st.checkbox("Listelenen tüm topları seç", key="svk_tumunu_sec")
+            st.markdown("#### 4. Sevk Edilecek Topları Seçin")
+            filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}"
+            mevcut_idler_listesi = pd.to_numeric(filtrelenmis_stok["id"]).astype(int).tolist()
 
-            secim_tablosu = pd.DataFrame({
-                "Seç": [tumunu_sec] * len(filtrelenmis_stok),
-                "Top ID": pd.to_numeric(filtrelenmis_stok["id"]).astype(int).values,
-                "Renk No": filtrelenmis_stok["renk_no"].values,
-                "Metre (mt)": filtrelenmis_stok["metre"].values,
-                "Kilo (kg)": filtrelenmis_stok["kg"].values,
-                "Boyahane": filtrelenmis_stok["boyahane"].values,
-            })
+            # Filtre değiştiyse veya tablo ilk kez yükleniyorsa session_state'i sıfırla
+            if st.session_state.get("svk_aktif_filtre") != filtre_anahtari or set(st.session_state.get("svk_tablo_df", pd.DataFrame()).get("Top ID", [])) != set(mevcut_idler_listesi):
+                st.session_state["svk_aktif_filtre"] = filtre_anahtari
+                st.session_state["svk_tumunu_sec_chk"] = False
+                st.session_state["svk_tablo_df"] = pd.DataFrame({
+                    "Seç": [False] * len(filtrelenmis_stok),
+                    "Top ID": mevcut_idler_listesi,
+                    "Renk No": filtrelenmis_stok["renk_no"].values,
+                    "Metre (mt)": filtrelenmis_stok["metre"].values,
+                    "Kilo (kg)": filtrelenmis_stok["kg"].values,
+                    "Boyahane": filtrelenmis_stok["boyahane"].values,
+                })
+
+            def tumunu_sec_degisti():
+                durum = st.session_state["svk_tumunu_sec_chk"]
+                df_tmp = st.session_state["svk_tablo_df"].copy()
+                df_tmp["Seç"] = durum
+                st.session_state["svk_tablo_df"] = df_tmp
+                if "svk_editor_widget" in st.session_state:
+                    del st.session_state["svk_editor_widget"]
+
+            st.checkbox(
+                f"Listelenen tüm topları seç ({len(mevcut_idler_listesi)} top)",
+                key="svk_tumunu_sec_chk",
+                on_change=tumunu_sec_degisti
+            )
+
+            # Daha kompakt yükseklik (satır başına 34px + 38px başlık, maksimum 255px)
+            kompakt_yukseklik = min(255, max(110, 38 + len(st.session_state["svk_tablo_df"]) * 34))
 
             duzenlenen_secim = st.data_editor(
-                secim_tablosu,
+                st.session_state["svk_tablo_df"],
                 use_container_width=True,
                 hide_index=True,
+                height=kompakt_yukseklik,
                 disabled=["Top ID", "Renk No", "Metre (mt)", "Kilo (kg)", "Boyahane"],
                 column_config={
                     "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
@@ -1119,9 +1143,9 @@ with tab3:
                     "Renk No": st.column_config.TextColumn("Renk", width="small"),
                     "Metre (mt)": st.column_config.NumberColumn("Metre", format="%.2f", width="small"),
                     "Kilo (kg)": st.column_config.NumberColumn("Kilo", format="%.2f", width="small"),
-                    "Boyahane": st.column_config.TextColumn("Kaynak", width="medium"),
+                    "Boyahane": st.column_config.TextColumn("Boyahane", width="medium"),
                 },
-                key=f"svk_tablo_{sec_svk_kalite}_{sec_svk_renk}_{tumunu_sec}"
+                key="svk_editor_widget"
             )
 
             secili_satirlar = duzenlenen_secim[duzenlenen_secim["Seç"] == True]
@@ -1188,6 +1212,9 @@ with tab3:
                         ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
 
                     onbellegi_temizle()
+                    if "svk_aktif_filtre" in st.session_state:
+                        del st.session_state["svk_aktif_filtre"]
+
                     ceki_df_anlik = pd.DataFrame(pdf_satirlari)
                     pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, fis_no.strip(), firma, tarih)
                     guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma]).strip()
@@ -1321,7 +1348,6 @@ with tab4:
                 if st.button("🗑️ Çeki Listesini İptal Et / Sil", use_container_width=True, key="btn_iptal_tetik"):
                     st.session_state["iptal_onay_fis"] = sec_fis_no
 
-            # İptal / Silme Uyarı ve Onay Kutusu
             if st.session_state.get("iptal_onay_fis") == sec_fis_no:
                 st.warning(
                     f"⚠️ **Dikkat:** **{sec_fis_no}** numaralı çeki listesini iptal edip sildiğinizde, "
