@@ -6,3 +6,5 @@ gspread
 google-auth
 google-genai
 Pillow
+google-api-python-client
+
