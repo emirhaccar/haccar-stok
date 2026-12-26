@@ -152,7 +152,7 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
     - Virgüllü sayıları noktalı ondalık sayıya çevir (örneğin 29,20 -> 29.20).
     """
     resp = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=[img, prompt],
         config=types.GenerateContentConfig(response_mime_type="application/json")
     )
