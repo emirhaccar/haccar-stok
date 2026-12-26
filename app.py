@@ -6,6 +6,7 @@ import io
 import json
 import os
 import time
+import math
 import base64
 import urllib.request
 from PIL import Image
@@ -93,7 +94,6 @@ def pdf_drive_kaydet(pdf_bytes, dosya_adi):
         yeni_klasor = drive_service.files().create(body=klasor_meta, fields="id").execute()
         klasor_id = yeni_klasor.get("id")
 
-    # Aynı isimde dosya varsa güncelle, yoksa yeni oluştur
     dosya_sorgu = f"name='{dosya_adi}' and '{klasor_id}' in parents and trashed=false"
     mevcut_dosyalar = drive_service.files().list(q=dosya_sorgu, spaces="drive", fields="files(id)").execute().get("files", [])
 
@@ -185,7 +185,7 @@ def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Mü�
         return yeni_ad, True
     return secim.strip(), False
 
-# --- 3. TÜRKÇE KARAKTER DESTEKLİ & LOGOLU PDF OLUŞTURUCU ---
+# --- 3. 3 SÜTUNLU (60+ TOP KAPASİTELİ) & SABİT LOGOLU PDF OLUŞTURUCU ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -207,16 +207,23 @@ def font_hazirla():
             continue
     return None
 
-def sabit_logo_bul():
+@st.cache_resource
+def sabit_logo_getir():
+    uygulama_dizini = os.path.dirname(os.path.abspath(__file__))
     for dosya_adi in ["logo.png", "logo.jpg", "logo.jpeg", "LOGO.png", "LOGO.jpg"]:
+        tam_yol = os.path.join(uygulama_dizini, dosya_adi)
+        if os.path.exists(tam_yol):
+            with open(tam_yol, "rb") as f:
+                return f.read()
         if os.path.exists(dosya_adi):
             with open(dosya_adi, "rb") as f:
                 return f.read()
     return None
 
-def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
+def pdf_olustur(kalemler_df, fis_no, firma, tarih):
     font_path = font_hazirla()
-    pdf = FPDF()
+    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
     if font_path:
@@ -229,68 +236,125 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
         tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
         tr_temizle = lambda s: str(s).translate(tr_map)
 
-    aktif_logo = logo_bytes if logo_bytes is not None else sabit_logo_bul()
+    sabit_logo = sabit_logo_getir()
 
-    if aktif_logo is not None:
-        img_stream = io.BytesIO(aktif_logo)
-        pdf.image(img_stream, x=10, y=10, w=48)
-        pdf.set_y(12)
-    else:
-        pdf.set_y(15)
+    def antet_ciz():
+        if sabit_logo is not None:
+            img_stream = io.BytesIO(sabit_logo)
+            pdf.image(img_stream, x=8, y=8, w=44)
+        else:
+            pdf.set_xy(8, 10)
+            pdf.set_font(font_adi, "B", 13)
+            pdf.cell(90, 7, tr_temizle("HACCAR TEKSTİL"), ln=False, align="L")
 
-    pdf.set_font(font_adi, "B", 15)
-    pdf.cell(0, 9, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
-    pdf.set_font(font_adi, "", 10)
-    pdf.cell(0, 6, tr_temizle(f"Fiş No: {fis_no}"), ln=True, align="R")
-    pdf.cell(0, 6, tr_temizle(f"Tarih: {tarih}"), ln=True, align="R")
+        pdf.set_xy(110, 8)
+        pdf.set_font(font_adi, "B", 13)
+        pdf.cell(92, 6, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
+        pdf.set_x(110)
+        pdf.set_font(font_adi, "", 8.5)
+        pdf.cell(92, 5, tr_temizle(f"Fiş No: {fis_no}   |   Tarih: {tarih}"), ln=True, align="R")
 
-    if aktif_logo is not None and pdf.get_y() < 38:
-        pdf.set_y(38)
-    else:
-        pdf.ln(5)
+        pdf.set_xy(8, 28)
+        pdf.set_font(font_adi, "B", 9.5)
+        pdf.cell(194, 6, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
 
-    pdf.set_font(font_adi, "B", 11)
-    pdf.cell(0, 8, tr_temizle(f"Müşteri / Firma: {firma}"), ln=True)
-    pdf.ln(3)
+    antet_ciz()
 
-    pdf.set_fill_color(240, 240, 240)
-    pdf.set_font(font_adi, "B", 10)
-    basliklar = ["Kalite Adı", "Renk No", "Metre (mt)", "Kilo (kg)"]
-    genislikler = [70, 50, 35, 35]
-    hizalar = ["L", "C", "R", "R"]
+    # 3 Sütunlu Kompakt Matris Ayarları (A4 genişlik: 210mm -> sol/sağ 8mm marj -> 194mm alan)
+    # 3 blok x 62mm = 186mm + 2 x 4mm ara boşluk = 194mm
+    blok_x_koordinatlari = [8.0, 74.0, 140.0]
+    kolon_genislikleri = [7.0, 29.0, 13.5, 12.5]  # Toplam: 62.0 mm
+    kolon_basliklari = ["#", "Kalite / Renk", "Mt", "Kg"]
+    kolon_hizalari = ["C", "L", "R", "R"]
+    satir_yuksekligi = 5.4
+    baslik_yuksekligi = 6.2
 
-    for i in range(4):
-        pdf.cell(genislikler[i], 9, tr_temizle(basliklar[i]), border=1, align=hizalar[i], fill=True)
-    pdf.ln()
+    def blok_basligi_ciz(x_pos, y_pos):
+        pdf.set_xy(x_pos, y_pos)
+        pdf.set_fill_color(235, 235, 235)
+        pdf.set_font(font_adi, "B", 7.2)
+        for i in range(4):
+            pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border=1, align=kolon_hizalari[i], fill=True)
 
-    pdf.set_font(font_adi, "", 10)
-    for _, row in kalemler_df.iterrows():
-        pdf.cell(70, 8, tr_temizle(row["Kalite Adı"]), border=1, align="L")
-        pdf.cell(50, 8, tr_temizle(row["Renk No"]), border=1, align="C")
-        pdf.cell(35, 8, f"{float(row['Metre (mt)']):.2f}", border=1, align="R")
-        pdf.cell(35, 8, f"{float(row['Kilo (kg)']):.2f}", border=1, align="R")
-        pdf.ln()
+    # Hazırlanmış satır verileri
+    kayitlar = []
+    for idx, (_, row) in enumerate(kalemler_df.iterrows(), start=1):
+        kalite_kisalt = str(row["Kalite Adı"]).strip()
+        if len(kalite_kisalt) > 13:
+            kalite_kisalt = kalite_kisalt[:12] + "."
+        renk_str = str(row["Renk No"]).strip()
+        etiket = f"{kalite_kisalt} ({renk_str})"
+        if len(etiket) > 19:
+            etiket = etiket[:18] + "."
+        kayitlar.append((
+            str(idx),
+            etiket,
+            f"{float(row['Metre (mt)']):.2f}",
+            f"{float(row['Kilo (kg)']):.2f}"
+        ))
 
-    pdf.ln(6)
-    pdf.set_font(font_adi, "B", 11)
-    pdf.cell(0, 8, tr_temizle("Kumaş Toplamı"), ln=True)
-    pdf.set_font(font_adi, "", 10)
+    toplam_top = len(kayitlar)
+    # Tek sayfada alt özete yer kalacak şekilde maksimum 28 satır x 3 sütun = 84 top sığar
+    # En az 20 satır (60 top) veya toplam top sayısının 3'e bölümü kadar satır yüksekliği ayarla
+    sayfa_basi_max_satir = 27  # 27 x 3 = 81 top/sayfa
+    sayfa_basi_kapasite = sayfa_basi_max_satir * 3
 
+    for sayfa_baslangic in range(0, max(toplam_top, 1), sayfa_basi_kapasite):
+        if sayfa_baslangic > 0:
+            pdf.add_page()
+            antet_ciz()
+
+        sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
+        dilim_adedi = len(sayfa_dilimi)
+        satir_sayisi = max(1, math.ceil(dilim_adedi / 3.0))
+
+        tablo_ust_y = 36.5
+        aktif_blok_sayisi = min(3, dilim_adedi) if dilim_adedi > 0 else 1
+
+        for b_idx in range(aktif_blok_sayisi):
+            blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
+
+        pdf.set_font(font_adi, "", 7.0)
+        for i, item in enumerate(sayfa_dilimi):
+            blok_no = i // satir_sayisi
+            satir_no = i % satir_sayisi
+            x_cur = blok_x_koordinatlari[blok_no]
+            y_cur = tablo_ust_y + baslik_yuksekligi + (satir_no * satir_yuksekligi)
+
+            pdf.set_xy(x_cur, y_cur)
+            for k_idx in range(4):
+                pdf.cell(kolon_genislikleri[k_idx], satir_yuksekligi, tr_temizle(item[k_idx]), border=1, align=kolon_hizalari[k_idx])
+
+        son_y = tablo_ust_y + baslik_yuksekligi + (satir_sayisi * satir_yuksekligi) + 4
+
+    # Alt Kumaş Toplamı ve Genel Toplam Alanı (Sığmazsa yeni sayfaya al)
     grup = kalemler_df.groupby("Kalite Adı", as_index=False).agg(
         Top_Sayisi=("Metre (mt)", "count"),
         Toplam_Mt=("Metre (mt)", "sum"),
         Toplam_Kg=("Kilo (kg)", "sum")
     )
-    for _, g in grup.iterrows():
-        satir_metni = f"- {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"
-        pdf.cell(0, 7, tr_temizle(satir_metni), ln=True)
+    gereken_yukseklik = 16 + (len(grup) * 5.5)
+    if son_y + gereken_yukseklik > 287:
+        pdf.add_page()
+        antet_ciz()
+        son_y = 38
 
-    pdf.ln(3)
-    pdf.set_font(font_adi, "B", 11)
-    genel_top = len(kalemler_df)
+    pdf.set_xy(8, son_y)
+    pdf.set_font(font_adi, "B", 9)
+    pdf.cell(194, 6, tr_temizle("Kumaş Toplamı"), ln=True)
+    pdf.set_font(font_adi, "", 8.5)
+
+    for _, g in grup.iterrows():
+        pdf.set_x(8)
+        satir_metni = f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"
+        pdf.cell(194, 5.2, tr_temizle(satir_metni), ln=True)
+
+    pdf.ln(1.5)
+    pdf.set_x(8)
+    pdf.set_font(font_adi, "B", 10)
     genel_mt = kalemler_df["Metre (mt)"].sum()
     genel_kg = kalemler_df["Kilo (kg)"].sum()
-    pdf.cell(0, 9, tr_temizle(f"GENEL TOPLAM:  {genel_top} Top  |  {genel_mt:.2f} mt  |  {genel_kg:.2f} kg"), border="T", ln=True, align="R")
+    pdf.cell(194, 7.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {genel_mt:.2f} mt  |  {genel_kg:.2f} kg"), border="T", ln=True, align="R")
 
     return bytes(pdf.output())
 
@@ -844,11 +908,7 @@ with tab4:
                 ozet_satirlari_metin.append(satir_txt)
                 st.write(f"• **{g['Kalite Adı']}:** {int(g['Top'])} Top | **{g['Toplam_Mt']:.2f} mt** | {g['Toplam_Kg']:.2f} kg")
 
-            with st.expander("🖼️ Farklı Logo Kullan (Varsayılan: Depodaki logo.png)"):
-                manuel_logo = st.file_uploader("Özel logo yükleyin", type=["png", "jpg", "jpeg"], key="ozel_logo_up")
-                logo_bytes = manuel_logo.getvalue() if manuel_logo else None
-
-            pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili, logo_bytes)
+            pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili)
             guvenli_firma = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma_adi_secili]).strip()
             dosya_adi_pdf = f"Ceki_Listesi_{sec_fis_no}_{guvenli_firma}.pdf"
 
@@ -866,7 +926,7 @@ with tab4:
                 if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
                     with st.spinner("Google Drive'a kaydediliyor..."):
                         try:
-                            link = pdf_drive_kaydet(pdf_bytes, dosya_adi_pdf)
+                            pdf_drive_kaydet(pdf_bytes, dosya_adi_pdf)
                             st.session_state["kayit_sonucu"] = f"✅ Google Drive → **Haccar_Ceki_Listeleri/{dosya_adi_pdf}** olarak kaydedildi!"
                         except Exception as e:
                             st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
@@ -883,7 +943,6 @@ with tab4:
                 )
 
             with b4:
-                # Mobil tarayıcı yerel paylaşım menüsü (WhatsApp, Mail, AirDrop vb.)
                 b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
                 paylasim_ozeti = (
                     f"Haccar Tekstil Çeki Listesi\\n"
