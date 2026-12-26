@@ -120,6 +120,7 @@ ws_toplar = sh.worksheet("toplar")
 ws_sevkiyat = sh.worksheet("sevkiyatlar")
 
 MUSTERI_KOLONLARI = ["firma_adi", "telefon", "eposta", "adres", "il", "ilce", "vergi_dairesi", "vergi_no", "not"]
+TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod"]
 
 @st.cache_resource
 def musteriler_sayfasi_getir():
@@ -142,6 +143,15 @@ def musteriler_sayfasi_getir():
         return ws
 
 ws_musteriler = musteriler_sayfasi_getir()
+
+def toplar_baslik_kontrol():
+    basliklar = ws_toplar.row_values(1)
+    if not basliklar:
+        ws_toplar.append_row(TOPLAR_KOLONLARI, value_input_option="USER_ENTERED")
+    elif "barkod" not in basliklar:
+        if ws_toplar.col_count < len(basliklar) + 1:
+            ws_toplar.resize(cols=len(basliklar) + 1)
+        ws_toplar.update_cell(1, len(basliklar) + 1, "barkod")
 
 def sevkiyat_baslik_kontrol():
     basliklar = ws_sevkiyat.row_values(1)
@@ -179,7 +189,7 @@ def tum_verileri_yukle():
     sayfalar = {
         "kartela": (ws_kartela, ["renk_no", "kalite_ad", "renk_adi"]),
         "eslestirme": (ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"]),
-        "toplar": (ws_toplar, ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]),
+        "toplar": (ws_toplar, TOPLAR_KOLONLARI),
         "sevkiyat": (ws_sevkiyat, ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id"]),
         "musteriler": (ws_musteriler, MUSTERI_KOLONLARI),
     }
@@ -231,6 +241,10 @@ def metin_hucre_temizle(val):
     if s.endswith(".0") and s[:-2].replace(" ", "").isdigit():
         s = s[:-2]
     return s
+
+def barkod_temizle(val):
+    s = metin_hucre_temizle(val)
+    return s.replace(" ", "").upper()
 
 def telefon_whatsapp_formatla(tel):
     if not tel or pd.isna(tel):
@@ -306,6 +320,211 @@ def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Mü�
         return yeni_ad, True, yeni_tel
     mevcut_tel = musteri_telefon_bul(df_musteriler, secim)
     return secim.strip(), False, mevcut_tel
+
+# --- CANLI KAMERA İLE BARKOD OKUYUCU BİLEŞENİ ---
+def kamera_barkod_tarayici_ciz():
+    """
+    Telefon arka kamerasını açarak BarcodeDetector API ile barkod okur
+    ve okunan barkod kodunu otomatik olarak sayfadaki barkod giriş kutusuna aktarır.
+    """
+    html_kod = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: transparent;
+        }
+        .kutu {
+            border: 1px solid #d0d7de;
+            border-radius: 10px;
+            padding: 10px;
+            background: #f8fafc;
+        }
+        .ust-bar {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+        button {
+            flex: 1;
+            height: 44px;
+            border: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            color: white;
+        }
+        #btnBaslat {
+            background-color: #0d6efd;
+        }
+        #btnDurdur {
+            background-color: #dc3545;
+            display: none;
+        }
+        #videoAlani {
+            position: relative;
+            width: 100%;
+            margin-top: 8px;
+            display: none;
+            border-radius: 8px;
+            overflow: hidden;
+            background: #000;
+        }
+        video {
+            width: 100%;
+            max-height: 230px;
+            object-fit: cover;
+            display: block;
+        }
+        .nisangah {
+            position: absolute;
+            top: 50%;
+            left: 10%;
+            right: 10%;
+            height: 2px;
+            background: rgba(255, 59, 48, 0.85);
+            box-shadow: 0 0 8px #ff3b30;
+        }
+        #durumMetni {
+            margin-top: 6px;
+            font-size: 13px;
+            color: #334155;
+            font-weight: 500;
+        }
+    </style>
+    </head>
+    <body>
+    <div class="kutu">
+        <div class="ust-bar">
+            <button id="btnBaslat" type="button">📷 Kamera ile Barkod Okut</button>
+            <button id="btnDurdur" type="button">⏹️ Kamerayı Kapat</button>
+        </div>
+        <div id="videoAlani">
+            <video id="kameraVideo" playsinline muted></video>
+            <div class="nisangah"></div>
+        </div>
+        <div id="durumMetni">Kamerayı açıp top etiketindeki barkoda tutun.</div>
+    </div>
+
+    <script>
+    let stream = null;
+    let taramaAktif = false;
+    let sonOkunan = "";
+    let sonOkumaZamani = 0;
+
+    const btnBaslat = document.getElementById("btnBaslat");
+    const btnDurdur = document.getElementById("btnDurdur");
+    const videoAlani = document.getElementById("videoAlani");
+    const video = document.getElementById("kameraVideo");
+    const durumMetni = document.getElementById("durumMetni");
+
+    function streamlitInputaYaz(kod) {
+        const doc = window.parent.document;
+        const input = doc.querySelector('input[aria-label="Okunan / Girilen Barkod No"]');
+        if (!input) return;
+
+        const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, "value").set;
+        nativeInputValueSetter.call(input, kod);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        setTimeout(() => {
+            input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+        }, 50);
+    }
+
+    function bipSesiCal() {
+        try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.value = 1046;
+            gain.gain.value = 0.15;
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.12);
+        } catch (e) {}
+    }
+
+    async function kamerayiDurdur() {
+        taramaAktif = false;
+        if (stream) {
+            stream.getTracks().forEach(t => t.stop());
+            stream = null;
+        }
+        videoAlani.style.display = "none";
+        btnDurdur.style.display = "none";
+        btnBaslat.style.display = "block";
+        durumMetni.innerText = "Kamera kapatıldı.";
+    }
+
+    btnDurdur.addEventListener("click", kamerayiDurdur);
+
+    btnBaslat.addEventListener("click", async () => {
+        if (!("BarcodeDetector" in window)) {
+            durumMetni.innerText = "⚠️ Bu tarayıcı canlı kamera barkod okumayı desteklemiyor. Chrome (Android) kullanın veya aşağıya barkodu yazın.";
+            return;
+        }
+
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                audio: false
+            });
+            video.srcObject = stream;
+            await video.play();
+
+            videoAlani.style.display = "block";
+            btnBaslat.style.display = "none";
+            btnDurdur.style.display = "block";
+            durumMetni.innerText = "🔍 Barkod aranıyor... Kırmızı çizgiyi barkoda hizalayın.";
+            taramaAktif = true;
+
+            const detector = new window.BarcodeDetector({
+                formats: ["code_128", "code_39", "ean_13", "ean_8", "qr_code", "itf", "codabar", "upc_a", "upc_e"]
+            });
+
+            const tara = async () => {
+                if (!taramaAktif) return;
+                try {
+                    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                        const barkodlar = await detector.detect(video);
+                        if (barkodlar.length > 0) {
+                            const raw = (barkodlar[0].rawValue || "").trim();
+                            const simdi = Date.now();
+                            if (raw && (raw !== sonOkunan || (simdi - sonOkumaZamani) > 2200)) {
+                                sonOkunan = raw;
+                                sonOkumaZamani = simdi;
+                                if (navigator.vibrate) navigator.vibrate(120);
+                                bipSesiCal();
+                                durumMetni.innerText = "✅ Okundu: " + raw + " (Sepete aktarılıyor...)";
+                                streamlitInputaYaz(raw);
+                            }
+                        }
+                    }
+                } catch (err) {}
+                if (taramaAktif) {
+                    requestAnimationFrame(tara);
+                }
+            };
+            requestAnimationFrame(tara);
+        } catch (err) {
+            durumMetni.innerText = "❌ Kamera izni verilmedi veya açılamadı: " + err.message;
+        }
+    });
+    </script>
+    </body>
+    </html>
+    """
+    components.html(html_kod, height=295)
 
 # --- 3. SADE TASARIMLI, RENK ARA TOPLAMLI & SABİT LOGOLU PDF OLUŞTURUCU ---
 @st.cache_resource
@@ -721,7 +940,6 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw,
         const byteArray = new Uint8Array(byteNumbers);
         const file = new File([byteArray], {guvenli_dosya}, {{ type: 'application/pdf' }});
 
-        // Mobilde yerel dosya paylaşımı (PDF ekli olarak WhatsApp'a gönderir)
         if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
             try {{
                 await navigator.share({{
@@ -734,7 +952,6 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw,
             }}
         }}
 
-        // Masaüstü tarayıcı yedeği: PDF'i indir ve müşterinin WhatsApp Web sohbetini aç
         const blobUrl = URL.createObjectURL(file);
         const a = document.createElement('a');
         a.href = blobUrl;
@@ -821,7 +1038,7 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
             if not eslesti and svk_mt > 0:
                 mevcut_idler = [int(r[0]) for r in top_satirlar if str(r[0]).strip().isdigit()]
                 yeni_id = (max(mevcut_idler) + 1) if mevcut_idler else 1
-                top_satirlar.append([
+                yeni_satir = [
                     str(yeni_id),
                     svk_renk,
                     "İade / İptal",
@@ -829,7 +1046,10 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
                     tr_sayi_yaz(svk_mt),
                     tr_sayi_yaz(svk_kg),
                     "Depoda"
-                ])
+                ]
+                if len(top_baslik) >= 8:
+                    yeni_satir.append("")
+                top_satirlar.append(yeni_satir)
                 iade_edilen_top_sayisi += 1
 
         ws_toplar.clear()
@@ -999,7 +1219,7 @@ def musteri_excel_ayristir(yuklenen_df):
         })
     return kayitlar
 
-# --- 4. GEMINI AI İLE FOTOĞRAFTAN FİŞ OKUMA ---
+# --- 4. GEMINI AI İLE FOTOĞRAFTAN FİŞ OKUMA (BARKOD DESTEKLİ) ---
 def fisi_yapay_zeka_ile_oku(image_bytes):
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     img = Image.open(io.BytesIO(image_bytes))
@@ -1013,10 +1233,11 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
       "kumas_cinsi": "Fişte yazan kumaş cinsi / kalitesi",
       "boyahane_renk_kodu": "Fişte yazan renk-varyant adı ve kodu",
       "toplar": [
-        {"metre": 68.10, "kg": 20.80}
+        {"barkod": "Topun barkod veya seri numarası (yoksa boş string '')", "metre": 68.10, "kg": 20.80}
       ]
     }
     ÇOK ÖNEMLİ KURALLAR:
+    - Fişteki her top satırının varsa 'Barkod No / Seri No / Top No' değerini 'barkod' alanına eksiksiz yaz (yoksa "" yaz). Sıra numarası (1, 2, 3...) ile barkod numarasını karıştırma!
     - Fişteki her top satırının 'Metre' ve 'NET Kg' (veya Kg) değerini ondalıklı sayı olarak oku (örneğin 68,10 -> 68.10, 20,80 -> 20.80).
     - ASLA virgülü/noktayı silip 6810 veya 2080 yapma!
     - En alttaki 'Toplam' satırını listeye EKLEME, sadece tek tek topları ekle.
@@ -1036,6 +1257,7 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
         veri["boyahane"] = "Acarer Boyahanesi"
 
     for t in veri.get("toplar", []):
+        t["barkod"] = barkod_temizle(t.get("barkod", ""))
         t["metre"] = ocr_sayi_duzelt(t.get("metre", 0), max_makul=250.0)
         t["kg"] = ocr_sayi_duzelt(t.get("kg", 0), max_makul=120.0)
     return veri
@@ -1149,7 +1371,7 @@ if aktif_sekme == SEKMELER[0]:
     
     if yuklenen_foto is not None:
         if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary"):
-            with st.spinner("Yapay zeka fişteki metre ve kiloları okuyor..."):
+            with st.spinner("Yapay zeka fişteki barkod, metre ve kiloları okuyor..."):
                 st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(yuklenen_foto.getvalue())
 
     if "okunan_fis" in st.session_state:
@@ -1188,18 +1410,25 @@ if aktif_sekme == SEKMELER[0]:
                     yeni_r_ad = st.text_input("Renk Adı (Opsiyonel)")
                 secili_renk_no = yeni_r_no.strip()
 
+        ham_df = pd.DataFrame(fis.get("toplar", []))
+        if "barkod" not in ham_df.columns:
+            ham_df["barkod"] = ""
+        ham_df = ham_df[["barkod", "metre", "kg"]]
+
         toplar_edit = st.data_editor(
-            pd.DataFrame(fis.get("toplar", [])),
+            ham_df,
             num_rows="dynamic",
             use_container_width=True,
             column_config={
+                "barkod": st.column_config.TextColumn("Barkod No"),
                 "metre": st.column_config.NumberColumn("Metre (mt)", format="%.2f", step=0.1),
                 "kg": st.column_config.NumberColumn("Kilo (kg)", format="%.2f", step=0.1),
             }
         )
         toplam_mt = pd.to_numeric(toplar_edit["metre"], errors="coerce").fillna(0).sum()
         toplam_kg = pd.to_numeric(toplar_edit["kg"], errors="coerce").fillna(0).sum()
-        st.write(f"**Toplam:** {len(toplar_edit)} Top  |  **{toplam_mt:.2f} mt**  |  **{toplam_kg:.2f} kg**")
+        barkodlu_sayisi = sum(1 for b in toplar_edit["barkod"] if barkod_temizle(b) != "")
+        st.write(f"**Toplam:** {len(toplar_edit)} Top ({barkodlu_sayisi} Barkodlu)  |  **{toplam_mt:.2f} mt**  |  **{toplam_kg:.2f} kg**")
 
         st.markdown("---")
         islem_yonu = st.radio(
@@ -1229,6 +1458,7 @@ if aktif_sekme == SEKMELER[0]:
                 st.error("Doğrudan sevkiyat için Müşteri / Firma seçmeli veya yazmalısınız.")
             else:
                 with st.spinner("Google Sheets'e işleniyor..."):
+                    toplar_baslik_kontrol()
                     sevkiyat_baslik_kontrol()
                     if df_kartela.empty or secili_renk_no not in df_kartela["renk_no"].astype(str).values:
                         ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad], value_input_option="USER_ENTERED")
@@ -1259,10 +1489,11 @@ if aktif_sekme == SEKMELER[0]:
                     for _, r in toplar_edit.iterrows():
                         mt_val = sayi_temizle(r["metre"])
                         kg_val = sayi_temizle(r["kg"])
+                        barkod_val = barkod_temizle(r.get("barkod", ""))
                         if mt_val > 0:
                             son_id += 1
                             eklenen_sayisi += 1
-                            yeni_top_satirlari.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), durum_metni])
+                            yeni_top_satirlari.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), durum_metni, barkod_val])
                             if islem_yonu.startswith("🚚"):
                                 son_svk_id += 1
                                 yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma, secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), son_id])
@@ -1310,6 +1541,7 @@ elif aktif_sekme == SEKMELER[1]:
             kartela_secenekleri = df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")"
             m_kartela = st.selectbox("Kalite & Renk Seç", kartela_secenekleri, key="manuel_k")
             m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş", key="manuel_b")
+            m_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...", key="manuel_barkod")
             mc_mt, mc_kg = st.columns(2)
             with mc_mt:
                 m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f", key="manuel_mt")
@@ -1319,9 +1551,10 @@ elif aktif_sekme == SEKMELER[1]:
                 if m_mt <= 0:
                     st.error("Metre 0'dan büyük olmalı.")
                 else:
+                    toplar_baslik_kontrol()
                     sec_r = m_kartela.split(" | ")[0].strip()
                     yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
-                    ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda"], value_input_option="USER_ENTERED")
+                    ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda", barkod_temizle(m_barkod)], value_input_option="USER_ENTERED")
                     onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) başarıyla stoğa eklendi!"
                     st.rerun()
@@ -1334,6 +1567,7 @@ elif aktif_sekme == SEKMELER[1]:
         df_tam["renk_no"] = df_tam["renk_no"].astype(str)
         df_tam["metre"] = df_tam["metre"].apply(sayi_temizle)
         df_tam["kg"] = df_tam["kg"].apply(sayi_temizle)
+        df_tam["barkod"] = df_tam["barkod"].apply(barkod_temizle) if "barkod" in df_tam.columns else ""
 
         df_k_map = df_kartela.copy()
         df_k_map["renk_no"] = df_k_map["renk_no"].astype(str)
@@ -1361,9 +1595,9 @@ elif aktif_sekme == SEKMELER[1]:
         m2.metric("Toplam Metre", f"{gorunen_df['metre'].sum():.2f} mt")
         m3.metric("Toplam Kilo", f"{gorunen_df['kg'].sum():.2f} kg")
 
-        st.caption("💡 Hücrelere çift tıklayarak değerleri düzenleyebilir, satır başındaki kutucuğu seçip **Delete** tuşuyla top silebilir veya en alttaki **+** satırından yeni top ekleyebilirsiniz.")
+        st.caption("💡 Hücrelere çift tıklayarak barkod/metre/kilo düzenleyebilir, satır başındaki kutucuğu seçip **Delete** tuşuyla top silebilirsiniz.")
 
-        duzenlenecek_kolonlar = ["id", "kalite_ad", "renk_no", "renk_adi", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]
+        duzenlenecek_kolonlar = ["id", "barkod", "kalite_ad", "renk_no", "renk_adi", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]
         duzenlenen = st.data_editor(
             gorunen_df[duzenlenecek_kolonlar],
             num_rows="dynamic",
@@ -1372,6 +1606,7 @@ elif aktif_sekme == SEKMELER[1]:
             disabled=["id", "kalite_ad", "renk_adi"],
             column_config={
                 "id": st.column_config.NumberColumn("Top ID", format="%d"),
+                "barkod": st.column_config.TextColumn("Barkod No"),
                 "kalite_ad": st.column_config.TextColumn("Kalite Adı"),
                 "renk_no": st.column_config.SelectboxColumn("Renk No", options=df_k_map["renk_no"].tolist() if not df_k_map.empty else None),
                 "renk_adi": st.column_config.TextColumn("Renk Adı"),
@@ -1386,9 +1621,10 @@ elif aktif_sekme == SEKMELER[1]:
 
         if st.button("💾 Değişiklikleri Google Sheets'e Kaydet", type="primary", use_container_width=True):
             with st.spinner("Stok tablosu güncelleniyor..."):
-                diger_satirlar = df_tam[~maske][["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]].copy()
+                toplar_baslik_kontrol()
+                diger_satirlar = df_tam[~maske][TOPLAR_KOLONLARI].copy()
 
-                guncel_parca = duzenlenen[["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]].copy()
+                guncel_parca = duzenlenen[TOPLAR_KOLONLARI].copy()
                 guncel_parca = guncel_parca[guncel_parca["metre"].notna() & (pd.to_numeric(guncel_parca["metre"], errors="coerce") > 0)]
 
                 mevcut_max_id = int(df_tam["id"].max()) if not df_tam.empty else 0
@@ -1403,7 +1639,7 @@ elif aktif_sekme == SEKMELER[1]:
                 birlesik["id"] = pd.to_numeric(birlesik["id"]).astype(int)
                 birlesik = birlesik.sort_values("id")
 
-                satirlar_listesi = [["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]]
+                satirlar_listesi = [TOPLAR_KOLONLARI]
                 for _, r in birlesik.iterrows():
                     satirlar_listesi.append([
                         int(r["id"]),
@@ -1412,7 +1648,8 @@ elif aktif_sekme == SEKMELER[1]:
                         str(r["boyahane_kodu"] if pd.notna(r["boyahane_kodu"]) else "").strip(),
                         tr_sayi_yaz(r["metre"]),
                         tr_sayi_yaz(r["kg"]),
-                        str(r["durum"]).strip()
+                        str(r["durum"]).strip(),
+                        barkod_temizle(r.get("barkod", ""))
                     ])
 
                 ws_toplar.clear()
@@ -1421,14 +1658,17 @@ elif aktif_sekme == SEKMELER[1]:
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
-# === SEKME 3: SEVKİYAT YAP ===
+# === SEKME 3: SEVKİYAT YAP (BARKOD KAMERA + MANUEL HİBRİT SEPET) ===
 elif aktif_sekme == SEKMELER[2]:
     st.subheader("🚚 Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
         st.info("Depoda stok bulunmuyor.")
     else:
+        df_toplar["id_str"] = df_toplar["id"].astype(str).str.strip()
         df_toplar["metre"] = df_toplar["metre"].apply(sayi_temizle)
         df_toplar["kg"] = df_toplar["kg"].apply(sayi_temizle)
+        df_toplar["barkod_temiz"] = df_toplar["barkod"].apply(barkod_temizle) if "barkod" in df_toplar.columns else ""
+
         depoda = df_toplar[df_toplar["durum"] == "Depoda"].copy()
         depoda["renk_no"] = depoda["renk_no"].astype(str)
         df_kartela["renk_no"] = df_kartela["renk_no"].astype(str)
@@ -1439,6 +1679,13 @@ elif aktif_sekme == SEKMELER[2]:
         if depoda.empty:
             st.warning("Depoda sevk edilecek top kalmadı.")
         else:
+            if "svk_sepet_idler" not in st.session_state:
+                st.session_state["svk_sepet_idler"] = []
+
+            # Depoda olmayan top ID'lerini sepetten temizle
+            depoda_id_set = set(depoda["id_str"].tolist())
+            st.session_state["svk_sepet_idler"] = [tid for tid in st.session_state["svk_sepet_idler"] if tid in depoda_id_set]
+
             c1, c2 = st.columns(2)
             with c1:
                 firma, yeni_svk_musteri, svk_musteri_tel = musteri_secici_bileseni(
@@ -1447,88 +1694,172 @@ elif aktif_sekme == SEKMELER[2]:
             with c2:
                 fis_no = st.text_input("Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="svk_fis_no")
 
-            sc1, sc2 = st.columns(2)
-            with sc1:
-                mevcut_kaliteler = sorted(depoda["kalite_ad"].unique().tolist())
-                sec_svk_kalite = st.selectbox("2. Kalite Adı Seçin", mevcut_kaliteler)
-            with sc2:
-                kalite_stok = depoda[depoda["kalite_ad"] == sec_svk_kalite].copy()
-                kalite_stok["renk_secenek"] = kalite_stok["renk_no"] + (" (" + kalite_stok["renk_adi"] + ")").where(kalite_stok["renk_adi"] != "", "")
-                renk_secenekleri = ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist())
-                sec_svk_renk = st.selectbox("3. Renk No Seçin", renk_secenekleri)
+            # --- BÖLÜM A: KAMERA & BARKOD İLE HIZLI TOP EKLEME ---
+            with st.expander("📷 Barkod Okutarak Top Ekle (Kamera / El Terminali)", expanded=True):
+                kamera_barkod_tarayici_ciz()
 
-            if sec_svk_renk != "Tümü":
-                sec_renk_kodu = sec_svk_renk.split(" (")[0].strip()
-                filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_renk_kodu].copy()
-            else:
-                filtrelenmis_stok = kalite_stok.copy()
+                def barkod_giris_islendi():
+                    girilen = barkod_temizle(st.session_state.get("svk_barkod_input", ""))
+                    if not girilen:
+                        return
+                    st.session_state["svk_barkod_input"] = ""
 
-            st.markdown("#### 4. Sevk Edilecek Topları Seçin")
-            filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}"
-            mevcut_idler_listesi = pd.to_numeric(filtrelenmis_stok["id"]).astype(int).tolist()
+                    eslesen_depoda = depoda[depoda["barkod_temiz"] == girilen]
+                    if not eslesen_depoda.empty:
+                        bulunan_id = str(eslesen_depoda.iloc[0]["id_str"])
+                        if bulunan_id in st.session_state["svk_sepet_idler"]:
+                            st.session_state["barkod_uyari"] = ("warning", f"⚠️ **{girilen}** barkodlu top (ID #{bulunan_id}) zaten sepette!")
+                        else:
+                            st.session_state["svk_sepet_idler"].append(bulunan_id)
+                            k_bilgi = eslesen_depoda.iloc[0]["kalite_ad"]
+                            mt_bilgi = eslesen_depoda.iloc[0]["metre"]
+                            st.session_state["barkod_uyari"] = ("success", f"✅ Sepete Eklendi: **{girilen}** ({k_bilgi} - {mt_bilgi:.2f} mt)")
+                            if "svk_aktif_filtre" in st.session_state:
+                                del st.session_state["svk_aktif_filtre"]
+                    else:
+                        sevk_edilen_kontrol = df_toplar[(df_toplar["barkod_temiz"] == girilen) & (df_toplar["durum"] != "Depoda")]
+                        if not sevk_edilen_kontrol.empty:
+                            st.session_state["barkod_uyari"] = ("error", f"❌ **{girilen}** barkodlu top daha önce sevk edilmiş!")
+                        else:
+                            st.session_state["barkod_uyari"] = ("error", f"❌ **{girilen}** barkodu depodaki toplar arasında bulunamadı! Aşağıdan manuel seçebilirsiniz.")
 
-            if st.session_state.get("svk_aktif_filtre") != filtre_anahtari or set(st.session_state.get("svk_tablo_df", pd.DataFrame()).get("Top ID", [])) != set(mevcut_idler_listesi):
-                st.session_state["svk_aktif_filtre"] = filtre_anahtari
-                st.session_state["svk_tumunu_sec_chk"] = False
-                st.session_state["svk_tablo_df"] = pd.DataFrame({
-                    "Seç": [False] * len(filtrelenmis_stok),
-                    "Top ID": mevcut_idler_listesi,
-                    "Renk No": filtrelenmis_stok["renk_no"].values,
-                    "Metre (mt)": filtrelenmis_stok["metre"].values,
-                    "Kilo (kg)": filtrelenmis_stok["kg"].values,
-                    "Boyahane": filtrelenmis_stok["boyahane"].values,
+                st.text_input(
+                    "Okunan / Girilen Barkod No",
+                    placeholder="Kamera otomatik doldurur veya barkodu yazıp Enter'a basın...",
+                    key="svk_barkod_input",
+                    on_change=barkod_giris_islendi
+                )
+
+                if "barkod_uyari" in st.session_state:
+                    tip, mesaj = st.session_state["barkod_uyari"]
+                    if tip == "success":
+                        st.success(mesaj)
+                    elif tip == "warning":
+                        st.warning(mesaj)
+                    else:
+                        st.error(mesaj)
+                    del st.session_state["barkod_uyari"]
+
+            # --- BÖLÜM B: MANUEL KALİTE / RENK SEÇİMİ (BARKODU OKUNMAYAN TOPLAR İÇİN) ---
+            with st.expander("📋 Manuel Listeden Top Seç / Ekle (Barkodu Okunmayan Toplar)", expanded=True):
+                sc1, sc2 = st.columns(2)
+                with sc1:
+                    mevcut_kaliteler = sorted(depoda["kalite_ad"].unique().tolist())
+                    sec_svk_kalite = st.selectbox("Kalite Adı Seçin", mevcut_kaliteler)
+                with sc2:
+                    kalite_stok = depoda[depoda["kalite_ad"] == sec_svk_kalite].copy()
+                    kalite_stok["renk_secenek"] = kalite_stok["renk_no"] + (" (" + kalite_stok["renk_adi"] + ")").where(kalite_stok["renk_adi"] != "", "")
+                    renk_secenekleri = ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist())
+                    sec_svk_renk = st.selectbox("Renk No Seçin", renk_secenekleri)
+
+                if sec_svk_renk != "Tümü":
+                    sec_renk_kodu = sec_svk_renk.split(" (")[0].strip()
+                    filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_renk_kodu].copy()
+                else:
+                    filtrelenmis_stok = kalite_stok.copy()
+
+                filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}"
+                mevcut_idler_listesi = pd.to_numeric(filtrelenmis_stok["id"]).astype(int).tolist()
+                sepet_int_set = {int(x) for x in st.session_state["svk_sepet_idler"] if str(x).isdigit()}
+
+                if st.session_state.get("svk_aktif_filtre") != filtre_anahtari or set(st.session_state.get("svk_tablo_df", pd.DataFrame()).get("Top ID", [])) != set(mevcut_idler_listesi):
+                    st.session_state["svk_aktif_filtre"] = filtre_anahtari
+                    st.session_state["svk_tumunu_sec_chk"] = all(tid in sepet_int_set for tid in mevcut_idler_listesi) and len(mevcut_idler_listesi) > 0
+                    st.session_state["svk_tablo_df"] = pd.DataFrame({
+                        "Seç": [tid in sepet_int_set for tid in mevcut_idler_listesi],
+                        "Top ID": mevcut_idler_listesi,
+                        "Barkod": filtrelenmis_stok["barkod_temiz"].values,
+                        "Renk No": filtrelenmis_stok["renk_no"].values,
+                        "Metre (mt)": filtrelenmis_stok["metre"].values,
+                        "Kilo (kg)": filtrelenmis_stok["kg"].values,
+                    })
+
+                def tumunu_sec_degisti():
+                    durum = st.session_state["svk_tumunu_sec_chk"]
+                    df_tmp = st.session_state["svk_tablo_df"].copy()
+                    df_tmp["Seç"] = durum
+                    st.session_state["svk_tablo_df"] = df_tmp
+                    guncel_sepet = set(st.session_state["svk_sepet_idler"])
+                    for tid in df_tmp["Top ID"].tolist():
+                        tid_s = str(tid)
+                        if durum:
+                            guncel_sepet.add(tid_s)
+                        else:
+                            guncel_sepet.discard(tid_s)
+                    st.session_state["svk_sepet_idler"] = list(guncel_sepet)
+                    if "svk_editor_widget" in st.session_state:
+                        del st.session_state["svk_editor_widget"]
+
+                st.checkbox(
+                    f"Listelenen tüm topları seç ({len(mevcut_idler_listesi)} top)",
+                    key="svk_tumunu_sec_chk",
+                    on_change=tumunu_sec_degisti
+                )
+
+                kompakt_yukseklik = min(240, max(110, 38 + len(st.session_state["svk_tablo_df"]) * 34))
+
+                duzenlenen_secim = st.data_editor(
+                    st.session_state["svk_tablo_df"],
+                    use_container_width=True,
+                    hide_index=True,
+                    height=kompakt_yukseklik,
+                    disabled=["Top ID", "Barkod", "Renk No", "Metre (mt)", "Kilo (kg)"],
+                    column_config={
+                        "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
+                        "Top ID": st.column_config.NumberColumn("ID", format="%d", width="small"),
+                        "Barkod": st.column_config.TextColumn("Barkod", width="medium"),
+                        "Renk No": st.column_config.TextColumn("Renk", width="small"),
+                        "Metre (mt)": st.column_config.NumberColumn("Metre", format="%.2f", width="small"),
+                        "Kilo (kg)": st.column_config.NumberColumn("Kilo", format="%.2f", width="small"),
+                    },
+                    key="svk_editor_widget"
+                )
+
+                # Tablodaki tik değişikliklerini ortak sepet ile senkronize et
+                tablo_idler_str = [str(x) for x in duzenlenen_secim["Top ID"].tolist()]
+                tablo_secililer_str = {str(x) for x in duzenlenen_secim[duzenlenen_secim["Seç"] == True]["Top ID"].tolist()}
+                yeni_sepet = [tid for tid in st.session_state["svk_sepet_idler"] if tid not in tablo_idler_str]
+                for tid in tablo_idler_str:
+                    if tid in tablo_secililer_str:
+                        yeni_sepet.append(tid)
+                st.session_state["svk_sepet_idler"] = yeni_sepet
+
+            # --- BÖLÜM C: ORTAK SEVK SEPETİ (BARKOD + MANUEL BİRLEŞİK) ---
+            secili_idler = st.session_state["svk_sepet_idler"]
+            sepet_df = depoda[depoda["id_str"].isin(secili_idler)].copy()
+
+            st.markdown("---")
+            st.markdown("#### 🛒 Sevk Sepeti (Kamera + Manuel Seçimler)")
+
+            if not sepet_df.empty:
+                st.success(f"🛒 **Toplam Sepet:** {len(sepet_df)} Top  |  **{sepet_df['metre'].sum():.2f} mt**  |  **{sepet_df['kg'].sum():.2f} kg**")
+                sepet_gosterim = pd.DataFrame({
+                    "ID": pd.to_numeric(sepet_df["id"]).astype(int),
+                    "Barkod": sepet_df["barkod_temiz"].replace("", "-"),
+                    "Kalite": sepet_df["kalite_ad"],
+                    "Renk No": sepet_df["renk_no"],
+                    "Metre (mt)": sepet_df["metre"],
+                    "Kilo (kg)": sepet_df["kg"],
                 })
+                st.dataframe(sepet_gosterim, use_container_width=True, hide_index=True)
 
-            def tumunu_sec_degisti():
-                durum = st.session_state["svk_tumunu_sec_chk"]
-                df_tmp = st.session_state["svk_tablo_df"].copy()
-                df_tmp["Seç"] = durum
-                st.session_state["svk_tablo_df"] = df_tmp
-                if "svk_editor_widget" in st.session_state:
-                    del st.session_state["svk_editor_widget"]
-
-            st.checkbox(
-                f"Listelenen tüm topları seç ({len(mevcut_idler_listesi)} top)",
-                key="svk_tumunu_sec_chk",
-                on_change=tumunu_sec_degisti
-            )
-
-            kompakt_yukseklik = min(255, max(110, 38 + len(st.session_state["svk_tablo_df"]) * 34))
-
-            duzenlenen_secim = st.data_editor(
-                st.session_state["svk_tablo_df"],
-                use_container_width=True,
-                hide_index=True,
-                height=kompakt_yukseklik,
-                disabled=["Top ID", "Renk No", "Metre (mt)", "Kilo (kg)", "Boyahane"],
-                column_config={
-                    "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
-                    "Top ID": st.column_config.NumberColumn("ID", format="%d", width="small"),
-                    "Renk No": st.column_config.TextColumn("Renk", width="small"),
-                    "Metre (mt)": st.column_config.NumberColumn("Metre", format="%.2f", width="small"),
-                    "Kilo (kg)": st.column_config.NumberColumn("Kilo", format="%.2f", width="small"),
-                    "Boyahane": st.column_config.TextColumn("Boyahane", width="medium"),
-                },
-                key="svk_editor_widget"
-            )
-
-            secili_satirlar = duzenlenen_secim[duzenlenen_secim["Seç"] == True]
-            secili_idler = [str(x) for x in secili_satirlar["Top ID"].tolist()]
-
-            if not secili_satirlar.empty:
-                st.success(f"🛒 **Seçilen:** {len(secili_satirlar)} Top  |  **{secili_satirlar['Metre (mt)'].sum():.2f} mt**  |  **{secili_satirlar['Kilo (kg)'].sum():.2f} kg**")
+                if st.button("🧹 Sepeti Temizle", use_container_width=True, key="btn_sepet_temizle"):
+                    st.session_state["svk_sepet_idler"] = []
+                    if "svk_aktif_filtre" in st.session_state:
+                        del st.session_state["svk_aktif_filtre"]
+                    st.rerun()
             else:
-                st.caption("Sevk etmek istediğiniz topların solundaki **Seç** kutusuna dokunun.")
+                st.info("Sepet şu an boş. Yukarıdan kamera ile barkod okutabilir veya listeden top seçebilirsiniz.")
 
             parca_kesim = st.checkbox("Tek toptan parça kesilecek")
             kesilecek_mt = 0.0
-            if parca_kesim and len(secili_satirlar) == 1:
-                tek_mt = float(secili_satirlar.iloc[0]["Metre (mt)"])
+            if parca_kesim and len(sepet_df) == 1:
+                tek_mt = float(sepet_df.iloc[0]["metre"])
                 kesilecek_mt = st.number_input("Kesilecek Metre", min_value=0.1, max_value=tek_mt, step=1.0)
 
             if st.button("🚚 Sevkiyatı Onayla", type="primary", use_container_width=True):
-                if not firma or not secili_idler:
-                    st.error("Müşteri seçimi ve en az 1 top işaretlemesi zorunludur.")
+                if not firma or sepet_df.empty:
+                    st.error("Müşteri seçimi ve en az 1 top eklenmesi zorunludur.")
                 else:
                     with st.spinner("Sevkiyat işleniyor..."):
                         sevkiyat_baslik_kontrol()
@@ -1545,8 +1876,11 @@ elif aktif_sekme == SEKMELER[2]:
                         tum_idler = ws_toplar.col_values(1)
 
                         for hedef_id in secili_idler:
-                            satir = filtrelenmis_stok[filtrelenmis_stok["id"].astype(str).str.strip() == hedef_id].iloc[0]
-                            satir_no = tum_idler.index(hedef_id) + 1
+                            eslesen_satirlar = depoda[depoda["id_str"] == str(hedef_id)]
+                            if eslesen_satirlar.empty:
+                                continue
+                            satir = eslesen_satirlar.iloc[0]
+                            satir_no = tum_idler.index(str(hedef_id)) + 1
 
                             if parca_kesim and len(secili_idler) == 1 and kesilecek_mt < float(satir["metre"]):
                                 oran = kesilecek_mt / float(satir["metre"])
@@ -1576,6 +1910,7 @@ elif aktif_sekme == SEKMELER[2]:
                         ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
 
                     onbellegi_temizle()
+                    st.session_state["svk_sepet_idler"] = []
                     if "svk_aktif_filtre" in st.session_state:
                         del st.session_state["svk_aktif_filtre"]
 
