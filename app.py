@@ -595,7 +595,7 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
     return bytes(pdf.output())
 
 def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, key_suffix="prev"):
-    """Tek dokunuşla yeni sekmede doğrudan PDF açar (mobilde ekstra Aç butonuna gerek kalmaz)."""
+    """Tek dokunuşla yeni sekmede doğrudan PDF açar."""
     b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
     guvenli_dosya = json.dumps(dosya_adi)
     html_kod = f"""
@@ -662,11 +662,16 @@ def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, key_suffix="prev"):
     """
     components.html(html_kod, height=44)
 
-def whatsapp_gonder_butonu_ciz(telefon_raw, mesaj_metni, buton_etiketi="📲 WhatsApp", key_suffix="wa"):
-    """Doğrudan müşterinin WhatsApp sohbet ekranını açar; sadece Gönder tuşuna basmak kalır."""
+def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, buton_etiketi="📲 WhatsApp", key_suffix="wa"):
+    """
+    Mobilde gerçek PDF dosyasını (navigator.share) doğrudan WhatsApp'a ekler.
+    Masaüstünde PDF'i indirir ve müşterinin WhatsApp Web sohbetini açar.
+    """
     wa_numara = telefon_whatsapp_formatla(telefon_raw)
-    guvenli_mesaj = json.dumps(mesaj_metni)
-    hedef_url_basi = f"https://wa.me/{wa_numara}?text=" if wa_numara else "https://wa.me/?text="
+    b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
+    guvenli_dosya = json.dumps(dosya_adi)
+    guvenli_baslik = json.dumps(f"Çeki Listesi - {firma_adi}")
+    wa_chat_url = f"https://wa.me/{wa_numara}" if wa_numara else "https://web.whatsapp.com/"
 
     html_kod = f"""
     <!DOCTYPE html>
@@ -707,10 +712,37 @@ def whatsapp_gonder_butonu_ciz(telefon_raw, mesaj_metni, buton_etiketi="📲 Wha
     <body>
     <button id="waBtn_{key_suffix}">{buton_etiketi}</button>
     <script>
-    document.getElementById('waBtn_{key_suffix}').addEventListener('click', () => {{
-        const metin = {guvenli_mesaj};
-        const waUrl = '{hedef_url_basi}' + encodeURIComponent(metin);
-        window.open(waUrl, '_blank');
+    document.getElementById('waBtn_{key_suffix}').addEventListener('click', async () => {{
+        const byteChars = atob('{b64_pdf}');
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {{
+            byteNumbers[i] = byteChars.charCodeAt(i);
+        }}
+        const byteArray = new Uint8Array(byteNumbers);
+        const file = new File([byteArray], {guvenli_dosya}, {{ type: 'application/pdf' }});
+
+        // Mobilde yerel dosya paylaşımı (PDF ekli olarak WhatsApp'a gönderir)
+        if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+            try {{
+                await navigator.share({{
+                    title: {guvenli_baslik},
+                    files: [file]
+                }});
+                return;
+            }} catch (err) {{
+                if (err.name === 'AbortError') return;
+            }}
+        }}
+
+        // Masaüstü tarayıcı yedeği: PDF'i indir ve müşterinin WhatsApp Web sohbetini aç
+        const blobUrl = URL.createObjectURL(file);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = {guvenli_dosya};
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.open('{wa_chat_url}', '_blank');
     }});
     </script>
     </body>
@@ -1075,19 +1107,21 @@ if "basari_mesaji" in st.session_state:
     st.toast(st.session_state["basari_mesaji"], icon="✅")
     del st.session_state["basari_mesaji"]
 
-# Sevkiyat tamamlandıktan hemen sonra çıkan doğrudan WhatsApp gönderim kartı
+# Sevkiyat tamamlandıktan hemen sonra çıkan doğrudan PDF WhatsApp gönderim kartı
 if "son_sevkiyat_wa" in st.session_state:
     wa_bilgi = st.session_state["son_sevkiyat_wa"]
     with st.container(border=True):
         wc1, wc2 = st.columns([2, 1])
         with wc1:
-            st.markdown("#### 📲 Sevkiyat Çeki Listesini Müşteriye Gönder")
+            st.markdown("#### 📲 Sevkiyat Çeki Listesi PDF'ini Gönder")
             st.write(f"**Fiş No:** {wa_bilgi['fis_no']}  |  **Müşteri:** {wa_bilgi['firma']}  |  **Toplam:** {wa_bilgi['top_sayisi']} Top / {wa_bilgi['toplam_mt']:.2f} mt")
         with wc2:
-            whatsapp_gonder_butonu_ciz(
+            whatsapp_pdf_gonder_butonu_ciz(
+                pdf_bytes=wa_bilgi["pdf_bytes"],
+                dosya_adi=wa_bilgi["dosya_adi"],
+                firma_adi=wa_bilgi["firma"],
                 telefon_raw=wa_bilgi["telefon"],
-                mesaj_metni=wa_bilgi["mesaj"],
-                buton_etiketi="📲 WhatsApp Gönder",
+                buton_etiketi="📲 WhatsApp PDF",
                 key_suffix="yeni_svk"
             )
     del st.session_state["son_sevkiyat_wa"]
@@ -1202,6 +1236,7 @@ if aktif_sekme == SEKMELER[0]:
 
                     yeni_top_satirlari = []
                     yeni_svk_satirlari = []
+                    pdf_satirlari = []
                     eklenen_sayisi = 0
                     durum_metni = "Sevk Edildi" if islem_yonu.startswith("🚚") else "Depoda"
 
@@ -1215,6 +1250,13 @@ if aktif_sekme == SEKMELER[0]:
                             if islem_yonu.startswith("🚚"):
                                 son_svk_id += 1
                                 yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma, secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), son_id])
+                                pdf_satirlari.append({
+                                    "Kalite Adı": kalite_adi_pdf,
+                                    "Renk No": str(secili_renk_no),
+                                    "Renk Adı": renk_adi_pdf,
+                                    "Metre (mt)": mt_val,
+                                    "Kilo (kg)": kg_val
+                                })
 
                     ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
                     if yeni_svk_satirlari:
@@ -1223,21 +1265,18 @@ if aktif_sekme == SEKMELER[0]:
                 onbellegi_temizle()
                 del st.session_state["okunan_fis"]
                 if islem_yonu.startswith("🚚"):
-                    mesaj_anlik = (
-                        f"Haccar Tekstil Çeki Listesi\n"
-                        f"Fiş No: {direkt_fis_no.strip()}\n"
-                        f"Müşteri: {direkt_firma}\n"
-                        f"Tarih: {tarih}\n"
-                        f"• {kalite_adi_pdf}: {eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg\n"
-                        f"Genel Toplam: {eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg"
-                    )
+                    ceki_df_anlik = pd.DataFrame(pdf_satirlari)
+                    pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, direkt_fis_no.strip(), direkt_firma, tarih)
+                    guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in direkt_firma]).strip()
+                    dosya_adi_anlik = f"Ceki_Listesi_{direkt_fis_no.strip()}_{guvenli_f}.pdf"
                     st.session_state["son_sevkiyat_wa"] = {
                         "fis_no": direkt_fis_no.strip(),
                         "firma": direkt_firma,
                         "telefon": direkt_tel,
                         "top_sayisi": eklenen_sayisi,
                         "toplam_mt": toplam_mt,
-                        "mesaj": mesaj_anlik
+                        "pdf_bytes": pdf_bytes_anlik,
+                        "dosya_adi": dosya_adi_anlik
                     }
                     st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma}' firmasına (Fiş No: {direkt_fis_no.strip()}) sevk edildi!"
                 else:
@@ -1530,23 +1569,9 @@ elif aktif_sekme == SEKMELER[2]:
                         del st.session_state["svk_aktif_filtre"]
 
                     ceki_df_anlik = pd.DataFrame(pdf_satirlari)
-                    ozet_grp_anlik = ceki_df_anlik.groupby("Kalite Adı", as_index=False).agg(
-                        Top=("Metre (mt)", "count"),
-                        Mt=("Metre (mt)", "sum"),
-                        Kg=("Kilo (kg)", "sum")
-                    )
-                    satir_metinleri = [
-                        f"• {g['Kalite Adı']}: {int(g['Top'])} Top | {g['Mt']:.2f} mt | {g['Kg']:.2f} kg"
-                        for _, g in ozet_grp_anlik.iterrows()
-                    ]
-                    mesaj_anlik = (
-                        f"Haccar Tekstil Çeki Listesi\n"
-                        f"Fiş No: {fis_no.strip()}\n"
-                        f"Müşteri: {firma}\n"
-                        f"Tarih: {tarih}\n"
-                        + "\n".join(satir_metinleri)
-                        + f"\nGenel Toplam: {len(ceki_df_anlik)} Top | {ceki_df_anlik['Metre (mt)'].sum():.2f} mt | {ceki_df_anlik['Kilo (kg)'].sum():.2f} kg"
-                    )
+                    pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, fis_no.strip(), firma, tarih)
+                    guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma]).strip()
+                    dosya_adi_anlik = f"Ceki_Listesi_{fis_no.strip()}_{guvenli_f}.pdf"
 
                     st.session_state["son_sevkiyat_wa"] = {
                         "fis_no": fis_no.strip(),
@@ -1554,9 +1579,10 @@ elif aktif_sekme == SEKMELER[2]:
                         "telefon": svk_musteri_tel,
                         "top_sayisi": len(ceki_df_anlik),
                         "toplam_mt": float(ceki_df_anlik["Metre (mt)"].sum()),
-                        "mesaj": mesaj_anlik
+                        "pdf_bytes": pdf_bytes_anlik,
+                        "dosya_adi": dosya_adi_anlik
                     }
-                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) tamamlandı! Aşağıdan doğrudan müşterinin WhatsApp sayfasına geçebilirsiniz."
+                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) tamamlandı! Aşağıdan PDF dosyasını doğrudan WhatsApp ile gönderebilirsiniz."
                     st.rerun()
 
 # === SEKME 4: ÇEKİ LİSTESİ ===
@@ -1800,10 +1826,7 @@ elif aktif_sekme == SEKMELER[3]:
                 Toplam_Mt=("Metre (mt)", "sum"),
                 Toplam_Kg=("Kilo (kg)", "sum")
             )
-            ozet_satirlari_metin = []
             for _, g in ozet_grup.iterrows():
-                satir_txt = f"• {g['Kalite Adı']}: {int(g['Top'])} Top | {g['Toplam_Mt']:.2f} mt | {g['Toplam_Kg']:.2f} kg"
-                ozet_satirlari_metin.append(satir_txt)
                 st.write(f"• **{g['Kalite Adı']}:** {int(g['Top'])} Top | **{g['Toplam_Mt']:.2f} mt** | {g['Toplam_Kg']:.2f} kg")
 
             pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili)
@@ -1812,7 +1835,6 @@ elif aktif_sekme == SEKMELER[3]:
 
             st.markdown("#### Çeki Listesi İşlemleri")
 
-            # 1. Satır: Tek dokunuşla direkt PDF açan Ön İzleme + Google Drive Kaydet (%48-%48)
             row1_c1, row1_c2 = st.columns(2)
             with row1_c1:
                 pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, key_suffix=f"prev_{sec_fis_no}")
@@ -1825,7 +1847,6 @@ elif aktif_sekme == SEKMELER[3]:
                         except Exception as e:
                             st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
 
-            # 2. Satır: PDF İndir + Direkt kişinin sohbetine giden WhatsApp (%48-%48, sıfır dikey kayma)
             row2_c1, row2_c2 = st.columns(2)
             with row2_c1:
                 st.download_button(
@@ -1838,17 +1859,11 @@ elif aktif_sekme == SEKMELER[3]:
                     key="btn_indir"
                 )
             with row2_c2:
-                paylasim_ozeti = (
-                    f"Haccar Tekstil Çeki Listesi\n"
-                    f"Fiş No: {sec_fis_no}\n"
-                    f"Müşteri: {firma_adi_secili}\n"
-                    f"Tarih: {tarih_secili}\n"
-                    + "\n".join(ozet_satirlari_metin)
-                    + f"\nGenel Toplam: {len(ceki_df)} Top | {ceki_df['Metre (mt)'].sum():.2f} mt | {ceki_df['Kilo (kg)'].sum():.2f} kg"
-                )
-                whatsapp_gonder_butonu_ciz(
+                whatsapp_pdf_gonder_butonu_ciz(
+                    pdf_bytes=pdf_bytes,
+                    dosya_adi=dosya_adi_pdf,
+                    firma_adi=firma_adi_secili,
                     telefon_raw=musteri_tel_secili,
-                    mesaj_metni=paylasim_ozeti,
                     buton_etiketi="📲 WhatsApp",
                     key_suffix=f"ceki_{sec_fis_no}"
                 )
