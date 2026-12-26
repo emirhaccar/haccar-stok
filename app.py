@@ -238,7 +238,7 @@ with tab1:
                 st.success("Tüm toplar stoğa alındı!")
                 st.rerun()
 
-# === SEKME 2: SEVKİYAT YAP ===
+# === SEKME 2: SEVKİYAT YAP (HIZLI TOPLU GÜNCELLEME) ===
 with tab2:
     st.subheader("Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
@@ -277,28 +277,38 @@ with tab2:
                 if not firma or not secilenler:
                     st.error("Firma adı ve top seçimi zorunludur.")
                 else:
-                    with st.spinner("Sevkiyat işleniyor..."):
+                    with st.spinner("Sevkiyat tek seferde işleniyor..."):
                         tarih = datetime.now().strftime("%d.%m.%Y")
                         son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
                         svk_rows = []
+                        guncellenecek_hucreler = []
+
+                        # ID sütununu tek seferde çek (kota aşımını önler)
+                        tum_idler = ws_toplar.col_values(1)
+
                         for et in secilenler:
                             satir = depoda[depoda["etiket"] == et].iloc[0]
-                            hucre = ws_toplar.find(str(satir["id"]), in_column=1)
+                            hedef_id = str(satir["id"]).strip()
+                            satir_no = tum_idler.index(hedef_id) + 1
+
                             if parca_kesim and len(secilenler) == 1 and kesilecek_mt < float(satir["metre"]):
                                 oran = kesilecek_mt / float(satir["metre"])
                                 svk_mt = round(kesilecek_mt, 2)
                                 svk_kg = round(float(satir["kg"]) * oran, 2)
                                 kalan_mt = round(float(satir["metre"]) - svk_mt, 2)
                                 kalan_kg = round(float(satir["kg"]) - svk_kg, 2)
-                                ws_toplar.update_cell(hucre.row, 5, kalan_mt)
-                                ws_toplar.update_cell(hucre.row, 6, kalan_kg)
+                                guncellenecek_hucreler.append(gspread.Cell(satir_no, 5, kalan_mt))
+                                guncellenecek_hucreler.append(gspread.Cell(satir_no, 6, kalan_kg))
                             else:
                                 svk_mt = float(satir["metre"])
                                 svk_kg = float(satir["kg"])
-                                ws_toplar.update_cell(hucre.row, 7, "Sevk Edildi")
+                                guncellenecek_hucreler.append(gspread.Cell(satir_no, 7, "Sevk Edildi"))
 
                             son_svk_id += 1
                             svk_rows.append([son_svk_id, fis_no, tarih, firma, satir["renk_no"], svk_mt, svk_kg])
+
+                        if guncellenecek_hucreler:
+                            ws_toplar.update_cells(guncellenecek_hucreler)
                         ws_sevkiyat.append_rows(svk_rows)
                     st.success("Sevkiyat tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz.")
                     st.rerun()
