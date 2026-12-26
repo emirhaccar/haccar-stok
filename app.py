@@ -21,22 +21,32 @@ from google.genai import types
 st.set_page_config(
     page_title="Haccar Tekstil | Stok & Sevkiyat",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="auto"
 )
 
-# Mobil ve masaüstü uyumlu dokunmatik alan + yan yana buton CSS düzenlemesi
+# Mobil tam ekran uyumlu buton ve sol menü CSS düzenlemesi
 st.markdown("""
 <style>
+    /* Genel taşmayı engelle */
+    .block-container {
+        padding-left: 1rem !important;
+        padding-right: 1rem !important;
+        max-width: 100% !important;
+    }
     div[data-testid="stDataEditor"] td, div[data-testid="stDataFrame"] td {
         padding-top: 6px !important;
         padding-bottom: 6px !important;
         font-size: 14px !important;
     }
     button[kind="primary"], button[kind="secondary"], div[data-testid="stDownloadButton"] button {
-        min-height: 46px !important;
-        font-size: 15px !important;
+        min-height: 44px !important;
+        font-size: 14px !important;
+        padding-left: 6px !important;
+        padding-right: 6px !important;
+        white-space: nowrap !important;
+        width: 100% !important;
     }
-    /* Sol menü öğelerini daha şık ve dokunmatik dostu yap */
+    /* Sol menü öğelerini dokunmatik dostu yap */
     section[data-testid="stSidebar"] div[role="radiogroup"] label {
         padding: 10px 12px !important;
         border-radius: 8px !important;
@@ -44,11 +54,23 @@ st.markdown("""
         font-size: 15px !important;
         font-weight: 500 !important;
     }
-    /* Mobilde bile 2'li buton kolonlarının yarı yarıya yan yana kalmasını sağla */
-    div[data-testid="stHorizontalBlock"]:has(button) {
-        flex-direction: row !important;
-        flex-wrap: nowrap !important;
-        gap: 8px !important;
+    /* Mobilde 2'li buton satırlarının ekrana tam %48-%48 sığmasını sağla (yana kaydırma olmaz) */
+    @media (max-width: 768px) {
+        div[data-testid="stHorizontalBlock"]:has(button),
+        div[data-testid="stHorizontalBlock"]:has(iframe) {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            gap: 8px !important;
+            width: 100% !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(button) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(iframe) > div[data-testid="stColumn"] {
+            flex: 1 1 48% !important;
+            width: 48% !important;
+            min-width: 0 !important;
+            max-width: 50% !important;
+        }
     }
 </style>
 """, unsafe_allow_html=True)
@@ -182,7 +204,6 @@ def onbellegi_temizle():
     tum_verileri_yukle.clear()
 
 def sonraki_fis_no_getir(df_sevkiyat):
-    """1001'den başlayarak sıradaki boş fiş numarasını üretir."""
     en_yuksek = 1000
     if not df_sevkiyat.empty and "fis_no" in df_sevkiyat.columns:
         for val in df_sevkiyat["fis_no"].dropna().astype(str):
@@ -565,7 +586,7 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
 
     return bytes(pdf.output())
 
-def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mesaj_metni, buton_etiketi="📲 Müşteriye WhatsApp'tan Gönder", key_suffix="wa"):
+def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mesaj_metni, buton_etiketi="📲 WhatsApp", key_suffix="wa", bilgi_goster=False):
     wa_numara = telefon_whatsapp_formatla(telefon_raw)
     b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
     guvenli_mesaj = json.dumps(mesaj_metni)
@@ -573,22 +594,28 @@ def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mes
     guvenli_dosya = json.dumps(dosya_adi)
 
     hedef_url_basi = f"https://wa.me/{wa_numara}?text=" if wa_numara else "https://wa.me/?text="
-    bilgi_notu = f"📞 Alıcı: {telefon_raw}" if wa_numara else "⚠️ Telefon kayıtlı değil (Kişi seçilir)"
+    bilgi_html = ""
+    yukseklik = 46
+    if bilgi_goster:
+        bilgi_notu = f"📞 Alıcı: {telefon_raw}" if wa_numara else "⚠️ Telefon kayıtlı değil"
+        bilgi_html = f'<div style="font-size: 11px; color: #555; margin-top: 3px; text-align: center;">{bilgi_notu}</div>'
+        yukseklik = 66
 
     html_kod = f"""
-    <div style="margin:0; padding:0; font-family: sans-serif;">
+    <div style="margin:0; padding:0; font-family: sans-serif; width: 100%;">
         <button id="waBtn_{key_suffix}" style="
             width: 100%;
-            min-height: 46px;
+            height: 44px;
             background-color: #25D366;
             color: white;
             border: none;
             border-radius: 8px;
-            font-size: 15px;
+            font-size: 14px;
             font-weight: 600;
             cursor: pointer;
+            white-space: nowrap;
         ">{buton_etiketi}</button>
-        <div style="font-size: 11px; color: #555; margin-top: 3px; text-align: center;">{bilgi_notu}</div>
+        {bilgi_html}
     </div>
     <script>
     document.getElementById('waBtn_{key_suffix}').addEventListener('click', async () => {{
@@ -621,7 +648,7 @@ def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mes
     }});
     </script>
     """
-    components.html(html_kod, height=70)
+    components.html(html_kod, height=yukseklik)
 
 def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
     tum_svk = ws_sevkiyat.get_all_values()
@@ -934,6 +961,9 @@ SEKMELER = [
 if "aktif_sekme" not in st.session_state:
     st.session_state["aktif_sekme"] = SEKMELER[0]
 
+def sekme_degisti_otomatik_kapat():
+    st.session_state["sidebar_kapat_tetik"] = st.session_state.get("sidebar_kapat_tetik", 0) + 1
+
 with st.sidebar:
     st.markdown("### 🧵 HACCAR TEKSTİL")
     st.caption("Stok & Sevkiyat Yönetimi")
@@ -942,13 +972,37 @@ with st.sidebar:
         "Sayfalar",
         SEKMELER,
         label_visibility="collapsed",
-        key="aktif_sekme"
+        key="aktif_sekme",
+        on_change=sekme_degisti_otomatik_kapat
     )
     st.markdown("---")
     if not df_toplar.empty:
         dep_sayac = df_toplar[df_toplar["durum"] == "Depoda"]
         dep_mt_ozet = dep_sayac["metre"].apply(sayi_temizle).sum()
         st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
+
+# Mobilde sol menüden yeni bir sekmeye tıklandığında menüyü otomatik kapat
+kapat_sayaci = st.session_state.get("sidebar_kapat_tetik", 0)
+if kapat_sayaci > 0:
+    components.html(
+        f"""
+        <script>
+        // Tetik: {kapat_sayaci}
+        (function() {{
+            if (window.parent.innerWidth <= 992) {{
+                const doc = window.parent.document;
+                const kapatBtn = doc.querySelector('[data-testid="stSidebarCollapseButton"] button')
+                              || doc.querySelector('button[aria-label="Close sidebar"]')
+                              || doc.querySelector('section[data-testid="stSidebar"] button');
+                if (kapatBtn) {{
+                    kapatBtn.click();
+                }}
+            }}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
 if "basari_mesaji" in st.session_state:
     st.success(st.session_state["basari_mesaji"])
@@ -970,8 +1024,9 @@ if "son_sevkiyat_wa" in st.session_state:
                 firma_adi=wa_bilgi["firma"],
                 telefon_raw=wa_bilgi["telefon"],
                 mesaj_metni=wa_bilgi["mesaj"],
-                buton_etiketi="📲 WhatsApp ile Gönder",
-                key_suffix="yeni_svk"
+                buton_etiketi="📲 WhatsApp Gönder",
+                key_suffix="yeni_svk",
+                bilgi_goster=True
             )
     del st.session_state["son_sevkiyat_wa"]
 
@@ -1500,7 +1555,7 @@ elif aktif_sekme == SEKMELER[3]:
         fis_ozet_df = pd.DataFrame(ozet_liste).iloc[::-1].reset_index(drop=True)
 
         arama_metni = st.text_input(
-            "🔍 Çeki Listesi Ara (Müşteri adı, kumaş kalitesi, renk no veya fiş no yazın)",
+            "🔍 Çeki Listesi Ara (Müşteri, kumaş, renk veya fiş no)",
             placeholder="Örn: İpekyol, Tafta, 5321, 1001...",
             key="ceki_arama"
         )
@@ -1552,12 +1607,12 @@ elif aktif_sekme == SEKMELER[3]:
             musteri_tel_secili = musteri_telefon_bul(df_musteriler, firma_adi_secili)
 
             st.markdown("---")
-            st.markdown(f"### 📋 Seçili Çeki Listesi: **{sec_fis_no}** — {firma_adi_secili} ({tarih_secili})")
+            st.markdown(f"#### 📋 Fiş #{sec_fis_no} — {firma_adi_secili} ({tarih_secili})")
 
-            # Düzenle ve İptal Et / Sil butonları yarı yarıya yan yana
+            # Düzenle ve Sil / İptal butonları telefonda tam yarı yarıya (%48-%48)
             y_col1, y_col2 = st.columns(2)
             with y_col1:
-                if st.button("✏️ Çeki Listesini Düzenle", use_container_width=True, key="btn_duzenle_tetik"):
+                if st.button("✏️ Düzenle", use_container_width=True, key="btn_duzenle_tetik"):
                     if st.session_state.get("duzenleme_modu_fis") == sec_fis_no:
                         del st.session_state["duzenleme_modu_fis"]
                     else:
@@ -1565,7 +1620,7 @@ elif aktif_sekme == SEKMELER[3]:
                         if "iptal_onay_fis" in st.session_state:
                             del st.session_state["iptal_onay_fis"]
             with y_col2:
-                if st.button("🗑️ İptal Et / Sil", use_container_width=True, key="btn_iptal_tetik"):
+                if st.button("🗑️ Sil / İptal", use_container_width=True, key="btn_iptal_tetik"):
                     st.session_state["iptal_onay_fis"] = sec_fis_no
                     if "duzenleme_modu_fis" in st.session_state:
                         del st.session_state["duzenleme_modu_fis"]
@@ -1578,7 +1633,7 @@ elif aktif_sekme == SEKMELER[3]:
                 )
                 onay_c1, onay_c2 = st.columns(2)
                 with onay_c1:
-                    if st.button("✅ Evet, İptal Et ve Stoğa Geri Ekle", type="primary", use_container_width=True, key="btn_iptal_onayla"):
+                    if st.button("✅ Evet, İptal Et", type="primary", use_container_width=True, key="btn_iptal_onayla"):
                         with st.spinner("Çeki listesi iptal ediliyor ve toplar stoğa geri ekleniyor..."):
                             iade_adedi = ceki_listesi_iptal_ve_stoga_iade(sec_fis_no)
                         onbellegi_temizle()
@@ -1595,8 +1650,8 @@ elif aktif_sekme == SEKMELER[3]:
             # ÇEKİ LİSTESİ DÜZENLEME MODU
             if st.session_state.get("duzenleme_modu_fis") == sec_fis_no:
                 with st.container(border=True):
-                    st.markdown("#### ✏️ Çeki Listesi Düzenleme Ekranı")
-                    st.caption("Müşteri/tarih bilgilerini değiştirebilir, tablodan metre/kilo düzeltebilir, satır silerek topu stoğa geri gönderebilir veya aşağıdan depodaki yeni topları fişe ekleyebilirsiniz.")
+                    st.markdown("#### ✏️ Çeki Listesi Düzenleme")
+                    st.caption("Müşteri/tarih değiştirebilir, tablodan metre/kilo düzeltebilir, satır silerek topu stoğa geri gönderebilir veya depodan yeni top ekleyebilirsiniz.")
 
                     dc1, dc2, dc3 = st.columns([2, 1, 1])
                     with dc1:
@@ -1617,7 +1672,7 @@ elif aktif_sekme == SEKMELER[3]:
                         "Kilo (kg)": detay["kg_num"].values,
                     })
 
-                    st.markdown("**Mevcut Kalemler** *(Satır silmek için sol kutucuğu seçip Delete tuşuna basın; silinen toplar otomatik stoğa döner)*")
+                    st.markdown("**Mevcut Kalemler** *(Satır silmek için sol kutucuğu seçip Delete tuşuna basın)*")
                     duzenlenen_kalemler = st.data_editor(
                         duz_tablo_ham,
                         num_rows="dynamic",
@@ -1649,7 +1704,7 @@ elif aktif_sekme == SEKMELER[3]:
                             + depodaki_bos_toplar["kg"].astype(str) + " kg"
                         )
                         secilen_ek_etiketler = st.multiselect(
-                            "➕ Depodan Bu Çeki Listesine Yeni Top Ekle (Opsiyonel)",
+                            "➕ Depodan Yeni Top Ekle (Opsiyonel)",
                             options=depodaki_bos_toplar["etiket"].tolist(),
                             key=f"ceki_ek_top_{sec_fis_no}"
                         )
@@ -1657,7 +1712,7 @@ elif aktif_sekme == SEKMELER[3]:
 
                     k_btn1, k_btn2 = st.columns(2)
                     with k_btn1:
-                        if st.button("💾 Değişiklikleri Kaydet", type="primary", use_container_width=True, key=f"btn_duz_kaydet_{sec_fis_no}"):
+                        if st.button("💾 Kaydet", type="primary", use_container_width=True, key=f"btn_duz_kaydet_{sec_fis_no}"):
                             if not duz_firma or not duz_fis_no.strip():
                                 st.error("Müşteri adı ve Fiş No boş bırakılamaz.")
                             else:
@@ -1721,7 +1776,7 @@ elif aktif_sekme == SEKMELER[3]:
 
             st.markdown("#### Çeki Listesi İşlemleri")
 
-            # 1. Satır: Ön İzleme ve Kaydet yarı yarıya yan yana (%50 - %50)
+            # 1. Satır: Ön İzleme ve Kaydet telefonda %48-%48 tam ekran genişliğinde
             row1_c1, row1_c2 = st.columns(2)
             with row1_c1:
                 if st.button("👁️ Ön İzleme", use_container_width=True, key="btn_onizleme"):
@@ -1735,11 +1790,11 @@ elif aktif_sekme == SEKMELER[3]:
                         except Exception as e:
                             st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
 
-            # 2. Satır: İndir ve WhatsApp Gönder yarı yarıya yan yana (%50 - %50)
+            # 2. Satır: PDF İndir ve WhatsApp telefonda %48-%48 tam ekran genişliğinde
             row2_c1, row2_c2 = st.columns(2)
             with row2_c1:
                 st.download_button(
-                    label="📥 İndir",
+                    label="📥 PDF İndir",
                     data=pdf_bytes,
                     file_name=dosya_adi_pdf,
                     mime="application/pdf",
@@ -1762,9 +1817,13 @@ elif aktif_sekme == SEKMELER[3]:
                     firma_adi=firma_adi_secili,
                     telefon_raw=musteri_tel_secili,
                     mesaj_metni=paylasim_ozeti,
-                    buton_etiketi="📲 WhatsApp Gönder",
-                    key_suffix=f"ceki_{sec_fis_no}"
+                    buton_etiketi="📲 WhatsApp",
+                    key_suffix=f"ceki_{sec_fis_no}",
+                    bilgi_goster=False
                 )
+
+            if musteri_tel_secili:
+                st.caption(f"📞 Müşteri WhatsApp No: **{musteri_tel_secili}**")
 
             if "kayit_sonucu" in st.session_state:
                 st.info(st.session_state["kayit_sonucu"])
@@ -1773,7 +1832,7 @@ elif aktif_sekme == SEKMELER[3]:
             if st.session_state["onizleme_acik"]:
                 st.markdown("#### 📄 PDF Ön İzleme")
                 b64_preview = base64.b64encode(pdf_bytes).decode("utf-8")
-                pdf_gosterici = f'<iframe src="data:application/pdf;base64,{b64_preview}" width="100%" height="650px" style="border: 1px solid #ddd; border-radius: 8px;"></iframe>'
+                pdf_gosterici = f'<iframe src="data:application/pdf;base64,{b64_preview}" width="100%" height="600px" style="border: 1px solid #ddd; border-radius: 8px;"></iframe>'
                 st.markdown(pdf_gosterici, unsafe_allow_html=True)
 
 # === SEKME 5: RENK EŞLEŞTİRME ===
