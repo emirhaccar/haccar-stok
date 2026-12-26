@@ -15,6 +15,21 @@ from google.genai import types
 
 st.set_page_config(page_title="Haccar Tekstil | Stok & Sevkiyat", layout="wide")
 
+# Mobil uyumlu dokunmatik alan iyileştirmesi
+st.markdown("""
+<style>
+    div[data-testid="stDataEditor"] td {
+        padding-top: 8px !important;
+        padding-bottom: 8px !important;
+        font-size: 15px !important;
+    }
+    button[kind="primary"] {
+        min-height: 48px !important;
+        font-size: 16px !important;
+    }
+</style>
+""", unsafe_allow_html=True)
+
 # --- 1. ŞİFRELİ GİRİŞ ---
 def sifre_kontrol():
     if "giris_yapildi" not in st.session_state:
@@ -48,6 +63,17 @@ ws_eslestirme = sh.worksheet("eslestirme")
 ws_toplar = sh.worksheet("toplar")
 ws_sevkiyat = sh.worksheet("sevkiyatlar")
 
+@st.cache_resource
+def musteriler_sayfasi_getir():
+    try:
+        return sh.worksheet("musteriler")
+    except Exception:
+        ws = sh.add_worksheet(title="musteriler", rows=500, cols=3)
+        ws.append_row(["firma_adi", "not"], value_input_option="USER_ENTERED")
+        return ws
+
+ws_musteriler = musteriler_sayfasi_getir()
+
 @st.cache_data(ttl=30, show_spinner=False)
 def tum_verileri_yukle():
     """Tüm sayfaları önbellekli ve kota korumalı şekilde tek seferde çeker."""
@@ -56,6 +82,7 @@ def tum_verileri_yukle():
         "eslestirme": (ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"]),
         "toplar": (ws_toplar, ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]),
         "sevkiyat": (ws_sevkiyat, ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg"]),
+        "musteriler": (ws_musteriler, ["firma_adi", "not"]),
     }
     sonuc = {}
     for ad, (ws, kolonlar) in sayfalar.items():
@@ -105,6 +132,25 @@ def ocr_sayi_duzelt(val, max_makul=250.0):
         num = round(num / 100.0, 2)
     return num
 
+def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin"):
+    """İlk 2 harfi yazınca filtreleyen, yeni müşteri eklemeye de izin veren seçim kutusu."""
+    kayitli = df_musteriler["firma_adi"].dropna().astype(str).str.strip().tolist() if not df_musteriler.empty else []
+    gecmis = df_sevkiyat["firma"].dropna().astype(str).str.strip().tolist() if not df_sevkiyat.empty else []
+    tum_firmalar = sorted(list({f for f in (kayitli + gecmis) if f != ""}))
+
+    secenekler = [""] + tum_firmalar + ["➕ Yeni Müşteri Yaz..."]
+    secim = st.selectbox(
+        etiket,
+        options=secenekler,
+        index=0,
+        placeholder="Müşteri adının ilk 2 harfini yazın...",
+        key=f"{key_prefix}_select"
+    )
+    if secim == "➕ Yeni Müşteri Yaz...":
+        yeni_ad = st.text_input("Yeni Müşteri / Firma Adı", key=f"{key_prefix}_yeni").strip()
+        return yeni_ad, True
+    return secim.strip(), False
+
 # --- 3. TÜRKÇE KARAKTER DESTEKLİ & LOGOLU PDF OLUŞTURUCU ---
 @st.cache_resource
 def font_hazirla():
@@ -128,7 +174,6 @@ def font_hazirla():
     return None
 
 def sabit_logo_bul():
-    """GitHub deposundaki logo.png / logo.jpg dosyasını otomatik bulur."""
     for dosya_adi in ["logo.png", "logo.jpg", "logo.jpeg", "LOGO.png", "LOGO.jpg"]:
         if os.path.exists(dosya_adi):
             with open(dosya_adi, "rb") as f:
@@ -150,7 +195,6 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
         tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
         tr_temizle = lambda s: str(s).translate(tr_map)
 
-    # Önce manuel yüklenen logoya bak, yoksa repodaki sabit logoyu kullan
     aktif_logo = logo_bytes if logo_bytes is not None else sabit_logo_bul()
 
     if aktif_logo is not None:
@@ -160,14 +204,12 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
     else:
         pdf.set_y(15)
 
-    # Sağ üst başlık ve fiş bilgileri
     pdf.set_font(font_adi, "B", 15)
     pdf.cell(0, 9, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
     pdf.set_font(font_adi, "", 10)
     pdf.cell(0, 6, tr_temizle(f"Fiş No: {fis_no}"), ln=True, align="R")
     pdf.cell(0, 6, tr_temizle(f"Tarih: {tarih}"), ln=True, align="R")
 
-    # Logonun altına temiz geçiş yap
     if aktif_logo is not None and pdf.get_y() < 38:
         pdf.set_y(38)
     else:
@@ -256,6 +298,7 @@ df_kartela = veriler["kartela"].copy()
 df_eslestirme = veriler["eslestirme"].copy()
 df_toplar = veriler["toplar"].copy()
 df_sevkiyat = veriler["sevkiyat"].copy()
+df_musteriler = veriler["musteriler"].copy()
 
 st.title("🧵 Haccar Tekstil | Stok & Sevkiyat")
 
@@ -270,7 +313,7 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🚚 Sevkiyat Yap",
     "📄 Çeki Listesi",
     "🔗 Renk Eşleştirme",
-    "📊 Özet & Kartela"
+    "📊 Özet, Kartela & Müşteriler"
 ])
 
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
@@ -340,19 +383,14 @@ with tab1:
         )
 
         direkt_firma = ""
+        yeni_musteri_mi = False
         direkt_fis_no = ""
         if islem_yonu.startswith("🚚"):
             dc1, dc2 = st.columns(2)
             with dc1:
-                gecmis_firmalar = sorted([f for f in df_sevkiyat["firma"].unique().tolist() if str(f).strip() != ""]) if not df_sevkiyat.empty else []
-                if gecmis_firmalar:
-                    firma_secim = st.selectbox("Kayıtlı Müşterilerden Seç (veya alttan yeni yaz)", ["+ Yeni Müşteri Yaz"] + gecmis_firmalar)
-                    if firma_secim == "+ Yeni Müşteri Yaz":
-                        direkt_firma = st.text_input("Müşteri / Firma Adı")
-                    else:
-                        direkt_firma = firma_secim
-                else:
-                    direkt_firma = st.text_input("Müşteri / Firma Adı")
+                direkt_firma, yeni_musteri_mi = musteri_secici_bileseni(
+                    df_musteriler, df_sevkiyat, key_prefix="direkt", etiket="Müşteri / Firma Seçin (İlk 2 harfi yazın)"
+                )
             with dc2:
                 direkt_fis_no = st.text_input("Sevkiyat Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="direkt_fis")
 
@@ -360,14 +398,18 @@ with tab1:
         if st.button(buton_etiketi, type="primary", use_container_width=True):
             if not secili_renk_no:
                 st.error("Lütfen bir Kartela Renk No belirleyin.")
-            elif islem_yonu.startswith("🚚") and not direkt_firma.strip():
-                st.error("Doğrudan sevkiyat için Müşteri / Firma Adı girmelisiniz.")
+            elif islem_yonu.startswith("🚚") and not direkt_firma:
+                st.error("Doğrudan sevkiyat için Müşteri / Firma seçmeli veya yazmalısınız.")
             else:
                 with st.spinner("Google Sheets'e işleniyor..."):
                     if df_kartela.empty or secili_renk_no not in df_kartela["renk_no"].astype(str).values:
                         ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad], value_input_option="USER_ENTERED")
                     if eslesen.empty:
                         ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="USER_ENTERED")
+                    if islem_yonu.startswith("🚚") and yeni_musteri_mi and direkt_firma:
+                        mevcut_m = df_musteriler["firma_adi"].astype(str).str.strip().tolist() if not df_musteriler.empty else []
+                        if direkt_firma not in mevcut_m:
+                            ws_musteriler.append_row([direkt_firma, ""], value_input_option="USER_ENTERED")
 
                     son_id = int(pd.to_numeric(df_toplar["id"]).max()) if not df_toplar.empty else 0
                     son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
@@ -387,7 +429,7 @@ with tab1:
                             yeni_top_satirlari.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), durum_metni])
                             if islem_yonu.startswith("🚚"):
                                 son_svk_id += 1
-                                yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma.strip(), secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val)])
+                                yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma, secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val)])
 
                     ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
                     if yeni_svk_satirlari:
@@ -396,7 +438,7 @@ with tab1:
                 onbellegi_temizle()
                 del st.session_state["okunan_fis"]
                 if islem_yonu.startswith("🚚"):
-                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma.strip()}' firmasına sevk edildi! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
+                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma}' firmasına sevk edildi! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
                 else:
                     st.session_state["basari_mesaji"] = f"✅ Başarıyla stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
                 st.rerun()
@@ -407,7 +449,7 @@ with tab2:
 
     with st.expander("➕ Manuel Yeni Top Ekle"):
         if df_kartela.empty:
-            st.warning("Önce 'Özet & Kartela' sekmesinden en az bir kartela kartı oluşturun.")
+            st.warning("Önce 'Özet, Kartela & Müşteriler' sekmesinden en az bir kartela kartı oluşturun.")
         else:
             mc1, mc2, mc3, mc4, mc5 = st.columns([2, 1.5, 1, 1, 1])
             kartela_secenekleri = df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")"
@@ -528,7 +570,7 @@ with tab2:
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
-# === SEKME 3: SEVKİYAT YAP ===
+# === SEKME 3: SEVKİYAT YAP (MOBİL TABLO SEÇİMLİ + ARAMALI MÜŞTERİ) ===
 with tab3:
     st.subheader("Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
@@ -546,15 +588,25 @@ with tab3:
         if depoda.empty:
             st.warning("Depoda sevk edilecek top kalmadı.")
         else:
+            # 1. Müşteri & Fiş Bilgisi
+            c1, c2 = st.columns(2)
+            with c1:
+                firma, yeni_svk_musteri = musteri_secici_bileseni(
+                    df_musteriler, df_sevkiyat, key_prefix="svk", etiket="1. Müşteri / Firma (İlk 2 harfi yazın)"
+                )
+            with c2:
+                fis_no = st.text_input("Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="svk_fis_no")
+
+            # 2. Kalite Adı ve Renk No Seçimi
             sc1, sc2 = st.columns(2)
             with sc1:
                 mevcut_kaliteler = sorted(depoda["kalite_ad"].unique().tolist())
-                sec_svk_kalite = st.selectbox("1. Kalite Adı Seçin", mevcut_kaliteler)
+                sec_svk_kalite = st.selectbox("2. Kalite Adı Seçin", mevcut_kaliteler)
             with sc2:
                 kalite_stok = depoda[depoda["kalite_ad"] == sec_svk_kalite].copy()
                 kalite_stok["renk_secenek"] = kalite_stok["renk_no"] + (" (" + kalite_stok["renk_adi"] + ")").where(kalite_stok["renk_adi"] != "", "")
                 renk_secenekleri = ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist())
-                sec_svk_renk = st.selectbox("2. Renk No Seçin", renk_secenekleri)
+                sec_svk_renk = st.selectbox("3. Renk No Seçin", renk_secenekleri)
 
             if sec_svk_renk != "Tümü":
                 sec_renk_kodu = sec_svk_renk.split(" (")[0].strip()
@@ -562,49 +614,70 @@ with tab3:
             else:
                 filtrelenmis_stok = kalite_stok.copy()
 
-            st.info(f"📦 Seçilen grupta depoda **{len(filtrelenmis_stok)} Top** | **{filtrelenmis_stok['metre'].sum():.2f} mt** | **{filtrelenmis_stok['kg'].sum():.2f} kg** hazır stok bulunuyor.")
+            # 3. Mobil Uyumlu Tablo ile Top Seçimi
+            st.markdown("#### 4. Sevk Edilecek Topları Tablodan İşaretleyin")
+            tumunu_sec = st.checkbox("Listelenen tüm topları seç", key="svk_tumunu_sec")
 
-            c1, c2 = st.columns(2)
-            with c1:
-                firma = st.text_input("3. Müşteri / Firma Adı")
-            with c2:
-                fis_no = st.text_input("Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="svk_fis_no")
+            secim_tablosu = pd.DataFrame({
+                "Seç": [tumunu_sec] * len(filtrelenmis_stok),
+                "Top ID": pd.to_numeric(filtrelenmis_stok["id"]).astype(int).values,
+                "Renk No": filtrelenmis_stok["renk_no"].values,
+                "Metre (mt)": filtrelenmis_stok["metre"].values,
+                "Kilo (kg)": filtrelenmis_stok["kg"].values,
+                "Boyahane": filtrelenmis_stok["boyahane"].values,
+            })
 
-            filtrelenmis_stok["etiket"] = (
-                "ID#" + filtrelenmis_stok["id"].astype(str) +
-                " — Renk: " + filtrelenmis_stok["renk_no"] +
-                " | " + filtrelenmis_stok["metre"].map("{:.2f}".format) + " mt / " +
-                filtrelenmis_stok["kg"].map("{:.2f}".format) + " kg (" + filtrelenmis_stok["boyahane"] + ")"
+            duzenlenen_secim = st.data_editor(
+                secim_tablosu,
+                use_container_width=True,
+                hide_index=True,
+                disabled=["Top ID", "Renk No", "Metre (mt)", "Kilo (kg)", "Boyahane"],
+                column_config={
+                    "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
+                    "Top ID": st.column_config.NumberColumn("ID", format="%d", width="small"),
+                    "Renk No": st.column_config.TextColumn("Renk", width="small"),
+                    "Metre (mt)": st.column_config.NumberColumn("Metre", format="%.2f", width="small"),
+                    "Kilo (kg)": st.column_config.NumberColumn("Kilo", format="%.2f", width="small"),
+                    "Boyahane": st.column_config.TextColumn("Kaynak", width="medium"),
+                },
+                key=f"svk_tablo_{sec_svk_kalite}_{sec_svk_renk}_{tumunu_sec}"
             )
-            secilenler = st.multiselect("4. Sevk Edilecek Topları Seçin", filtrelenmis_stok["etiket"])
 
-            if secilenler:
-                secili_df = filtrelenmis_stok[filtrelenmis_stok["etiket"].isin(secilenler)]
-                st.write(f"**Seçilen:** {len(secili_df)} Top  |  **{secili_df['metre'].sum():.2f} mt**  |  **{secili_df['kg'].sum():.2f} kg**")
+            secili_satirlar = duzenlenen_secim[duzenlenen_secim["Seç"] == True]
+            secili_idler = [str(x) for x in secili_satirlar["Top ID"].tolist()]
+
+            if not secili_satirlar.empty:
+                st.success(f"🛒 **Seçilen:** {len(secili_satirlar)} Top  |  **{secili_satirlar['Metre (mt)'].sum():.2f} mt**  |  **{secili_satirlar['Kilo (kg)'].sum():.2f} kg**")
+            else:
+                st.caption("Sevk etmek istediğiniz topların solundaki **Seç** kutusuna dokunun.")
 
             parca_kesim = st.checkbox("Tek toptan parça kesilecek")
             kesilecek_mt = 0.0
-            if parca_kesim and len(secilenler) == 1:
-                tek = filtrelenmis_stok[filtrelenmis_stok["etiket"] == secilenler[0]].iloc[0]
-                kesilecek_mt = st.number_input("Kesilecek Metre", min_value=0.1, max_value=float(tek["metre"]), step=1.0)
+            if parca_kesim and len(secili_satirlar) == 1:
+                tek_mt = float(secili_satirlar.iloc[0]["Metre (mt)"])
+                kesilecek_mt = st.number_input("Kesilecek Metre", min_value=0.1, max_value=tek_mt, step=1.0)
 
             if st.button("🚚 Sevkiyatı Onayla", type="primary", use_container_width=True):
-                if not firma or not secilenler:
-                    st.error("Firma adı ve top seçimi zorunludur.")
+                if not firma or not secili_idler:
+                    st.error("Müşteri seçimi ve en az 1 top işaretlemesi zorunludur.")
                 else:
-                    with st.spinner("Sevkiyat tek seferde işleniyor..."):
+                    with st.spinner("Sevkiyat işleniyor..."):
+                        if yeni_svk_musteri and firma:
+                            mevcut_m = df_musteriler["firma_adi"].astype(str).str.strip().tolist() if not df_musteriler.empty else []
+                            if firma not in mevcut_m:
+                                ws_musteriler.append_row([firma, ""], value_input_option="USER_ENTERED")
+
                         tarih = datetime.now().strftime("%d.%m.%Y")
                         son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
                         svk_rows = []
                         guncellenecek_hucreler = []
                         tum_idler = ws_toplar.col_values(1)
 
-                        for et in secilenler:
-                            satir = filtrelenmis_stok[filtrelenmis_stok["etiket"] == et].iloc[0]
-                            hedef_id = str(satir["id"]).strip()
+                        for hedef_id in secili_idler:
+                            satir = filtrelenmis_stok[filtrelenmis_stok["id"].astype(str).str.strip() == hedef_id].iloc[0]
                             satir_no = tum_idler.index(hedef_id) + 1
 
-                            if parca_kesim and len(secilenler) == 1 and kesilecek_mt < float(satir["metre"]):
+                            if parca_kesim and len(secili_idler) == 1 and kesilecek_mt < float(satir["metre"]):
                                 oran = kesilecek_mt / float(satir["metre"])
                                 svk_mt = round(kesilecek_mt, 2)
                                 svk_kg = round(float(satir["kg"]) * oran, 2)
@@ -624,7 +697,7 @@ with tab3:
                             ws_toplar.update_cells(guncellenecek_hucreler, value_input_option="USER_ENTERED")
                         ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
                     onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat ({fis_no}) tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
+                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat ({fis_no} → {firma}) tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
                     st.rerun()
 
 # === SEKME 4: ÇEKİ LİSTESİ ===
@@ -679,7 +752,7 @@ with tab5:
     st.subheader("Boyahane → Kartela Renk Eşleştirme Havuzu")
     st.dataframe(df_eslestirme, use_container_width=True, hide_index=True)
 
-# === SEKME 6: ÖZET & KARTELA ===
+# === SEKME 6: ÖZET, KARTELA & MÜŞTERİLER ===
 with tab6:
     c1, c2 = st.columns([1, 2])
     with c1:
@@ -713,3 +786,58 @@ with tab6:
                 stok_ozet["Metre"] = 0.0
                 stok_ozet["Kg"] = 0.0
             st.dataframe(stok_ozet, use_container_width=True, hide_index=True)
+
+    st.markdown("---")
+    st.subheader("👥 Müşteri Listesi İçeri Al & Yönet")
+    mc1, mc2 = st.columns([1.2, 1])
+
+    with mc1:
+        st.markdown("**Toplu Müşteri Ekle (Kopyala-Yapıştır veya Dosya Yükle)**")
+        toplu_metin = st.text_area(
+            "Her satıra bir müşteri adı gelecek şekilde yapıştırın:",
+            placeholder="Örn:\nİpekyol Giyim\nRoman Mağazacılık\nAdil Işık\nVakko Tekstil",
+            height=140
+        )
+        musteri_dosya = st.file_uploader("Veya Excel / CSV dosyası yükleyin (İlk sütun müşteri adı olmalı)", type=["xlsx", "xls", "csv"])
+
+        if st.button("📥 Müşterileri İçeri Al", type="primary"):
+            yeni_isimler = []
+            if toplu_metin.strip():
+                yeni_isimler.extend([satir.strip() for satir in toplu_metin.splitlines() if satir.strip()])
+
+            if musteri_dosya is not None:
+                try:
+                    if musteri_dosya.name.endswith(".csv"):
+                        yuklenen_df = pd.read_csv(musteri_dosya)
+                    else:
+                        yuklenen_df = pd.read_excel(musteri_dosya)
+                    if not yuklenen_df.empty:
+                        ilk_kolon = yuklenen_df.iloc[:, 0].dropna().astype(str).str.strip().tolist()
+                        yeni_isimler.extend([x for x in ilk_kolon if x != ""])
+                except Exception as e:
+                    st.error(f"Dosya okunurken hata oluştu: {e}")
+
+            if not yeni_isimler:
+                st.warning("İçeri alınacak müşteri adı girmediniz.")
+            else:
+                mevcut_set = set(df_musteriler["firma_adi"].dropna().astype(str).str.strip().tolist()) if not df_musteriler.empty else set()
+                eklenecek_satirlar = []
+                for isim in yeni_isimler:
+                    if isim not in mevcut_set:
+                        mevcut_set.add(isim)
+                        eklenecek_satirlar.append([isim, ""])
+
+                if eklenecek_satirlar:
+                    ws_musteriler.append_rows(eklenecek_satirlar, value_input_option="USER_ENTERED")
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = f"✅ {len(eklenecek_satirlar)} yeni müşteri başarıyla listeye eklendi!"
+                    st.rerun()
+                else:
+                    st.info("Yazdığınız tüm müşteriler zaten sistemde kayıtlı.")
+
+    with mc2:
+        st.markdown("**Kayıtlı Müşteri Havuzu**")
+        if df_musteriler.empty:
+            st.info("Henüz kayıtlı müşteri yok. Sol taraftan toplu olarak ekleyebilirsiniz.")
+        else:
+            st.dataframe(df_musteriler[["firma_adi"]].rename(columns={"firma_adi": "Müşteri / Firma Adı"}), use_container_width=True, hide_index=True, height=260)
