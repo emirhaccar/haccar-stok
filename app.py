@@ -4,6 +4,7 @@ from datetime import datetime
 import io
 import json
 import os
+import time
 import urllib.request
 from PIL import Image
 from fpdf import FPDF
@@ -33,7 +34,7 @@ def sifre_kontrol():
 
 sifre_kontrol()
 
-# --- 2. GOOGLE SHEETS BAĞLANTISI ---
+# --- 2. GOOGLE SHEETS BAĞLANTISI & KOTA KORUMALI VERİ ÇEKME ---
 @st.cache_resource
 def baglan_gsheets():
     scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
@@ -47,16 +48,38 @@ ws_eslestirme = sh.worksheet("eslestirme")
 ws_toplar = sh.worksheet("toplar")
 ws_sevkiyat = sh.worksheet("sevkiyatlar")
 
-def tablo_cek(ws, kolonlar):
-    tum_satirlar = ws.get_all_values()
-    if len(tum_satirlar) <= 1:
-        return pd.DataFrame(columns=kolonlar)
-    basliklar = tum_satirlar[0]
-    df = pd.DataFrame(tum_satirlar[1:], columns=basliklar)
-    for k in kolonlar:
-        if k not in df.columns:
-            df[k] = ""
-    return df
+@st.cache_data(ttl=30, show_spinner=False)
+def tum_verileri_yukle():
+    """Tüm sayfaları önbellekli ve kota korumalı şekilde tek seferde çeker."""
+    sayfalar = {
+        "kartela": (ws_kartela, ["renk_no", "kalite_ad", "renk_adi"]),
+        "eslestirme": (ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"]),
+        "toplar": (ws_toplar, ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]),
+        "sevkiyat": (ws_sevkiyat, ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg"]),
+    }
+    sonuc = {}
+    for ad, (ws, kolonlar) in sayfalar.items():
+        for deneme in range(3):
+            try:
+                tum_satirlar = ws.get_all_values()
+                if len(tum_satirlar) <= 1:
+                    df = pd.DataFrame(columns=kolonlar)
+                else:
+                    basliklar = tum_satirlar[0]
+                    df = pd.DataFrame(tum_satirlar[1:], columns=basliklar)
+                    for k in kolonlar:
+                        if k not in df.columns:
+                            df[k] = ""
+                sonuc[ad] = df
+                break
+            except Exception as e:
+                if deneme == 2:
+                    raise e
+                time.sleep(2.5)
+    return sonuc
+
+def onbellegi_temizle():
+    tum_verileri_yukle.clear()
 
 def sayi_temizle(val):
     try:
@@ -82,7 +105,7 @@ def ocr_sayi_duzelt(val, max_makul=250.0):
         num = round(num / 100.0, 2)
     return num
 
-# --- 3. TÜRKÇE KARAKTER DESTEKLİ PDF OLUŞTURUCU (HATA KORUMALI) ---
+# --- 3. TÜRKÇE KARAKTER DESTEKLİ PDF OLUŞTURUCU ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -211,10 +234,11 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
     return veri
 
 # --- 5. VERİLERİ ÇEK ---
-df_kartela = tablo_cek(ws_kartela, ["renk_no", "kalite_ad", "renk_adi"])
-df_eslestirme = tablo_cek(ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"])
-df_toplar = tablo_cek(ws_toplar, ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"])
-df_sevkiyat = tablo_cek(ws_sevkiyat, ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg"])
+veriler = tum_verileri_yukle()
+df_kartela = veriler["kartela"].copy()
+df_eslestirme = veriler["eslestirme"].copy()
+df_toplar = veriler["toplar"].copy()
+df_sevkiyat = veriler["sevkiyat"].copy()
 
 st.title("🧵 Haccar Tekstil | Stok & Sevkiyat")
 
@@ -352,6 +376,7 @@ with tab1:
                     if yeni_svk_satirlari:
                         ws_sevkiyat.append_rows(yeni_svk_satirlari, value_input_option="USER_ENTERED")
 
+                onbellegi_temizle()
                 del st.session_state["okunan_fis"]
                 if islem_yonu.startswith("🚚"):
                     st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma.strip()}' firmasına sevk edildi! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
@@ -387,6 +412,7 @@ with tab2:
                         sec_r = m_kartela.split(" | ")[0].strip()
                         yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
                         ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda"], value_input_option="USER_ENTERED")
+                        onbellegi_temizle()
                         st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) başarıyla stoğa eklendi!"
                         st.rerun()
 
@@ -481,6 +507,7 @@ with tab2:
 
                 ws_toplar.clear()
                 ws_toplar.update("A1", satirlar_listesi, value_input_option="USER_ENTERED")
+            onbellegi_temizle()
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
@@ -579,6 +606,7 @@ with tab3:
                         if guncellenecek_hucreler:
                             ws_toplar.update_cells(guncellenecek_hucreler, value_input_option="USER_ENTERED")
                         ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
+                    onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ Sevkiyat ({fis_no}) tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
                     st.rerun()
 
@@ -648,6 +676,7 @@ with tab6:
                     st.error("Bu Renk No zaten kayıtlı!")
                 else:
                     ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip()], value_input_option="USER_ENTERED")
+                    onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ {r_no.strip()} - {k_ad.strip()} kartelaya eklendi!"
                     st.rerun()
     with c2:
