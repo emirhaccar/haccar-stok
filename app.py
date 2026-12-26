@@ -82,20 +82,42 @@ def ocr_sayi_duzelt(val, max_makul=250.0):
         num = round(num / 100.0, 2)
     return num
 
-# --- 3. TÜRKÇE KARAKTER DESTEKLİ PDF OLUŞTURUCU ---
+# --- 3. TÜRKÇE KARAKTER DESTEKLİ PDF OLUŞTURUCU (HATA KORUMALI) ---
+@st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
-    if not os.path.exists(font_yolu):
-        url = "https://github.com/dejavu-fonts/dejavu-fonts/raw/version_2_37/ttf/DejaVuSans.ttf"
-        urllib.request.urlretrieve(url, font_yolu)
-    return font_yolu
+    if os.path.exists(font_yolu) and os.path.getsize(font_yolu) > 10000:
+        return font_yolu
+    kaynaklar = [
+        "https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf",
+        "https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf",
+        "https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf",
+    ]
+    for url in kaynaklar:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=10) as resp, open(font_yolu, "wb") as f:
+                f.write(resp.read())
+            if os.path.exists(font_yolu) and os.path.getsize(font_yolu) > 10000:
+                return font_yolu
+        except Exception:
+            continue
+    return None
 
 def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
     font_path = font_hazirla()
     pdf = FPDF()
     pdf.add_page()
-    pdf.add_font("DejaVu", "", font_path)
-    pdf.add_font("DejaVu", "B", font_path)
+
+    if font_path:
+        pdf.add_font("DejaVu", "", font_path)
+        pdf.add_font("DejaVu", "B", font_path)
+        font_adi = "DejaVu"
+        tr_temizle = lambda s: str(s)
+    else:
+        font_adi = "Helvetica"
+        tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+        tr_temizle = lambda s: str(s).translate(tr_map)
 
     if logo_bytes is not None:
         img_stream = io.BytesIO(logo_bytes)
@@ -104,39 +126,39 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
     else:
         pdf.set_y(15)
 
-    pdf.set_font("DejaVu", "B", 15)
-    pdf.cell(0, 10, "ÇEKİ LİSTESİ", ln=True, align="R")
-    pdf.set_font("DejaVu", "", 10)
-    pdf.cell(0, 6, f"Fiş No: {fis_no}", ln=True, align="R")
-    pdf.cell(0, 6, f"Tarih: {tarih}", ln=True, align="R")
+    pdf.set_font(font_adi, "B", 15)
+    pdf.cell(0, 10, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
+    pdf.set_font(font_adi, "", 10)
+    pdf.cell(0, 6, tr_temizle(f"Fiş No: {fis_no}"), ln=True, align="R")
+    pdf.cell(0, 6, tr_temizle(f"Tarih: {tarih}"), ln=True, align="R")
     pdf.ln(4)
 
-    pdf.set_font("DejaVu", "B", 11)
-    pdf.cell(0, 8, f"Müşteri / Firma: {firma}", ln=True)
+    pdf.set_font(font_adi, "B", 11)
+    pdf.cell(0, 8, tr_temizle(f"Müşteri / Firma: {firma}"), ln=True)
     pdf.ln(3)
 
     pdf.set_fill_color(240, 240, 240)
-    pdf.set_font("DejaVu", "B", 10)
+    pdf.set_font(font_adi, "B", 10)
     basliklar = ["Kalite Adı", "Renk No", "Metre (mt)", "Kilo (kg)"]
     genislikler = [70, 50, 35, 35]
     hizalar = ["L", "C", "R", "R"]
 
     for i in range(4):
-        pdf.cell(genislikler[i], 9, basliklar[i], border=1, align=hizalar[i], fill=True)
+        pdf.cell(genislikler[i], 9, tr_temizle(basliklar[i]), border=1, align=hizalar[i], fill=True)
     pdf.ln()
 
-    pdf.set_font("DejaVu", "", 10)
+    pdf.set_font(font_adi, "", 10)
     for _, row in kalemler_df.iterrows():
-        pdf.cell(70, 8, str(row["Kalite Adı"]), border=1, align="L")
-        pdf.cell(50, 8, str(row["Renk No"]), border=1, align="C")
+        pdf.cell(70, 8, tr_temizle(row["Kalite Adı"]), border=1, align="L")
+        pdf.cell(50, 8, tr_temizle(row["Renk No"]), border=1, align="C")
         pdf.cell(35, 8, f"{float(row['Metre (mt)']):.2f}", border=1, align="R")
         pdf.cell(35, 8, f"{float(row['Kilo (kg)']):.2f}", border=1, align="R")
         pdf.ln()
 
     pdf.ln(6)
-    pdf.set_font("DejaVu", "B", 11)
-    pdf.cell(0, 8, "Kumaş Toplamı", ln=True)
-    pdf.set_font("DejaVu", "", 10)
+    pdf.set_font(font_adi, "B", 11)
+    pdf.cell(0, 8, tr_temizle("Kumaş Toplamı"), ln=True)
+    pdf.set_font(font_adi, "", 10)
 
     grup = kalemler_df.groupby("Kalite Adı", as_index=False).agg(
         Top_Sayisi=("Metre (mt)", "count"),
@@ -144,15 +166,15 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
         Toplam_Kg=("Kilo (kg)", "sum")
     )
     for _, g in grup.iterrows():
-        satir_metni = f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"
-        pdf.cell(0, 7, satir_metni, ln=True)
+        satir_metni = f"- {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"
+        pdf.cell(0, 7, tr_temizle(satir_metni), ln=True)
 
     pdf.ln(3)
-    pdf.set_font("DejaVu", "B", 11)
+    pdf.set_font(font_adi, "B", 11)
     genel_top = len(kalemler_df)
     genel_mt = kalemler_df["Metre (mt)"].sum()
     genel_kg = kalemler_df["Kilo (kg)"].sum()
-    pdf.cell(0, 9, f"GENEL TOPLAM:  {genel_top} Top  |  {genel_mt:.2f} mt  |  {genel_kg:.2f} kg", border="T", ln=True, align="R")
+    pdf.cell(0, 9, tr_temizle(f"GENEL TOPLAM:  {genel_top} Top  |  {genel_mt:.2f} mt  |  {genel_kg:.2f} kg"), border="T", ln=True, align="R")
 
     return bytes(pdf.output())
 
@@ -281,7 +303,6 @@ with tab1:
         if islem_yonu.startswith("🚚"):
             dc1, dc2 = st.columns(2)
             with dc1:
-                # Daha önce sevkiyat yapılan müşterileri öneri olarak göster ama yeni de yazılabilsin
                 gecmis_firmalar = sorted([f for f in df_sevkiyat["firma"].unique().tolist() if str(f).strip() != ""]) if not df_sevkiyat.empty else []
                 if gecmis_firmalar:
                     firma_secim = st.selectbox("Kayıtlı Müşterilerden Seç (veya alttan yeni yaz)", ["+ Yeni Müşteri Yaz"] + gecmis_firmalar)
@@ -463,7 +484,7 @@ with tab2:
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
-# === SEKME 3: SEVKİYAT YAP (KALİTE ADI + RENK NO SEÇİMLİ) ===
+# === SEKME 3: SEVKİYAT YAP ===
 with tab3:
     st.subheader("Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
@@ -481,7 +502,6 @@ with tab3:
         if depoda.empty:
             st.warning("Depoda sevk edilecek top kalmadı.")
         else:
-            # 1. Adım: Kalite Adı ve Renk No Seçimi
             sc1, sc2 = st.columns(2)
             with sc1:
                 mevcut_kaliteler = sorted(depoda["kalite_ad"].unique().tolist())
@@ -500,7 +520,6 @@ with tab3:
 
             st.info(f"📦 Seçilen grupta depoda **{len(filtrelenmis_stok)} Top** | **{filtrelenmis_stok['metre'].sum():.2f} mt** | **{filtrelenmis_stok['kg'].sum():.2f} kg** hazır stok bulunuyor.")
 
-            # 2. Adım: Müşteri & Fiş Bilgisi
             c1, c2 = st.columns(2)
             with c1:
                 firma = st.text_input("3. Müşteri / Firma Adı")
