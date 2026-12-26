@@ -9,7 +9,7 @@ import re
 import time
 import base64
 import urllib.request
-from PIL import Image
+from PIL import Image, ImageOps
 from fpdf import FPDF
 import gspread
 from google.oauth2.service_account import Credentials
@@ -634,14 +634,13 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
 
     antet_ciz()
 
-    # A5 Genişlik: 148 mm -> Sol marj 5 mm, Sağ marj 5 mm, Orta boşluk 4 mm -> İki blok x 67 mm
     blok_x_koordinatlari = [5.0, 76.0]
-    kolon_genislikleri = [6.0, 18.0, 22.0, 11.0, 10.0]  # Toplam = 67.0 mm
+    kolon_genislikleri = [6.0, 18.0, 22.0, 11.0, 10.0]
     kolon_basliklari = ["No", "Kalite", "Renk", "Mt", "Kg"]
     kolon_hizalari = ["C", "L", "L", "R", "R"]
     satir_yuksekligi = 5.0
     baslik_yuksekligi = 5.5
-    blok_satir_kapasitesi = 22  # 22 x 2 = 44 satır/sayfa
+    blok_satir_kapasitesi = 22
 
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
@@ -1100,13 +1099,27 @@ def musteri_excel_ayristir(yuklenen_df):
         })
     return kayitlar
 
-# --- 4. GEMINI AI İLE FOTOĞRAFTAN FİŞ OKUMA ---
+# --- 4. GEMINI AI İLE FOTOĞRAFTAN FİŞ OKUMA (WHATSAPP WEBP/JPG UYUMLU & HATA KORUMALI) ---
 def fisi_yapay_zeka_ile_oku(image_bytes):
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     img = Image.open(io.BytesIO(image_bytes))
+    img = ImageOps.exif_transpose(img)
     img.thumbnail((1600, 1600))
-    if img.mode not in ("RGB", "L"):
+    if img.mode in ("RGBA", "P", "LA"):
+        arka_plan = Image.new("RGB", img.size, (255, 255, 255))
+        if img.mode == "P":
+            img = img.convert("RGBA")
+        arka_plan.paste(img, mask=img.split()[-1])
+        img = arka_plan
+    elif img.mode != "RGB":
         img = img.convert("RGB")
+
+    # Tüm WhatsApp formatlarını (WebP/PNG/JPEG) standart temiz JPEG'e çevir
+    temiz_buf = io.BytesIO()
+    img.save(temiz_buf, format="JPEG", quality=90)
+    temiz_buf.seek(0)
+    temiz_img = Image.open(temiz_buf)
+
     prompt = """
     Bu bir boyahane / fason kumaş çeki listesi fotoğrafıdır. Fotoğraf yan veya ters çekilmiş olabilir, önce metni doğru yöne çevirerek dikkatlice oku.
     Sadece aşağıdaki JSON formatında yanıt ver, başka açıklama yazma:
@@ -1125,21 +1138,34 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
     - En alttaki 'Toplam' satırını listeye EKLEME, sadece tek tek topları ekle.
     - Fişte kilo sütunu yoksa kg değerini 0.0 yaz.
     """
-    resp = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=[img, prompt],
-        config=types.GenerateContentConfig(response_mime_type="application/json")
-    )
-    veri = json.loads(resp.text)
 
-    if any(k in tr_kucuk(veri.get("kumas_cinsi", "") + veri.get("boyahane_renk_kodu", "") + veri.get("boyahane", "")) for k in ["abraham", "petrol", "acarer"]):
-        veri["boyahane"] = "Acarer Boyahanesi"
+    son_hata = None
+    for deneme in range(3):
+        try:
+            resp = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=[temiz_img, prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json")
+            )
+            ham_metin = (resp.text or "").strip()
+            if ham_metin.startswith("```"):
+                ham_metin = re.sub(r"^```[a-zA-Z]*\n?", "", ham_metin)
+                ham_metin = re.sub(r"\n?```$", "", ham_metin).strip()
+            veri = json.loads(ham_metin)
 
-    for t in veri.get("toplar", []):
-        t["barkod"] = barkod_temizle(t.get("barkod", ""))
-        t["metre"] = ocr_sayi_duzelt(t.get("metre", 0), max_makul=250.0)
-        t["kg"] = ocr_sayi_duzelt(t.get("kg", 0), max_makul=120.0)
-    return veri
+            if any(k in tr_kucuk(veri.get("kumas_cinsi", "") + veri.get("boyahane_renk_kodu", "") + veri.get("boyahane", "")) for k in ["abraham", "petrol", "acarer"]):
+                veri["boyahane"] = "Acarer Boyahanesi"
+
+            for t in veri.get("toplar", []):
+                t["barkod"] = barkod_temizle(t.get("barkod", ""))
+                t["metre"] = ocr_sayi_duzelt(t.get("metre", 0), max_makul=250.0)
+                t["kg"] = ocr_sayi_duzelt(t.get("kg", 0), max_makul=120.0)
+            return veri
+        except Exception as e:
+            son_hata = e
+            time.sleep(1.5 * (deneme + 1))
+
+    raise RuntimeError(f"Fiş okunamadı: {son_hata}")
 
 # --- 5. VERİLERİ ÇEK ---
 veriler = tum_verileri_yukle()
@@ -1217,11 +1243,46 @@ if "son_sevkiyat_wa" in st.session_state:
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
 if aktif_sekme == SEKMELER[0]:
     st.subheader("📸 Fotoğraftan Çeki Listesi İçeri Al")
-    yuklenen_foto = st.file_uploader("Boyahane çeki listesi fotoğrafını çek veya galeriden seç")
+
+    if "fis_uploader_key" not in st.session_state:
+        st.session_state["fis_uploader_key"] = 0
+
+    yuklenen_foto = st.file_uploader(
+        "Boyahane çeki listesi fotoğrafını çek veya galeriden seç",
+        type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+        key=f"fis_uploader_{st.session_state['fis_uploader_key']}"
+    )
+
     if yuklenen_foto is not None:
-        if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary"):
-            with st.spinner("Yapay zeka fişteki barkod, metre ve kiloları okuyor..."):
-                st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(yuklenen_foto.getvalue())
+        foto_bytes = yuklenen_foto.getvalue()
+        if foto_bytes:
+            st.session_state["secili_fis_foto"] = {
+                "bytes": foto_bytes,
+                "ad": yuklenen_foto.name,
+                "boyut_kb": round(len(foto_bytes) / 1024, 1)
+            }
+
+    if "secili_fis_foto" in st.session_state:
+        foto_bilgi = st.session_state["secili_fis_foto"]
+        fc_prev, fc_act = st.columns([1, 2])
+        with fc_prev:
+            try:
+                st.image(foto_bilgi["bytes"], caption=f"{foto_bilgi['ad']} ({foto_bilgi['boyut_kb']} KB)", use_container_width=True)
+            except Exception:
+                st.info(f"📎 Seçili dosya: **{foto_bilgi['ad']}** ({foto_bilgi['boyut_kb']} KB)")
+        with fc_act:
+            if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary", use_container_width=True, key="btn_fisi_oku"):
+                try:
+                    with st.spinner("Yapay zeka fişteki barkod, metre ve kiloları okuyor..."):
+                        st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(foto_bilgi["bytes"])
+                except Exception as e:
+                    st.error(f"⚠️ Fotoğraf okunurken hata oluştu, tekrar deneyin: {e}")
+
+            if st.button("❌ Seçili Fotoğrafı Kaldır", use_container_width=True, key="btn_foto_temizle"):
+                st.session_state.pop("secili_fis_foto", None)
+                st.session_state.pop("okunan_fis", None)
+                st.session_state["fis_uploader_key"] += 1
+                st.rerun()
 
     if "okunan_fis" in st.session_state:
         fis = st.session_state["okunan_fis"]
@@ -1254,6 +1315,10 @@ if aktif_sekme == SEKMELER[0]:
         ham_df = pd.DataFrame(fis.get("toplar", []))
         if "barkod" not in ham_df.columns:
             ham_df["barkod"] = ""
+        if "metre" not in ham_df.columns:
+            ham_df["metre"] = 0.0
+        if "kg" not in ham_df.columns:
+            ham_df["kg"] = 0.0
         ham_df = ham_df[["barkod", "metre", "kg"]]
 
         toplar_edit = st.data_editor(
@@ -1327,7 +1392,9 @@ if aktif_sekme == SEKMELER[0]:
                         ws_sevkiyat.append_rows(yeni_svk_satirlari, value_input_option="USER_ENTERED")
 
                 onbellegi_temizle()
-                del st.session_state["okunan_fis"]
+                st.session_state.pop("okunan_fis", None)
+                st.session_state.pop("secili_fis_foto", None)
+                st.session_state["fis_uploader_key"] += 1
                 if islem_yonu.startswith("🚚"):
                     ceki_df_anlik = pd.DataFrame(pdf_satirlari)
                     pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, direkt_fis_no.strip(), direkt_firma, tarih)
