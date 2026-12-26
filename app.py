@@ -59,9 +59,10 @@ def tablo_cek(ws, kolonlar):
 
 def sayi_duzelt(val):
     try:
+        if pd.isna(val) or str(val).strip() == "":
+            return 0.0
         s = str(val).replace(",", ".").strip()
         num = float(s)
-        # Eğer virgül atlanıp 5350 gibi 4 haneli yazıldıysa 100'e böl (53.50 yap)
         if num >= 250:
             num = round(num / 100.0, 2)
         return round(num, 2)
@@ -179,14 +180,15 @@ df_eslestirme = tablo_cek(ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"
 df_toplar = tablo_cek(ws_toplar, ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"])
 df_sevkiyat = tablo_cek(ws_sevkiyat, ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg"])
 
-st.title("🧵 Stok & Sevkiyat Yönetimi")
+st.title("🧵 Haccar Tekstil | Stok & Sevkiyat")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "📸 Boyahane Fişi Yükle",
+    "📦 Stok Yönetimi",
     "🚚 Sevkiyat Yap",
     "📄 Çeki Listesi",
     "🔗 Renk Eşleştirme",
-    "📊 Stok & Kartela"
+    "📊 Özet & Kartela"
 ])
 
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
@@ -255,8 +257,138 @@ with tab1:
                 st.success("Tüm toplar stoğa alındı!")
                 st.rerun()
 
-# === SEKME 2: SEVKİYAT YAP ===
+# === SEKME 2: STOK YÖNETİMİ (TEK TEK TOP DÜZENLEME / SİLME / MANUEL EKLEME) ===
 with tab2:
+    st.subheader("Kalite Bazlı Top Listesi ve Manuel Düzenleme")
+
+    # 1. Hızlı Manuel Top Ekleme Paneli
+    with st.expander("➕ Manuel Yeni Top Ekle"):
+        if df_kartela.empty:
+            st.warning("Önce 'Özet & Kartela' sekmesinden en az bir kartela kartı oluşturun.")
+        else:
+            mc1, mc2, mc3, mc4, mc5 = st.columns([2, 1.5, 1, 1, 1])
+            kartela_secenekleri = df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")"
+            with mc1:
+                m_kartela = st.selectbox("Kalite & Renk Seç", kartela_secenekleri, key="manuel_k")
+            with mc2:
+                m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş", key="manuel_b")
+            with mc3:
+                m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f", key="manuel_mt")
+            with mc4:
+                m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f", key="manuel_kg")
+            with mc5:
+                st.write("")
+                st.write("")
+                if st.button("Topu Ekle", type="primary", use_container_width=True):
+                    if m_mt <= 0:
+                        st.error("Metre 0'dan büyük olmalı.")
+                    else:
+                        sec_r = m_kartela.split(" | ")[0].strip()
+                        yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
+                        ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", round(m_mt, 2), round(m_kg, 2), "Depoda"], value_input_option="RAW")
+                        st.success(f"ID#{yeni_id} ({m_mt:.2f} mt) stoğa eklendi!")
+                        st.rerun()
+
+    if df_toplar.empty:
+        st.info("Henüz kayıtlı top bulunmuyor.")
+    else:
+        df_tam = df_toplar.copy()
+        df_tam["id"] = pd.to_numeric(df_tam["id"])
+        df_tam["renk_no"] = df_tam["renk_no"].astype(str)
+        df_tam["metre"] = df_tam["metre"].apply(sayi_duzelt)
+        df_tam["kg"] = df_tam["kg"].apply(sayi_duzelt)
+
+        df_k_map = df_kartela.copy()
+        df_k_map["renk_no"] = df_k_map["renk_no"].astype(str)
+        df_tam = df_tam.merge(df_k_map[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
+        df_tam["kalite_ad"] = df_tam["kalite_ad"].fillna("Tanımsız Kalite")
+        df_tam["renk_adi"] = df_tam["renk_adi"].fillna("")
+
+        # Filtreler
+        fc1, fc2 = st.columns([2, 1])
+        with fc1:
+            kaliteler = ["Tümü"] + sorted(df_tam["kalite_ad"].unique().tolist())
+            secili_kalite = st.selectbox("Kalite Filtrele", kaliteler)
+        with fc2:
+            secili_durum = st.selectbox("Durum Filtrele", ["Depoda", "Tümü", "Sevk Edildi"])
+
+        maske = pd.Series(True, index=df_tam.index)
+        if secili_kalite != "Tümü":
+            maske &= (df_tam["kalite_ad"] == secili_kalite)
+        if secili_durum != "Tümü":
+            maske &= (df_tam["durum"] == secili_durum)
+
+        gorunen_df = df_tam[maske].copy()
+
+        # Üst Özet Kartları
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Listelenen Top", f"{len(gorunen_df)} Top")
+        m2.metric("Toplam Metre", f"{gorunen_df['metre'].sum():.2f} mt")
+        m3.metric("Toplam Kilo", f"{gorunen_df['kg'].sum():.2f} kg")
+
+        st.caption("💡 Tablodaki hücrelere çift tıklayarak değerleri düzenleyebilir, satır başındaki kutucuğu seçip **Delete** tuşuyla top silebilir veya en alttaki **+** satırından yeni top ekleyebilirsiniz.")
+
+        duzenlenecek_kolonlar = ["id", "kalite_ad", "renk_no", "renk_adi", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]
+        duzenlenen = st.data_editor(
+            gorunen_df[duzenlenecek_kolonlar],
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            disabled=["id", "kalite_ad", "renk_adi"],
+            column_config={
+                "id": st.column_config.NumberColumn("Top ID", format="%d"),
+                "kalite_ad": st.column_config.TextColumn("Kalite Adı"),
+                "renk_no": st.column_config.SelectboxColumn("Renk No", options=df_k_map["renk_no"].tolist() if not df_k_map.empty else None),
+                "renk_adi": st.column_config.TextColumn("Renk Adı"),
+                "boyahane": st.column_config.TextColumn("Boyahane"),
+                "boyahane_kodu": st.column_config.TextColumn("Boyahane Kodu"),
+                "metre": st.column_config.NumberColumn("Metre (mt)", min_value=0.0, step=0.1, format="%.2f"),
+                "kg": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
+                "durum": st.column_config.SelectboxColumn("Durum", options=["Depoda", "Sevk Edildi"], default="Depoda"),
+            },
+            key="stok_editor"
+        )
+
+        if st.button("💾 Değişiklikleri Google Sheets'e Kaydet", type="primary", use_container_width=True):
+            with st.spinner("Stok tablosu güncelleniyor..."):
+                # Filtrelenmemiş (diğer) satırları koru, düzenlenen kısmı birleştir
+                diger_satirlar = df_tam[~maske][["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]].copy()
+
+                guncel_parca = duzenlenen[["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]].copy()
+                guncel_parca = guncel_parca[guncel_parca["metre"].notna() & (pd.to_numeric(guncel_parca["metre"], errors="coerce") > 0)]
+
+                # Yeni eklenen satırlara otomatik ID ver
+                mevcut_max_id = int(df_tam["id"].max()) if not df_tam.empty else 0
+                for idx, row in guncel_parca.iterrows():
+                    if pd.isna(row["id"]) or str(row["id"]).strip() == "":
+                        mevcut_max_id += 1
+                        guncel_parca.at[idx, "id"] = mevcut_max_id
+                    if pd.isna(row["durum"]) or str(row["durum"]).strip() == "":
+                        guncel_parca.at[idx, "durum"] = "Depoda"
+
+                birlesik = pd.concat([diger_satirlar, guncel_parca], ignore_index=True)
+                birlesik["id"] = pd.to_numeric(birlesik["id"]).astype(int)
+                birlesik = birlesik.sort_values("id")
+
+                satirlar_listesi = [["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]]
+                for _, r in birlesik.iterrows():
+                    satirlar_listesi.append([
+                        int(r["id"]),
+                        str(r["renk_no"]).strip(),
+                        str(r["boyahane"] if pd.notna(r["boyahane"]) else "").strip(),
+                        str(r["boyahane_kodu"] if pd.notna(r["boyahane_kodu"]) else "").strip(),
+                        sayi_duzelt(r["metre"]),
+                        sayi_duzelt(r["kg"]),
+                        str(r["durum"]).strip()
+                    ])
+
+                ws_toplar.clear()
+                ws_toplar.update("A1", satirlar_listesi, value_input_option="RAW")
+            st.success("Tüm düzenlemeler kaydedildi!")
+            st.rerun()
+
+# === SEKME 3: SEVKİYAT YAP ===
+with tab3:
     st.subheader("Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
         st.info("Depoda stok bulunmuyor.")
@@ -328,8 +460,8 @@ with tab2:
                     st.success("Sevkiyat tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz.")
                     st.rerun()
 
-# === SEKME 3: ÇEKİ LİSTESİ ===
-with tab3:
+# === SEKME 4: ÇEKİ LİSTESİ ===
+with tab4:
     st.subheader("Müşteri Çeki Listesi")
     if df_sevkiyat.empty:
         st.info("Henüz kesilmiş sevkiyat fişi yok.")
@@ -375,13 +507,13 @@ with tab3:
             use_container_width=True
         )
 
-# === SEKME 4: RENK EŞLEŞTİRME ===
-with tab4:
+# === SEKME 5: RENK EŞLEŞTİRME ===
+with tab5:
     st.subheader("Boyahane → Kartela Renk Eşleştirme Havuzu")
     st.dataframe(df_eslestirme, use_container_width=True, hide_index=True)
 
-# === SEKME 5: STOK & KARTELA ===
-with tab5:
+# === SEKME 6: ÖZET & KARTELA ===
+with tab6:
     c1, c2 = st.columns([1, 2])
     with c1:
         st.subheader("Yeni Kartela Kartı")
