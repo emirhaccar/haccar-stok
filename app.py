@@ -955,6 +955,7 @@ def musteri_excel_ayristir(yuklenen_df):
 def fisi_yapay_zeka_ile_oku(image_bytes):
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     img = Image.open(io.BytesIO(image_bytes))
+    img.thumbnail((1600, 1600))
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     prompt = """
@@ -1067,11 +1068,29 @@ if "son_sevkiyat_wa" in st.session_state:
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
 if aktif_sekme == SEKMELER[0]:
     st.subheader("📸 Fotoğraftan Çeki Listesi İçeri Al")
-    yuklenen_foto = st.file_uploader("Boyahane çeki listesi fotoğrafını çek veya galeriden seç")
+    kaynak_secimi = st.radio(
+        "Fotoğraf Kaynağı",
+        ["📁 Galeriden / Dosyadan Seç", "📷 Kamerayla Şimdi Çek"],
+        horizontal=True,
+        key="fis_foto_kaynak"
+    )
+
+    yuklenen_foto = None
+    if kaynak_secimi == "📁 Galeriden / Dosyadan Seç":
+        yuklenen_foto = st.file_uploader(
+            "Boyahane çeki listesi fotoğrafını seçin",
+            type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+            key="fis_uploader"
+        )
+    else:
+        yuklenen_foto = st.camera_input("Fişin fotoğrafını çekin", key="fis_kamera")
+
     if yuklenen_foto is not None:
-        if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary"):
+        foto_bytes = yuklenen_foto.getvalue()
+        st.image(foto_bytes, caption="Seçilen Fiş", width=260)
+        if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary", use_container_width=True):
             with st.spinner("Yapay zeka fişteki barkod, metre ve kiloları okuyor..."):
-                st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(yuklenen_foto.getvalue())
+                st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(foto_bytes)
 
     if "okunan_fis" in st.session_state:
         fis = st.session_state["okunan_fis"]
