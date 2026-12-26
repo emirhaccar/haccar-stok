@@ -18,9 +18,13 @@ from googleapiclient.http import MediaIoBaseUpload
 from google import genai
 from google.genai import types
 
-st.set_page_config(page_title="Haccar Tekstil | Stok & Sevkiyat", layout="wide")
+st.set_page_config(
+    page_title="Haccar Tekstil | Stok & Sevkiyat",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-# Mobil uyumlu dokunmatik alan ve yatay sekme menüsü iyileştirmesi
+# Mobil ve masaüstü uyumlu dokunmatik alan + yan yana buton CSS düzenlemesi
 st.markdown("""
 <style>
     div[data-testid="stDataEditor"] td, div[data-testid="stDataFrame"] td {
@@ -28,13 +32,23 @@ st.markdown("""
         padding-bottom: 6px !important;
         font-size: 14px !important;
     }
-    button[kind="primary"], button[kind="secondary"] {
+    button[kind="primary"], button[kind="secondary"], div[data-testid="stDownloadButton"] button {
         min-height: 46px !important;
         font-size: 15px !important;
     }
-    div[role="radiogroup"] {
-        gap: 8px;
-        flex-wrap: wrap;
+    /* Sol menü öğelerini daha şık ve dokunmatik dostu yap */
+    section[data-testid="stSidebar"] div[role="radiogroup"] label {
+        padding: 10px 12px !important;
+        border-radius: 8px !important;
+        margin-bottom: 4px !important;
+        font-size: 15px !important;
+        font-weight: 500 !important;
+    }
+    /* Mobilde bile 2'li buton kolonlarının yarı yarıya yan yana kalmasını sağla */
+    div[data-testid="stHorizontalBlock"]:has(button) {
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        gap: 8px !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -559,7 +573,7 @@ def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mes
     guvenli_dosya = json.dumps(dosya_adi)
 
     hedef_url_basi = f"https://wa.me/{wa_numara}?text=" if wa_numara else "https://wa.me/?text="
-    bilgi_notu = f"📞 Alıcı: {telefon_raw}" if wa_numara else "⚠️ Müşterinin telefon numarası kayıtlı değil (Kişi seçerek açılır)"
+    bilgi_notu = f"📞 Alıcı: {telefon_raw}" if wa_numara else "⚠️ Telefon kayıtlı değil (Kişi seçilir)"
 
     html_kod = f"""
     <div style="margin:0; padding:0; font-family: sans-serif;">
@@ -574,7 +588,7 @@ def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mes
             font-weight: 600;
             cursor: pointer;
         ">{buton_etiketi}</button>
-        <div style="font-size: 11.5px; color: #555; margin-top: 4px; text-align: center;">{bilgi_notu}</div>
+        <div style="font-size: 11px; color: #555; margin-top: 3px; text-align: center;">{bilgi_notu}</div>
     </div>
     <script>
     document.getElementById('waBtn_{key_suffix}').addEventListener('click', async () => {{
@@ -607,10 +621,9 @@ def whatsapp_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw, mes
     }});
     </script>
     """
-    components.html(html_kod, height=74)
+    components.html(html_kod, height=70)
 
 def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
-    """Çeki listesini sevkiyatlardan siler ve içindeki topları stoğa ('Depoda') geri döndürür."""
     tum_svk = ws_sevkiyat.get_all_values()
     if len(tum_svk) <= 1:
         return 0
@@ -700,12 +713,6 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
     return iade_edilen_top_sayisi
 
 def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, guncel_satirlar_df, eklenecek_yeni_top_idler):
-    """
-    Çeki listesindeki düzenlemeleri işler:
-    - Silinen satırların toplarını stoğa ('Depoda') geri iade eder.
-    - Kalan satırların müşteri, tarih, fiş no, renk, metre ve kilo değerlerini günceller.
-    - Depodan seçilen yeni topları sevkiyata ekler ve durumlarını 'Sevk Edildi' yapar.
-    """
     sevkiyat_baslik_kontrol()
     tum_svk = ws_sevkiyat.get_all_values()
     svk_baslik = tum_svk[0] if tum_svk else ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id"]
@@ -763,7 +770,6 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
             top_id_str
         ])
 
-        # Eğer top_id belli ise toplar tablosundaki metre/kilo değerini de senkronize tut
         if top_id_str:
             for t_r in top_satirlar:
                 if str(t_r[0]).strip() == top_id_str and str(t_r[6]).strip() == "Sevk Edildi":
@@ -772,7 +778,6 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
                     t_r[5] = tr_sayi_yaz(kg_val)
                     break
 
-    # Çeki listesinden çıkarılan (silinen) satırların toplarını stoğa geri döndür
     iade_sayisi = 0
     for eski_id, eski_r in eski_svk_satirlari.items():
         if eski_id not in korunan_svk_idler:
@@ -805,7 +810,6 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
                         iade_sayisi += 1
                         break
 
-    # Depodan fişe yeni eklenen topları işle
     eklenen_sayisi = 0
     if eklenecek_yeni_top_idler:
         hedef_set = {str(x).strip() for x in eklenecek_yeni_top_idler}
@@ -917,7 +921,34 @@ df_toplar = veriler["toplar"].copy()
 df_sevkiyat = veriler["sevkiyat"].copy()
 df_musteriler = veriler["musteriler"].copy()
 
-st.title("🧵 Haccar Tekstil | Stok & Sevkiyat")
+# --- SOLDAN KAYAR MENÜ (SIDEBAR) ---
+SEKMELER = [
+    "📸 Boyahane Fişi Yükle",
+    "📦 Stok Yönetimi",
+    "🚚 Sevkiyat Yap",
+    "📄 Çeki Listesi",
+    "🔗 Renk Eşleştirme",
+    "📊 Özet, Kartela & Müşteriler"
+]
+
+if "aktif_sekme" not in st.session_state:
+    st.session_state["aktif_sekme"] = SEKMELER[0]
+
+with st.sidebar:
+    st.markdown("### 🧵 HACCAR TEKSTİL")
+    st.caption("Stok & Sevkiyat Yönetimi")
+    st.markdown("---")
+    aktif_sekme = st.radio(
+        "Sayfalar",
+        SEKMELER,
+        label_visibility="collapsed",
+        key="aktif_sekme"
+    )
+    st.markdown("---")
+    if not df_toplar.empty:
+        dep_sayac = df_toplar[df_toplar["durum"] == "Depoda"]
+        dep_mt_ozet = dep_sayac["metre"].apply(sayi_temizle).sum()
+        st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
 
 if "basari_mesaji" in st.session_state:
     st.success(st.session_state["basari_mesaji"])
@@ -944,31 +975,9 @@ if "son_sevkiyat_wa" in st.session_state:
             )
     del st.session_state["son_sevkiyat_wa"]
 
-# HAFIZALI SEKME NAVİGASYONU (Butona basıldığında asla başa atmaz)
-SEKMELER = [
-    "📸 Boyahane Fişi Yükle",
-    "📦 Stok Yönetimi",
-    "🚚 Sevkiyat Yap",
-    "📄 Çeki Listesi",
-    "🔗 Renk Eşleştirme",
-    "📊 Özet, Kartela & Müşteriler"
-]
-
-if "aktif_sekme" not in st.session_state:
-    st.session_state["aktif_sekme"] = SEKMELER[0]
-
-aktif_sekme = st.radio(
-    "Menü",
-    SEKMELER,
-    horizontal=True,
-    label_visibility="collapsed",
-    key="aktif_sekme"
-)
-st.markdown("---")
-
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
 if aktif_sekme == SEKMELER[0]:
-    st.subheader("Fotoğraftan Çeki Listesi İçeri Al")
+    st.subheader("📸 Fotoğraftan Çeki Listesi İçeri Al")
     yuklenen_foto = st.file_uploader("Boyahane çeki listesi fotoğrafını çek veya galeriden seç")
     
     if yuklenen_foto is not None:
@@ -1134,7 +1143,7 @@ if aktif_sekme == SEKMELER[0]:
 
 # === SEKME 2: STOK YÖNETİMİ ===
 elif aktif_sekme == SEKMELER[1]:
-    st.subheader("Kalite Bazlı Top Listesi ve Manuel Düzenleme")
+    st.subheader("📦 Kalite Bazlı Top Listesi ve Manuel Düzenleme")
 
     with st.expander("➕ Manuel Yeni Top Ekle"):
         if df_kartela.empty:
@@ -1261,7 +1270,7 @@ elif aktif_sekme == SEKMELER[1]:
 
 # === SEKME 3: SEVKİYAT YAP ===
 elif aktif_sekme == SEKMELER[2]:
-    st.subheader("Müşteriye Sevkiyat Çıkışı")
+    st.subheader("🚚 Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
         st.info("Depoda stok bulunmuyor.")
     else:
@@ -1455,7 +1464,7 @@ elif aktif_sekme == SEKMELER[2]:
 
 # === SEKME 4: ÇEKİ LİSTESİ ===
 elif aktif_sekme == SEKMELER[3]:
-    st.subheader("Müşteri Çeki Listeleri")
+    st.subheader("📄 Müşteri Çeki Listeleri")
     if df_sevkiyat.empty:
         st.info("Henüz kesilmiş sevkiyat fişi yok.")
     else:
@@ -1543,10 +1552,11 @@ elif aktif_sekme == SEKMELER[3]:
             musteri_tel_secili = musteri_telefon_bul(df_musteriler, firma_adi_secili)
 
             st.markdown("---")
-            baslik_col, duzenle_col, iptal_col = st.columns([2.6, 1.1, 1.1])
-            with baslik_col:
-                st.markdown(f"### 📋 Seçili Çeki Listesi: **{sec_fis_no}** — {firma_adi_secili} ({tarih_secili})")
-            with duzenle_col:
+            st.markdown(f"### 📋 Seçili Çeki Listesi: **{sec_fis_no}** — {firma_adi_secili} ({tarih_secili})")
+
+            # Düzenle ve İptal Et / Sil butonları yarı yarıya yan yana
+            y_col1, y_col2 = st.columns(2)
+            with y_col1:
                 if st.button("✏️ Çeki Listesini Düzenle", use_container_width=True, key="btn_duzenle_tetik"):
                     if st.session_state.get("duzenleme_modu_fis") == sec_fis_no:
                         del st.session_state["duzenleme_modu_fis"]
@@ -1554,7 +1564,7 @@ elif aktif_sekme == SEKMELER[3]:
                         st.session_state["duzenleme_modu_fis"] = sec_fis_no
                         if "iptal_onay_fis" in st.session_state:
                             del st.session_state["iptal_onay_fis"]
-            with iptal_col:
+            with y_col2:
                 if st.button("🗑️ İptal Et / Sil", use_container_width=True, key="btn_iptal_tetik"):
                     st.session_state["iptal_onay_fis"] = sec_fis_no
                     if "duzenleme_modu_fis" in st.session_state:
@@ -1566,9 +1576,9 @@ elif aktif_sekme == SEKMELER[3]:
                     f"⚠️ **Dikkat:** **{sec_fis_no}** numaralı çeki listesini iptal edip sildiğinizde, "
                     f"**içindeki toplar stoğa ('Depoda') tekrar geri eklenecektir.** Devam etmek istiyor musunuz?"
                 )
-                onay_c1, onay_c2, _ = st.columns([1.3, 1, 2])
+                onay_c1, onay_c2 = st.columns(2)
                 with onay_c1:
-                    if st.button("✅ Evet, İptal Et ve Topları Stoğa Geri Ekle", type="primary", use_container_width=True, key="btn_iptal_onayla"):
+                    if st.button("✅ Evet, İptal Et ve Stoğa Geri Ekle", type="primary", use_container_width=True, key="btn_iptal_onayla"):
                         with st.spinner("Çeki listesi iptal ediliyor ve toplar stoğa geri ekleniyor..."):
                             iade_adedi = ceki_listesi_iptal_ve_stoga_iade(sec_fis_no)
                         onbellegi_temizle()
@@ -1625,7 +1635,6 @@ elif aktif_sekme == SEKMELER[3]:
                         key=f"ceki_duzenle_editor_{sec_fis_no}"
                     )
 
-                    # Depodaki boş toplardan fişe yeni top ekleme
                     eklenecek_top_idler = []
                     depodaki_bos_toplar = df_toplar[df_toplar["durum"] == "Depoda"].copy() if not df_toplar.empty else pd.DataFrame()
                     if not depodaki_bos_toplar.empty:
@@ -1646,7 +1655,7 @@ elif aktif_sekme == SEKMELER[3]:
                         )
                         eklenecek_top_idler = [e.split(" | ")[0].replace("Top #", "").strip() for e in secilen_ek_etiketler]
 
-                    k_btn1, k_btn2, _ = st.columns([1.4, 1, 2])
+                    k_btn1, k_btn2 = st.columns(2)
                     with k_btn1:
                         if st.button("💾 Değişiklikleri Kaydet", type="primary", use_container_width=True, key=f"btn_duz_kaydet_{sec_fis_no}"):
                             if not duz_firma or not duz_fis_no.strip():
@@ -1711,13 +1720,13 @@ elif aktif_sekme == SEKMELER[3]:
                 st.session_state["onizleme_acik"] = False
 
             st.markdown("#### Çeki Listesi İşlemleri")
-            b1, b2, b3, b4 = st.columns(4)
 
-            with b1:
+            # 1. Satır: Ön İzleme ve Kaydet yarı yarıya yan yana (%50 - %50)
+            row1_c1, row1_c2 = st.columns(2)
+            with row1_c1:
                 if st.button("👁️ Ön İzleme", use_container_width=True, key="btn_onizleme"):
                     st.session_state["onizleme_acik"] = not st.session_state["onizleme_acik"]
-
-            with b2:
+            with row1_c2:
                 if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
                     with st.spinner("Google Drive'a kaydediliyor..."):
                         try:
@@ -1726,7 +1735,9 @@ elif aktif_sekme == SEKMELER[3]:
                         except Exception as e:
                             st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
 
-            with b3:
+            # 2. Satır: İndir ve WhatsApp Gönder yarı yarıya yan yana (%50 - %50)
+            row2_c1, row2_c2 = st.columns(2)
+            with row2_c1:
                 st.download_button(
                     label="📥 İndir",
                     data=pdf_bytes,
@@ -1736,8 +1747,7 @@ elif aktif_sekme == SEKMELER[3]:
                     use_container_width=True,
                     key="btn_indir"
                 )
-
-            with b4:
+            with row2_c2:
                 paylasim_ozeti = (
                     f"Haccar Tekstil Çeki Listesi\n"
                     f"Fiş No: {sec_fis_no}\n"
@@ -1768,7 +1778,7 @@ elif aktif_sekme == SEKMELER[3]:
 
 # === SEKME 5: RENK EŞLEŞTİRME ===
 elif aktif_sekme == SEKMELER[4]:
-    st.subheader("Boyahane → Kartela Renk Eşleştirme Havuzu")
+    st.subheader("🔗 Boyahane → Kartela Renk Eşleştirme Havuzu")
     st.dataframe(df_eslestirme, use_container_width=True, hide_index=True)
 
 # === SEKME 6: ÖZET, KARTELA & MÜŞTERİLER ===
