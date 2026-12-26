@@ -6,7 +6,6 @@ import io
 import json
 import os
 import time
-import math
 import base64
 import urllib.request
 from PIL import Image
@@ -185,7 +184,7 @@ def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Mü�
         return yeni_ad, True
     return secim.strip(), False
 
-# --- 3. 3 SÜTUNLU (60+ TOP KAPASİTELİ) & SABİT LOGOLU PDF OLUŞTURUCU ---
+# --- 3. 3 SÜTUN × 5 KOLON (25'Lİ BLOKLAR HALİNDE 75 TOP/SAYFA) & SABİT LOGOLU PDF OLUŞTURUCU ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -220,6 +219,15 @@ def sabit_logo_getir():
                 return f.read()
     return None
 
+def metin_sigdir(pdf, metin, max_genislik):
+    """Metin hücre genişliğinden büyükse sonunu kesip nokta koyar."""
+    s = str(metin)
+    if pdf.get_string_width(s) <= max_genislik - 1.2:
+        return s
+    while len(s) > 1 and pdf.get_string_width(s + ".") > max_genislik - 1.2:
+        s = s[:-1]
+    return s + "."
+
 def pdf_olustur(kalemler_df, fis_no, firma, tarih):
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A4")
@@ -241,63 +249,62 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
     def antet_ciz():
         if sabit_logo is not None:
             img_stream = io.BytesIO(sabit_logo)
-            pdf.image(img_stream, x=8, y=8, w=44)
+            pdf.image(img_stream, x=6, y=7, w=42)
         else:
-            pdf.set_xy(8, 10)
+            pdf.set_xy(6, 9)
             pdf.set_font(font_adi, "B", 13)
             pdf.cell(90, 7, tr_temizle("HACCAR TEKSTİL"), ln=False, align="L")
 
-        pdf.set_xy(110, 8)
+        pdf.set_xy(110, 7)
         pdf.set_font(font_adi, "B", 13)
-        pdf.cell(92, 6, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
+        pdf.cell(94, 6, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
         pdf.set_x(110)
         pdf.set_font(font_adi, "", 8.5)
-        pdf.cell(92, 5, tr_temizle(f"Fiş No: {fis_no}   |   Tarih: {tarih}"), ln=True, align="R")
+        pdf.cell(94, 5, tr_temizle(f"Fiş No: {fis_no}   |   Tarih: {tarih}"), ln=True, align="R")
 
-        pdf.set_xy(8, 28)
+        pdf.set_xy(6, 26)
         pdf.set_font(font_adi, "B", 9.5)
-        pdf.cell(194, 6, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+        pdf.cell(198, 6, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
 
     antet_ciz()
 
-    # 3 Sütunlu Kompakt Matris Ayarları (A4 genişlik: 210mm -> sol/sağ 8mm marj -> 194mm alan)
-    # 3 blok x 62mm = 186mm + 2 x 4mm ara boşluk = 194mm
-    blok_x_koordinatlari = [8.0, 74.0, 140.0]
-    kolon_genislikleri = [7.0, 29.0, 13.5, 12.5]  # Toplam: 62.0 mm
-    kolon_basliklari = ["#", "Kalite / Renk", "Mt", "Kg"]
-    kolon_hizalari = ["C", "L", "R", "R"]
-    satir_yuksekligi = 5.4
+    # A4 Genişlik: 210mm -> Sol/Sağ 6mm marj -> 198mm kullanılabilir alan
+    # 3 Ana Sütun x 64mm = 192mm + 2 x 3mm ara boşluk = 198mm
+    # Her ana sütun kendi içinde 5 kolona ayrılır:
+    # 1. No (6mm) | 2. Kalite (17mm) | 3. Renk (20mm) | 4. Mt (11mm) | 5. Kg (10mm) = 64mm
+    blok_x_koordinatlari = [6.0, 73.0, 140.0]
+    kolon_genislikleri = [6.0, 17.0, 20.0, 11.0, 10.0]
+    kolon_basliklari = ["No", "Kalite", "Renk", "Mt", "Kg"]
+    kolon_hizalari = ["C", "L", "L", "R", "R"]
+    satir_yuksekligi = 5.6
     baslik_yuksekligi = 6.2
+    blok_satir_kapasitesi = 25  # Önce 1-25 Sol, sonra 26-50 Orta, sonra 51-75 Sağ
 
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
         pdf.set_fill_color(235, 235, 235)
-        pdf.set_font(font_adi, "B", 7.2)
-        for i in range(4):
+        pdf.set_font(font_adi, "B", 6.8)
+        for i in range(5):
             pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border=1, align=kolon_hizalari[i], fill=True)
 
-    # Hazırlanmış satır verileri
     kayitlar = []
     for idx, (_, row) in enumerate(kalemler_df.iterrows(), start=1):
-        kalite_kisalt = str(row["Kalite Adı"]).strip()
-        if len(kalite_kisalt) > 13:
-            kalite_kisalt = kalite_kisalt[:12] + "."
-        renk_str = str(row["Renk No"]).strip()
-        etiket = f"{kalite_kisalt} ({renk_str})"
-        if len(etiket) > 19:
-            etiket = etiket[:18] + "."
+        kalite_str = str(row["Kalite Adı"]).strip()
+        renk_kodu = str(row["Renk No"]).strip()
+        renk_adi = str(row.get("Renk Adı", "")).strip()
+        renk_tam = f"{renk_kodu} {renk_adi}".strip() if renk_adi else renk_kodu
+
         kayitlar.append((
             str(idx),
-            etiket,
+            kalite_str,
+            renk_tam,
             f"{float(row['Metre (mt)']):.2f}",
             f"{float(row['Kilo (kg)']):.2f}"
         ))
 
     toplam_top = len(kayitlar)
-    # Tek sayfada alt özete yer kalacak şekilde maksimum 28 satır x 3 sütun = 84 top sığar
-    # En az 20 satır (60 top) veya toplam top sayısının 3'e bölümü kadar satır yüksekliği ayarla
-    sayfa_basi_max_satir = 27  # 27 x 3 = 81 top/sayfa
-    sayfa_basi_kapasite = sayfa_basi_max_satir * 3
+    sayfa_basi_kapasite = blok_satir_kapasitesi * 3  # 75 top / sayfa
+    tablo_ust_y = 34.5
 
     for sayfa_baslangic in range(0, max(toplam_top, 1), sayfa_basi_kapasite):
         if sayfa_baslangic > 0:
@@ -306,55 +313,61 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
 
         sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
         dilim_adedi = len(sayfa_dilimi)
-        satir_sayisi = max(1, math.ceil(dilim_adedi / 3.0))
 
-        tablo_ust_y = 36.5
-        aktif_blok_sayisi = min(3, dilim_adedi) if dilim_adedi > 0 else 1
-
-        for b_idx in range(aktif_blok_sayisi):
+        # Kaç blok gerekiyorsa (1-25 -> 1 blok, 26-50 -> 2 blok, 51-75 -> 3 blok) başlıklarını çiz
+        gereken_blok = max(1, min(3, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
+        for b_idx in range(gereken_blok):
             blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
 
-        pdf.set_font(font_adi, "", 7.0)
+        pdf.set_font(font_adi, "", 6.4)
+        max_satir_bu_sayfada = 0
+
         for i, item in enumerate(sayfa_dilimi):
-            blok_no = i // satir_sayisi
-            satir_no = i % satir_sayisi
+            blok_no = i // blok_satir_kapasitesi      # 0..24 -> 0 (Sol), 25..49 -> 1 (Orta), 50..74 -> 2 (Sağ)
+            satir_no = i % blok_satir_kapasitesi      # 0..24
+            if satir_no + 1 > max_satir_bu_sayfada:
+                max_satir_bu_sayfada = satir_no + 1
+
             x_cur = blok_x_koordinatlari[blok_no]
             y_cur = tablo_ust_y + baslik_yuksekligi + (satir_no * satir_yuksekligi)
 
             pdf.set_xy(x_cur, y_cur)
-            for k_idx in range(4):
-                pdf.cell(kolon_genislikleri[k_idx], satir_yuksekligi, tr_temizle(item[k_idx]), border=1, align=kolon_hizalari[k_idx])
+            for k_idx in range(5):
+                hucre_metni = tr_temizle(item[k_idx])
+                if k_idx in (1, 2):
+                    hucre_metni = metin_sigdir(pdf, hucre_metni, kolon_genislikleri[k_idx])
+                pdf.cell(kolon_genislikleri[k_idx], satir_yuksekligi, hucre_metni, border=1, align=kolon_hizalari[k_idx])
 
-        son_y = tablo_ust_y + baslik_yuksekligi + (satir_sayisi * satir_yuksekligi) + 4
+        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 4
 
-    # Alt Kumaş Toplamı ve Genel Toplam Alanı (Sığmazsa yeni sayfaya al)
+    # Alt Kumaş Toplamı ve Genel Toplam Alanı
     grup = kalemler_df.groupby("Kalite Adı", as_index=False).agg(
         Top_Sayisi=("Metre (mt)", "count"),
         Toplam_Mt=("Metre (mt)", "sum"),
         Toplam_Kg=("Kilo (kg)", "sum")
     )
     gereken_yukseklik = 16 + (len(grup) * 5.5)
-    if son_y + gereken_yukseklik > 287:
+    if son_y + gereken_yukseklik > 289:
         pdf.add_page()
         antet_ciz()
-        son_y = 38
+        son_y = 36
 
-    pdf.set_xy(8, son_y)
+    pdf.set_xy(6, son_y)
     pdf.set_font(font_adi, "B", 9)
-    pdf.cell(194, 6, tr_temizle("Kumaş Toplamı"), ln=True)
+    pdf.cell(198, 6, tr_temizle("Kumaş Toplamı"), ln=True)
     pdf.set_font(font_adi, "", 8.5)
 
     for _, g in grup.iterrows():
-        pdf.set_x(8)
+        pdf.set_x(6)
         satir_metni = f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"
-        pdf.cell(194, 5.2, tr_temizle(satir_metni), ln=True)
+        pdf.cell(198, 5.2, tr_temizle(satir_metni), ln=True)
 
     pdf.ln(1.5)
-    pdf.set_x(8)
+    pdf.set_x(6)
     pdf.set_font(font_adi, "B", 10)
     genel_mt = kalemler_df["Metre (mt)"].sum()
     genel_kg = kalemler_df["Kilo (kg)"].sum()
-    pdf.cell(194, 7.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {genel_mt:.2f} mt  |  {genel_kg:.2f} kg"), border="T", ln=True, align="R")
+    pdf.cell(198, 7.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {genel_mt:.2f} mt  |  {genel_kg:.2f} kg"), border="T", ln=True, align="R")
 
     return bytes(pdf.output())
 
@@ -890,6 +903,7 @@ with tab4:
             ceki_df = pd.DataFrame({
                 "Kalite Adı": detay["kalite_ad"],
                 "Renk No": detay["renk_no"],
+                "Renk Adı": detay["renk_adi"],
                 "Metre (mt)": detay["metre_num"],
                 "Kilo (kg)": detay["kg_num"]
             })
