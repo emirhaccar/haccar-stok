@@ -721,7 +721,6 @@ def musteri_excel_ayristir(yuklenen_df):
         firma_adi = metin_hucre_temizle(row.iloc[0]) if len(row) > 0 else ""
         if not firma_adi:
             continue
-        # İlk satır başlık satırıysa atla
         if idx == 0 and tr_kucuk(firma_adi) in baslik_anahtarlari:
             continue
 
@@ -730,7 +729,6 @@ def musteri_excel_ayristir(yuklenen_df):
         il = metin_hucre_temizle(row.iloc[3]) if len(row) > 3 else ""
         ilce = metin_hucre_temizle(row.iloc[4]) if len(row) > 4 else ""
         telefon = metin_hucre_temizle(row.iloc[5]) if len(row) > 5 else ""
-        # 7. sütun (index 6) Faks -> bilinçli olarak atlanıyor
         vergi_dairesi = metin_hucre_temizle(row.iloc[7]) if len(row) > 7 else ""
         vergi_no = metin_hucre_temizle(row.iloc[8]) if len(row) > 8 else ""
 
@@ -751,6 +749,8 @@ def musteri_excel_ayristir(yuklenen_df):
 def fisi_yapay_zeka_ile_oku(image_bytes):
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     img = Image.open(io.BytesIO(image_bytes))
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
     prompt = """
     Bu bir boyahane / fason kumaş çeki listesi fotoğrafıdır. Fotoğraf yan veya ters çekilmiş olabilir, önce metni doğru yöne çevirerek dikkatlice oku.
     Sadece aşağıdaki JSON formatında yanıt ver, başka açıklama yazma:
@@ -833,7 +833,7 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
 with tab1:
     st.subheader("Fotoğraftan Çeki Listesi İçeri Al")
-    yuklenen_foto = st.file_uploader("Boyahane çeki listesi fotoğrafını çek veya seç", type=["jpg", "jpeg", "png", "webp"])
+    yuklenen_foto = st.file_uploader("Boyahane çeki listesi fotoğrafını çek veya galeriden seç")
     
     if yuklenen_foto is not None:
         if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary"):
@@ -1595,7 +1595,6 @@ with tab6:
                         for kayit in ayristirilanlar:
                             f_ad = kayit["firma_adi"]
                             if f_ad in mevcut_sozluk:
-                                # Mevcut müşterinin boş alanlarını veya gelen yeni bilgileri güncelle
                                 for k in MUSTERI_KOLONLARI:
                                     if k != "firma_adi" and kayit.get(k):
                                         mevcut_sozluk[f_ad][k] = kayit[k]
