@@ -105,7 +105,7 @@ def ocr_sayi_duzelt(val, max_makul=250.0):
         num = round(num / 100.0, 2)
     return num
 
-# --- 3. TÜRKÇE KARAKTER DESTEKLİ PDF OLUŞTURUCU ---
+# --- 3. TÜRKÇE KARAKTER DESTEKLİ & LOGOLU PDF OLUŞTURUCU ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -127,6 +127,14 @@ def font_hazirla():
             continue
     return None
 
+def sabit_logo_bul():
+    """GitHub deposundaki logo.png / logo.jpg dosyasını otomatik bulur."""
+    for dosya_adi in ["logo.png", "logo.jpg", "logo.jpeg", "LOGO.png", "LOGO.jpg"]:
+        if os.path.exists(dosya_adi):
+            with open(dosya_adi, "rb") as f:
+                return f.read()
+    return None
+
 def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
     font_path = font_hazirla()
     pdf = FPDF()
@@ -142,19 +150,28 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih, logo_bytes=None):
         tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
         tr_temizle = lambda s: str(s).translate(tr_map)
 
-    if logo_bytes is not None:
-        img_stream = io.BytesIO(logo_bytes)
-        pdf.image(img_stream, x=10, y=10, w=45)
-        pdf.set_y(32)
+    # Önce manuel yüklenen logoya bak, yoksa repodaki sabit logoyu kullan
+    aktif_logo = logo_bytes if logo_bytes is not None else sabit_logo_bul()
+
+    if aktif_logo is not None:
+        img_stream = io.BytesIO(aktif_logo)
+        pdf.image(img_stream, x=10, y=10, w=48)
+        pdf.set_y(12)
     else:
         pdf.set_y(15)
 
+    # Sağ üst başlık ve fiş bilgileri
     pdf.set_font(font_adi, "B", 15)
-    pdf.cell(0, 10, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
+    pdf.cell(0, 9, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
     pdf.set_font(font_adi, "", 10)
     pdf.cell(0, 6, tr_temizle(f"Fiş No: {fis_no}"), ln=True, align="R")
     pdf.cell(0, 6, tr_temizle(f"Tarih: {tarih}"), ln=True, align="R")
-    pdf.ln(4)
+
+    # Logonun altına temiz geçiş yap
+    if aktif_logo is not None and pdf.get_y() < 38:
+        pdf.set_y(38)
+    else:
+        pdf.ln(5)
 
     pdf.set_font(font_adi, "B", 11)
     pdf.cell(0, 8, tr_temizle(f"Müşteri / Firma: {firma}"), ln=True)
@@ -621,7 +638,7 @@ with tab4:
         secilen_fis = st.selectbox("Çeki Listesi Seçin", fisler["secim"])
         sec_fis_no = secilen_fis.split(" | ")[0]
 
-        manuel_logo = st.file_uploader("İsterseniz üst kısma logonuzu ekleyin (Opsiyonel)", type=["png", "jpg", "jpeg"])
+        manuel_logo = st.file_uploader("Farklı bir logo kullanmak isterseniz yükleyin (Varsayılan: Depodaki logo.png)", type=["png", "jpg", "jpeg"])
         logo_bytes = manuel_logo.getvalue() if manuel_logo else None
 
         df_sevkiyat["renk_no"] = df_sevkiyat["renk_no"].astype(str)
