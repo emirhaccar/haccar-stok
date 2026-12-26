@@ -1081,20 +1081,36 @@ with st.sidebar:
         dep_mt_ozet = dep_sayac["metre"].apply(sayi_temizle).sum()
         st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
 
-kapat_sayaci = st.session_state.get("sidebar_kapat_tetik", 0)
-if kapat_sayaci > 0:
+if st.session_state.get("sidebar_kapat_tetik", 0) > 0:
+    st.session_state["sidebar_kapat_tetik"] = 0
+    benzersiz_id = str(time.time())
     components.html(
         f"""
+        <!-- {benzersiz_id} -->
         <script>
         (function() {{
-            if (window.parent.innerWidth <= 992) {{
-                const doc = window.parent.document;
-                const kapatBtn = doc.querySelector('[data-testid="stSidebarCollapseButton"] button')
-                              || doc.querySelector('button[aria-label="Close sidebar"]')
-                              || doc.querySelector('section[data-testid="stSidebar"] button');
-                if (kapatBtn) {{
-                    kapatBtn.click();
-                }}
+            const win = window.parent;
+            const doc = win.document;
+            if (win.innerWidth <= 992) {{
+                const kapat = () => {{
+                    const sidebar = doc.querySelector('section[data-testid="stSidebar"]');
+                    if (!sidebar || sidebar.getAttribute('aria-expanded') === 'false') return;
+
+                    const btn = doc.querySelector('[data-testid="stSidebarCollapseButton"] button')
+                             || doc.querySelector('button[aria-label="Close sidebar"]')
+                             || sidebar.querySelector('button[kind="header"]')
+                             || sidebar.querySelector('button');
+                    if (btn) {{
+                        btn.click();
+                    }}
+
+                    const backdrop = doc.querySelector('[data-testid="stSidebarUserContent"]')?.parentElement?.previousElementSibling;
+                    if (sidebar.getAttribute('aria-expanded') === 'true' && backdrop) {{
+                        backdrop.click();
+                    }}
+                }};
+                setTimeout(kapat, 60);
+                setTimeout(kapat, 200);
             }}
         }})();
         </script>
