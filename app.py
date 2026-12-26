@@ -57,6 +57,17 @@ def tablo_cek(ws, kolonlar):
             df[k] = ""
     return df
 
+def sayi_duzelt(val):
+    try:
+        s = str(val).replace(",", ".").strip()
+        num = float(s)
+        # Eğer virgül atlanıp 5350 gibi 4 haneli yazıldıysa 100'e böl (53.50 yap)
+        if num >= 250:
+            num = round(num / 100.0, 2)
+        return round(num, 2)
+    except Exception:
+        return 0.0
+
 # --- 3. TÜRKÇE KARAKTER DESTEKLİ PDF OLUŞTURUCU ---
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -143,20 +154,24 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
       "kumas_cinsi": "Fişte yazan kumaş adı/kalitesi",
       "boyahane_renk_kodu": "Fişte yazan renk adı ve/veya renk kodu",
       "toplar": [
-        {"metre": 54.20, "kg": 11.40}
+        {"metre": 53.50, "kg": 11.40}
       ]
     }
-    Kurallar:
-    - Listedeki her bir top satırını 'toplar' dizisine ekle (toplam satırlarını ekleme!).
+    ÇOK ÖNEMLİ KURALLAR:
+    - Fişteki metre ve kilo değerleri ondalıklıdır (örneğin 53,50 veya 53.50 veya 53 50 yazıyorsa bu 53.50 metredir, ASLA 5350 olarak tam sayıya çevirme!).
+    - Listedeki her bir top satırını 'toplar' dizisine ekle (genel toplam satırlarını ekleme!).
     - Fişte kilo (kg) sütunu yoksa kg değerini 0 olarak yaz.
-    - Virgüllü sayıları noktalı ondalık sayıya çevir (örneğin 29,20 -> 29.20).
     """
     resp = client.models.generate_content(
         model="gemini-3.5-flash-lite",
         contents=[img, prompt],
         config=types.GenerateContentConfig(response_mime_type="application/json")
     )
-    return json.loads(resp.text)
+    veri = json.loads(resp.text)
+    for t in veri.get("toplar", []):
+        t["metre"] = sayi_duzelt(t.get("metre", 0))
+        t["kg"] = sayi_duzelt(t.get("kg", 0))
+    return veri
 
 # --- 5. VERİLERİ ÇEK ---
 df_kartela = tablo_cek(ws_kartela, ["renk_no", "kalite_ad", "renk_adi"])
@@ -224,28 +239,30 @@ with tab1:
             else:
                 with st.spinner("Google Sheets'e kaydediliyor..."):
                     if df_kartela.empty or secili_renk_no not in df_kartela["renk_no"].astype(str).values:
-                        ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad])
+                        ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad], value_input_option="RAW")
                     if eslesen.empty:
-                        ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no])
+                        ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="RAW")
                     son_id = int(pd.to_numeric(df_toplar["id"]).max()) if not df_toplar.empty else 0
                     yeni_satirlar = []
                     for _, r in toplar_edit.iterrows():
-                        if float(r["metre"]) > 0:
+                        mt_val = sayi_duzelt(r["metre"])
+                        kg_val = sayi_duzelt(r["kg"])
+                        if mt_val > 0:
                             son_id += 1
-                            yeni_satirlar.append([son_id, secili_renk_no, b_ad, b_kod, float(r["metre"]), float(r["kg"]), "Depoda"])
-                    ws_toplar.append_rows(yeni_satirlar)
+                            yeni_satirlar.append([son_id, secili_renk_no, b_ad, b_kod, mt_val, kg_val, "Depoda"])
+                    ws_toplar.append_rows(yeni_satirlar, value_input_option="RAW")
                 del st.session_state["okunan_fis"]
                 st.success("Tüm toplar stoğa alındı!")
                 st.rerun()
 
-# === SEKME 2: SEVKİYAT YAP (HIZLI TOPLU GÜNCELLEME) ===
+# === SEKME 2: SEVKİYAT YAP ===
 with tab2:
     st.subheader("Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
         st.info("Depoda stok bulunmuyor.")
     else:
-        df_toplar["metre"] = pd.to_numeric(df_toplar["metre"])
-        df_toplar["kg"] = pd.to_numeric(df_toplar["kg"])
+        df_toplar["metre"] = df_toplar["metre"].apply(sayi_duzelt)
+        df_toplar["kg"] = df_toplar["kg"].apply(sayi_duzelt)
         depoda = df_toplar[df_toplar["durum"] == "Depoda"].copy()
         depoda["renk_no"] = depoda["renk_no"].astype(str)
         df_kartela["renk_no"] = df_kartela["renk_no"].astype(str)
@@ -263,7 +280,7 @@ with tab2:
             depoda["etiket"] = (
                 "ID#" + depoda["id"].astype(str) + " | " + depoda["kalite_ad"].fillna("") +
                 " — Renk: " + depoda["renk_no"] + " | " +
-                depoda["metre"].astype(str) + " mt / " + depoda["kg"].astype(str) + " kg"
+                depoda["metre"].map("{:.2f}".format) + " mt / " + depoda["kg"].map("{:.2f}".format) + " kg"
             )
             secilenler = st.multiselect("Sevk Edilecek Topları Seçin", depoda["etiket"])
 
@@ -282,8 +299,6 @@ with tab2:
                         son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
                         svk_rows = []
                         guncellenecek_hucreler = []
-
-                        # ID sütununu tek seferde çek (kota aşımını önler)
                         tum_idler = ws_toplar.col_values(1)
 
                         for et in secilenler:
@@ -309,7 +324,7 @@ with tab2:
 
                         if guncellenecek_hucreler:
                             ws_toplar.update_cells(guncellenecek_hucreler)
-                        ws_sevkiyat.append_rows(svk_rows)
+                        ws_sevkiyat.append_rows(svk_rows, value_input_option="RAW")
                     st.success("Sevkiyat tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz.")
                     st.rerun()
 
@@ -334,8 +349,8 @@ with tab3:
         ceki_df = pd.DataFrame({
             "Kalite Adı": detay["kalite_ad"].fillna("-"),
             "Renk No": detay["renk_no"],
-            "Metre (mt)": pd.to_numeric(detay["metre"]),
-            "Kilo (kg)": pd.to_numeric(detay["kg"])
+            "Metre (mt)": detay["metre"].apply(sayi_duzelt),
+            "Kilo (kg)": detay["kg"].apply(sayi_duzelt)
         })
 
         st.dataframe(ceki_df, use_container_width=True, hide_index=True)
@@ -378,7 +393,7 @@ with tab5:
                 if not df_kartela.empty and r_no.strip() in df_kartela["renk_no"].astype(str).values:
                     st.error("Bu Renk No zaten kayıtlı!")
                 else:
-                    ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip()])
+                    ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip()], value_input_option="RAW")
                     st.success("Kartela eklendi!")
                     st.rerun()
     with c2:
@@ -387,8 +402,8 @@ with tab5:
             if not df_toplar.empty:
                 dep = df_toplar[df_toplar["durum"] == "Depoda"].copy()
                 dep["renk_no"] = dep["renk_no"].astype(str)
-                dep["metre"] = pd.to_numeric(dep["metre"])
-                dep["kg"] = pd.to_numeric(dep["kg"])
+                dep["metre"] = dep["metre"].apply(sayi_duzelt)
+                dep["kg"] = dep["kg"].apply(sayi_duzelt)
                 grp = dep.groupby("renk_no", as_index=False).agg(Top=("id", "count"), Metre=("metre", "sum"), Kg=("kg", "sum"))
                 df_kartela["renk_no"] = df_kartela["renk_no"].astype(str)
                 stok_ozet = df_kartela.merge(grp, on="renk_no", how="left").fillna(0)
