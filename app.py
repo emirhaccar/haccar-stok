@@ -48,7 +48,6 @@ ws_toplar = sh.worksheet("toplar")
 ws_sevkiyat = sh.worksheet("sevkiyatlar")
 
 def tablo_cek(ws, kolonlar):
-    # Ham metin olarak çekip sayı dönüşümünü kendimiz kontrol ediyoruz (TR yerel ayar hatasını önler)
     tum_satirlar = ws.get_all_values()
     if len(tum_satirlar) <= 1:
         return pd.DataFrame(columns=kolonlar)
@@ -60,7 +59,6 @@ def tablo_cek(ws, kolonlar):
     return df
 
 def sayi_temizle(val):
-    """Hem Türkçe virgüllü ('68,10') hem noktalı ('68.10') sayıları hatasız float yapar."""
     try:
         if pd.isna(val) or str(val).strip() == "":
             return 0.0
@@ -76,7 +74,6 @@ def sayi_temizle(val):
         return 0.0
 
 def tr_sayi_yaz(val):
-    """Türkçe Google E-Tablo'nun binlik ayırıcı sanmaması için sayıyı virgüllü metin olarak yazar."""
     return f"{sayi_temizle(val):.2f}".replace(".", ",")
 
 def ocr_sayi_duzelt(val, max_makul=250.0):
@@ -272,28 +269,73 @@ with tab1:
         toplam_kg = pd.to_numeric(toplar_edit["kg"], errors="coerce").fillna(0).sum()
         st.write(f"**Toplam:** {len(toplar_edit)} Top  |  **{toplam_mt:.2f} mt**  |  **{toplam_kg:.2f} kg**")
 
-        if st.button("✅ Onayla ve Stoğa Aktar", type="primary", use_container_width=True):
+        st.markdown("---")
+        islem_yonu = st.radio(
+            "Bu mallar nereye gidecek?",
+            ["📦 Depoya Al", "🚚 Doğrudan Müşteriye Sevk Et (Depoya Girmeden)"],
+            horizontal=True
+        )
+
+        direkt_firma = ""
+        direkt_fis_no = ""
+        if islem_yonu.startswith("🚚"):
+            dc1, dc2 = st.columns(2)
+            with dc1:
+                # Daha önce sevkiyat yapılan müşterileri öneri olarak göster ama yeni de yazılabilsin
+                gecmis_firmalar = sorted([f for f in df_sevkiyat["firma"].unique().tolist() if str(f).strip() != ""]) if not df_sevkiyat.empty else []
+                if gecmis_firmalar:
+                    firma_secim = st.selectbox("Kayıtlı Müşterilerden Seç (veya alttan yeni yaz)", ["+ Yeni Müşteri Yaz"] + gecmis_firmalar)
+                    if firma_secim == "+ Yeni Müşteri Yaz":
+                        direkt_firma = st.text_input("Müşteri / Firma Adı")
+                    else:
+                        direkt_firma = firma_secim
+                else:
+                    direkt_firma = st.text_input("Müşteri / Firma Adı")
+            with dc2:
+                direkt_fis_no = st.text_input("Sevkiyat Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="direkt_fis")
+
+        buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
+        if st.button(buton_etiketi, type="primary", use_container_width=True):
             if not secili_renk_no:
                 st.error("Lütfen bir Kartela Renk No belirleyin.")
+            elif islem_yonu.startswith("🚚") and not direkt_firma.strip():
+                st.error("Doğrudan sevkiyat için Müşteri / Firma Adı girmelisiniz.")
             else:
-                with st.spinner("Google Sheets'e kaydediliyor..."):
+                with st.spinner("Google Sheets'e işleniyor..."):
                     if df_kartela.empty or secili_renk_no not in df_kartela["renk_no"].astype(str).values:
                         ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad], value_input_option="USER_ENTERED")
                     if eslesen.empty:
                         ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="USER_ENTERED")
+
                     son_id = int(pd.to_numeric(df_toplar["id"]).max()) if not df_toplar.empty else 0
-                    yeni_satirlar = []
+                    son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
+                    tarih = datetime.now().strftime("%d.%m.%Y")
+
+                    yeni_top_satirlari = []
+                    yeni_svk_satirlari = []
                     eklenen_sayisi = 0
+                    durum_metni = "Sevk Edildi" if islem_yonu.startswith("🚚") else "Depoda"
+
                     for _, r in toplar_edit.iterrows():
                         mt_val = sayi_temizle(r["metre"])
                         kg_val = sayi_temizle(r["kg"])
                         if mt_val > 0:
                             son_id += 1
                             eklenen_sayisi += 1
-                            yeni_satirlar.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), "Depoda"])
-                    ws_toplar.append_rows(yeni_satirlar, value_input_option="USER_ENTERED")
+                            yeni_top_satirlari.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), durum_metni])
+                            if islem_yonu.startswith("🚚"):
+                                son_svk_id += 1
+                                yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma.strip(), secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val)])
+
+                    ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
+                    if yeni_svk_satirlari:
+                        ws_sevkiyat.append_rows(yeni_svk_satirlari, value_input_option="USER_ENTERED")
+
                 del st.session_state["okunan_fis"]
-                st.session_state["basari_mesaji"] = f"✅ Başarıyla stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
+                if islem_yonu.startswith("🚚"):
+                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma.strip()}' firmasına sevk edildi! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
+                else:
+                    st.session_state["basari_mesaji"] = f"✅ Başarıyla stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
                 st.rerun()
 
 # === SEKME 2: STOK YÖNETİMİ ===
@@ -421,7 +463,7 @@ with tab2:
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
-# === SEKME 3: SEVKİYAT YAP ===
+# === SEKME 3: SEVKİYAT YAP (KALİTE ADI + RENK NO SEÇİMLİ) ===
 with tab3:
     st.subheader("Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
@@ -433,27 +475,54 @@ with tab3:
         depoda["renk_no"] = depoda["renk_no"].astype(str)
         df_kartela["renk_no"] = df_kartela["renk_no"].astype(str)
         depoda = depoda.merge(df_kartela, on="renk_no", how="left")
+        depoda["kalite_ad"] = depoda["kalite_ad"].fillna("Tanımsız Kalite")
+        depoda["renk_adi"] = depoda["renk_adi"].fillna("")
 
         if depoda.empty:
             st.warning("Depoda sevk edilecek top kalmadı.")
         else:
+            # 1. Adım: Kalite Adı ve Renk No Seçimi
+            sc1, sc2 = st.columns(2)
+            with sc1:
+                mevcut_kaliteler = sorted(depoda["kalite_ad"].unique().tolist())
+                sec_svk_kalite = st.selectbox("1. Kalite Adı Seçin", mevcut_kaliteler)
+            with sc2:
+                kalite_stok = depoda[depoda["kalite_ad"] == sec_svk_kalite].copy()
+                kalite_stok["renk_secenek"] = kalite_stok["renk_no"] + (" (" + kalite_stok["renk_adi"] + ")").where(kalite_stok["renk_adi"] != "", "")
+                renk_secenekleri = ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist())
+                sec_svk_renk = st.selectbox("2. Renk No Seçin", renk_secenekleri)
+
+            if sec_svk_renk != "Tümü":
+                sec_renk_kodu = sec_svk_renk.split(" (")[0].strip()
+                filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_renk_kodu].copy()
+            else:
+                filtrelenmis_stok = kalite_stok.copy()
+
+            st.info(f"📦 Seçilen grupta depoda **{len(filtrelenmis_stok)} Top** | **{filtrelenmis_stok['metre'].sum():.2f} mt** | **{filtrelenmis_stok['kg'].sum():.2f} kg** hazır stok bulunuyor.")
+
+            # 2. Adım: Müşteri & Fiş Bilgisi
             c1, c2 = st.columns(2)
             with c1:
-                firma = st.text_input("Müşteri / Firma Adı")
+                firma = st.text_input("3. Müşteri / Firma Adı")
             with c2:
-                fis_no = st.text_input("Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}")
+                fis_no = st.text_input("Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="svk_fis_no")
 
-            depoda["etiket"] = (
-                "ID#" + depoda["id"].astype(str) + " | " + depoda["kalite_ad"].fillna("") +
-                " — Renk: " + depoda["renk_no"] + " | " +
-                depoda["metre"].map("{:.2f}".format) + " mt / " + depoda["kg"].map("{:.2f}".format) + " kg"
+            filtrelenmis_stok["etiket"] = (
+                "ID#" + filtrelenmis_stok["id"].astype(str) +
+                " — Renk: " + filtrelenmis_stok["renk_no"] +
+                " | " + filtrelenmis_stok["metre"].map("{:.2f}".format) + " mt / " +
+                filtrelenmis_stok["kg"].map("{:.2f}".format) + " kg (" + filtrelenmis_stok["boyahane"] + ")"
             )
-            secilenler = st.multiselect("Sevk Edilecek Topları Seçin", depoda["etiket"])
+            secilenler = st.multiselect("4. Sevk Edilecek Topları Seçin", filtrelenmis_stok["etiket"])
+
+            if secilenler:
+                secili_df = filtrelenmis_stok[filtrelenmis_stok["etiket"].isin(secilenler)]
+                st.write(f"**Seçilen:** {len(secili_df)} Top  |  **{secili_df['metre'].sum():.2f} mt**  |  **{secili_df['kg'].sum():.2f} kg**")
 
             parca_kesim = st.checkbox("Tek toptan parça kesilecek")
             kesilecek_mt = 0.0
             if parca_kesim and len(secilenler) == 1:
-                tek = depoda[depoda["etiket"] == secilenler[0]].iloc[0]
+                tek = filtrelenmis_stok[filtrelenmis_stok["etiket"] == secilenler[0]].iloc[0]
                 kesilecek_mt = st.number_input("Kesilecek Metre", min_value=0.1, max_value=float(tek["metre"]), step=1.0)
 
             if st.button("🚚 Sevkiyatı Onayla", type="primary", use_container_width=True):
@@ -468,7 +537,7 @@ with tab3:
                         tum_idler = ws_toplar.col_values(1)
 
                         for et in secilenler:
-                            satir = depoda[depoda["etiket"] == et].iloc[0]
+                            satir = filtrelenmis_stok[filtrelenmis_stok["etiket"] == et].iloc[0]
                             hedef_id = str(satir["id"]).strip()
                             satir_no = tum_idler.index(hedef_id) + 1
 
