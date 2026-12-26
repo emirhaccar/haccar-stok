@@ -518,7 +518,7 @@ def kamera_barkod_tarayici_ciz():
     """
     components.html(html_kod, height=285)
 
-# --- 3. PDF OLUŞTURUCU ---
+# --- 3. PDF OLUŞTURUCULAR (A5 AKTİF + A4 YEDEK) ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -594,7 +594,151 @@ def sigan_hucre_yaz(pdf, font_adi, genislik, yukseklik, metin, hiza="L", border=
         pdf.set_font(font_adi, stil, boyut)
     pdf.cell(genislik, yukseklik, s, border=border, align=hiza, fill=fill)
 
-def pdf_olustur(kalemler_df, fis_no, firma, tarih):
+# --- YENİ A5 ÇEKİ LİSTESİ FORMATI (148 mm x 210 mm, 2 Yan Yana Blok) ---
+def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
+    font_path = font_hazirla()
+    pdf = FPDF(orientation="P", unit="mm", format="A5")
+    pdf.set_auto_page_break(auto=False)
+    pdf.add_page()
+
+    if font_path:
+        pdf.add_font("DejaVu", "", font_path)
+        pdf.add_font("DejaVu", "B", font_path)
+        font_adi = "DejaVu"
+        tr_temizle = lambda s: str(s)
+    else:
+        font_adi = "Helvetica"
+        tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+        tr_temizle = lambda s: str(s).translate(tr_map)
+
+    def antet_ciz():
+        logo_buf = sabit_logo_stream_getir()
+        if logo_buf is not None:
+            pdf.image(logo_buf, x=5, y=5, w=34)
+        else:
+            pdf.set_xy(5, 7)
+            pdf.set_font(font_adi, "B", 11)
+            pdf.cell(68, 6, tr_temizle("HACCAR TEKSTİL"), ln=False, align="L")
+
+        pdf.set_xy(75, 5.5)
+        pdf.set_font(font_adi, "B", 10.5)
+        pdf.cell(68, 5, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
+        pdf.set_x(75)
+        pdf.set_font(font_adi, "", 7.5)
+        pdf.cell(68, 4.2, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
+
+        pdf.set_draw_color(180, 180, 180)
+        pdf.set_xy(5, 20.5)
+        pdf.set_font(font_adi, "B", 8.2)
+        pdf.cell(138, 5.5, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+
+    antet_ciz()
+
+    # A5 Genişlik: 148 mm -> Sol marj 5 mm, Sağ marj 5 mm, Orta boşluk 4 mm -> İki blok x 67 mm
+    blok_x_koordinatlari = [5.0, 76.0]
+    kolon_genislikleri = [6.0, 18.0, 22.0, 11.0, 10.0]  # Toplam = 67.0 mm
+    kolon_basliklari = ["No", "Kalite", "Renk", "Mt", "Kg"]
+    kolon_hizalari = ["C", "L", "L", "R", "R"]
+    satir_yuksekligi = 5.0
+    baslik_yuksekligi = 5.5
+    blok_satir_kapasitesi = 22  # 22 x 2 = 44 satır/sayfa
+
+    def blok_basligi_ciz(x_pos, y_pos):
+        pdf.set_xy(x_pos, y_pos)
+        pdf.set_draw_color(120, 120, 120)
+        pdf.set_font(font_adi, "B", 6.2)
+        for i in range(5):
+            pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border="TB", align=kolon_hizalari[i])
+
+    calisma_df = kalemler_df.copy()
+    calisma_df["_kalite"] = calisma_df["Kalite Adı"].astype(str).str.strip()
+    calisma_df["_renk_no"] = calisma_df["Renk No"].astype(str).str.strip()
+    calisma_df["_renk_adi"] = calisma_df["Renk Adı"].astype(str).str.strip() if "Renk Adı" in calisma_df.columns else ""
+    calisma_df["_mt"] = pd.to_numeric(calisma_df["Metre (mt)"], errors="coerce").fillna(0.0)
+    calisma_df["_kg"] = pd.to_numeric(calisma_df["Kilo (kg)"], errors="coerce").fillna(0.0)
+
+    kayitlar = []
+    global_top_sayaci = 0
+
+    for (kalite_grp, renk_no_grp, renk_adi_grp), grp in calisma_df.groupby(["_kalite", "_renk_no", "_renk_adi"], sort=False):
+        renk_tam = f"{renk_no_grp} {renk_adi_grp}".strip() if renk_adi_grp else renk_no_grp
+        for _, row in grp.iterrows():
+            global_top_sayaci += 1
+            kayitlar.append({
+                "tip": "top",
+                "degerler": (str(global_top_sayaci), kalite_grp, renk_tam, f"{row['_mt']:.2f}", f"{row['_kg']:.2f}")
+            })
+        kayitlar.append({
+            "tip": "ara_toplam",
+            "etiket": f"{len(grp)} Top Top.",
+            "mt": f"{grp['_mt'].sum():.2f}",
+            "kg": f"{grp['_kg'].sum():.2f}"
+        })
+
+    toplam_top = global_top_sayaci
+    toplam_satir_adedi = len(kayitlar)
+    sayfa_basi_kapasite = blok_satir_kapasitesi * 2
+    tablo_ust_y = 28.0
+
+    for sayfa_baslangic in range(0, max(toplam_satir_adedi, 1), sayfa_basi_kapasite):
+        if sayfa_baslangic > 0:
+            pdf.add_page()
+            antet_ciz()
+
+        sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
+        dilim_adedi = len(sayfa_dilimi)
+        gereken_blok = max(1, min(2, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
+        for b_idx in range(gereken_blok):
+            blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
+
+        max_satir_bu_sayfada = 0
+        for i, item in enumerate(sayfa_dilimi):
+            blok_no = i // blok_satir_kapasitesi
+            satir_no = i % blok_satir_kapasitesi
+            max_satir_bu_sayfada = max(max_satir_bu_sayfada, satir_no + 1)
+
+            x_cur = blok_x_koordinatlari[blok_no]
+            y_cur = tablo_ust_y + baslik_yuksekligi + (satir_no * satir_yuksekligi)
+            pdf.set_xy(x_cur, y_cur)
+
+            if item["tip"] == "top":
+                pdf.set_draw_color(228, 228, 228)
+                for k_idx in range(5):
+                    sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[k_idx], satir_yuksekligi, tr_temizle(item["degerler"][k_idx]), hiza=kolon_hizalari[k_idx], border="B", baz_boyut=6.0, min_boyut=3.2)
+            else:
+                pdf.set_fill_color(242, 243, 245)
+                pdf.set_draw_color(145, 145, 145)
+                sol_w = kolon_genislikleri[0] + kolon_genislikleri[1] + kolon_genislikleri[2]
+                sigan_hucre_yaz(pdf, font_adi, sol_w, satir_yuksekligi, tr_temizle(item["etiket"]), hiza="R", border="TB", baz_boyut=5.9, min_boyut=3.5, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[3], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=5.9, min_boyut=3.5, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[4], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=5.9, min_boyut=3.5, stil="B", fill=True)
+
+        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 4
+
+    grup = kalemler_df.groupby("Kalite Adı", as_index=False).agg(Top_Sayisi=("Metre (mt)", "count"), Toplam_Mt=("Metre (mt)", "sum"), Toplam_Kg=("Kilo (kg)", "sum"))
+    if son_y + 14 + (len(grup) * 4.6) > 203:
+        pdf.add_page()
+        antet_ciz()
+        son_y = 28
+
+    pdf.set_draw_color(140, 140, 140)
+    pdf.set_xy(5, son_y)
+    pdf.set_font(font_adi, "B", 8.0)
+    pdf.cell(138, 5.0, tr_temizle("Kumaş Toplamı"), ln=True)
+    pdf.set_font(font_adi, "", 7.5)
+    for _, g in grup.iterrows():
+        pdf.set_x(5)
+        pdf.cell(138, 4.4, tr_temizle(f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"), ln=True)
+
+    pdf.ln(1.0)
+    pdf.set_x(5)
+    pdf.set_font(font_adi, "B", 8.8)
+    pdf.cell(138, 6.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {kalemler_df['Metre (mt)'].sum():.2f} mt  |  {kalemler_df['Kilo (kg)'].sum():.2f} kg"), border="T", ln=True, align="R")
+
+    return bytes(pdf.output())
+
+# --- YEDEK A4 ÇEKİ LİSTESİ FORMATI (210 mm x 297 mm, 3 Yan Yana Blok) ---
+def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=False)
@@ -734,6 +878,11 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih):
     pdf.cell(198, 7.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {kalemler_df['Metre (mt)'].sum():.2f} mt  |  {kalemler_df['Kilo (kg)'].sum():.2f} kg"), border="T", ln=True, align="R")
 
     return bytes(pdf.output())
+
+def pdf_olustur(kalemler_df, fis_no, firma, tarih, format_tipi="A5"):
+    if format_tipi == "A4":
+        return pdf_olustur_a4(kalemler_df, fis_no, firma, tarih)
+    return pdf_olustur_a5(kalemler_df, fis_no, firma, tarih)
 
 def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, key_suffix="prev"):
     b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
@@ -1689,13 +1838,16 @@ elif aktif_sekme == SEKMELER[3]:
             for _, g in ozet_grup.iterrows():
                 st.write(f"• **{g['Kalite Adı']}:** {int(g['Top'])} Top | **{float(g['Toplam_Mt']):.2f} mt** | {float(g['Toplam_Kg']):.2f} kg")
 
-            pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili)
+            kagit_secimi = st.radio("PDF Sayfa Boyutu", ["A5", "A4 (Yedek)"], horizontal=True, key="pdf_kagit_boyutu")
+            secili_format = "A4" if kagit_secimi.startswith("A4") else "A5"
+
+            pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili, format_tipi=secili_format)
             guvenli_firma = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma_adi_secili]).strip()
             dosya_adi_pdf = f"Ceki_Listesi_{sec_fis_no}_{guvenli_firma}.pdf"
 
             st.markdown("#### Çeki Listesi İşlemleri")
             r1c1, r1c2 = st.columns(2)
-            with r1c1: pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, f"prev_{sec_fis_no}")
+            with r1c1: pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, f"prev_{sec_fis_no}_{secili_format}")
             with r1c2:
                 if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
                     try:
@@ -1706,7 +1858,7 @@ elif aktif_sekme == SEKMELER[3]:
 
             r2c1, r2c2 = st.columns(2)
             with r2c1: st.download_button("📥 PDF İndir", pdf_bytes, dosya_adi_pdf, "application/pdf", type="primary", use_container_width=True, key="btn_indir")
-            with r2c2: whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}")
+            with r2c2: whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}_{secili_format}")
 
             if musteri_tel_secili:
                 st.caption(f"📞 Müşteri WhatsApp No: **{musteri_tel_secili}**")
