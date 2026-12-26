@@ -1,15 +1,19 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 from datetime import datetime
 import io
 import json
 import os
 import time
+import base64
 import urllib.request
 from PIL import Image
 from fpdf import FPDF
 import gspread
 from google.oauth2.service_account import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseUpload
 from google import genai
 from google.genai import types
 
@@ -18,14 +22,14 @@ st.set_page_config(page_title="Haccar Tekstil | Stok & Sevkiyat", layout="wide")
 # Mobil uyumlu dokunmatik alan iyileştirmesi
 st.markdown("""
 <style>
-    div[data-testid="stDataEditor"] td {
+    div[data-testid="stDataEditor"] td, div[data-testid="stDataFrame"] td {
         padding-top: 8px !important;
         padding-bottom: 8px !important;
         font-size: 15px !important;
     }
-    button[kind="primary"] {
-        min-height: 48px !important;
-        font-size: 16px !important;
+    button[kind="primary"], button[kind="secondary"] {
+        min-height: 46px !important;
+        font-size: 15px !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -49,15 +53,16 @@ def sifre_kontrol():
 
 sifre_kontrol()
 
-# --- 2. GOOGLE SHEETS BAĞLANTISI & KOTA KORUMALI VERİ ÇEKME ---
+# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI ---
 @st.cache_resource
-def baglan_gsheets():
+def baglan_google():
     scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
     creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
     client = gspread.authorize(creds)
-    return client.open("Isletme_Stok_DB")
+    drive_service = build("drive", "v3", credentials=creds)
+    return client.open("Isletme_Stok_DB"), drive_service
 
-sh = baglan_gsheets()
+sh, drive_service = baglan_google()
 ws_kartela = sh.worksheet("kartela")
 ws_eslestirme = sh.worksheet("eslestirme")
 ws_toplar = sh.worksheet("toplar")
@@ -74,9 +79,36 @@ def musteriler_sayfasi_getir():
 
 ws_musteriler = musteriler_sayfasi_getir()
 
+def pdf_drive_kaydet(pdf_bytes, dosya_adi):
+    """PDF çeki listesini Google Drive'da 'Haccar_Ceki_Listeleri' klasörüne kaydeder."""
+    klasor_adi = "Haccar_Ceki_Listeleri"
+    sorgu = f"name='{klasor_adi}' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+    sonuc = drive_service.files().list(q=sorgu, spaces="drive", fields="files(id, name)").execute()
+    klasorler = sonuc.get("files", [])
+
+    if klasorler:
+        klasor_id = klasorler[0]["id"]
+    else:
+        klasor_meta = {"name": klasor_adi, "mimeType": "application/vnd.google-apps.folder"}
+        yeni_klasor = drive_service.files().create(body=klasor_meta, fields="id").execute()
+        klasor_id = yeni_klasor.get("id")
+
+    # Aynı isimde dosya varsa güncelle, yoksa yeni oluştur
+    dosya_sorgu = f"name='{dosya_adi}' and '{klasor_id}' in parents and trashed=false"
+    mevcut_dosyalar = drive_service.files().list(q=dosya_sorgu, spaces="drive", fields="files(id)").execute().get("files", [])
+
+    media = MediaIoBaseUpload(io.BytesIO(pdf_bytes), mimetype="application/pdf", resumable=True)
+    if mevcut_dosyalar:
+        dosya_id = mevcut_dosyalar[0]["id"]
+        guncel = drive_service.files().update(fileId=dosya_id, media_body=media, fields="id, webViewLink").execute()
+        return guncel.get("webViewLink", "")
+    else:
+        dosya_meta = {"name": dosya_adi, "parents": [klasor_id]}
+        olusan = drive_service.files().create(body=dosya_meta, media_body=media, fields="id, webViewLink").execute()
+        return olusan.get("webViewLink", "")
+
 @st.cache_data(ttl=30, show_spinner=False)
 def tum_verileri_yukle():
-    """Tüm sayfaları önbellekli ve kota korumalı şekilde tek seferde çeker."""
     sayfalar = {
         "kartela": (ws_kartela, ["renk_no", "kalite_ad", "renk_adi"]),
         "eslestirme": (ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"]),
@@ -126,6 +158,9 @@ def sayi_temizle(val):
 def tr_sayi_yaz(val):
     return f"{sayi_temizle(val):.2f}".replace(".", ",")
 
+def tr_kucuk(metin):
+    return str(metin).replace("İ", "i").replace("I", "ı").lower()
+
 def ocr_sayi_duzelt(val, max_makul=250.0):
     num = sayi_temizle(val)
     if num >= max_makul:
@@ -133,7 +168,6 @@ def ocr_sayi_duzelt(val, max_makul=250.0):
     return num
 
 def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin"):
-    """İlk 2 harfi yazınca filtreleyen, yeni müşteri eklemeye de izin veren seçim kutusu."""
     kayitli = df_musteriler["firma_adi"].dropna().astype(str).str.strip().tolist() if not df_musteriler.empty else []
     gecmis = df_sevkiyat["firma"].dropna().astype(str).str.strip().tolist() if not df_sevkiyat.empty else []
     tum_firmalar = sorted(list({f for f in (kayitli + gecmis) if f != ""}))
@@ -438,7 +472,7 @@ with tab1:
                 onbellegi_temizle()
                 del st.session_state["okunan_fis"]
                 if islem_yonu.startswith("🚚"):
-                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma}' firmasına sevk edildi! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
+                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma}' firmasına sevk edildi! 'Çeki Listesi' sekmesinden görüntüleyebilirsiniz."
                 else:
                     st.session_state["basari_mesaji"] = f"✅ Başarıyla stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
                 st.rerun()
@@ -570,7 +604,7 @@ with tab2:
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
-# === SEKME 3: SEVKİYAT YAP (MOBİL TABLO SEÇİMLİ + ARAMALI MÜŞTERİ) ===
+# === SEKME 3: SEVKİYAT YAP ===
 with tab3:
     st.subheader("Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
@@ -588,7 +622,6 @@ with tab3:
         if depoda.empty:
             st.warning("Depoda sevk edilecek top kalmadı.")
         else:
-            # 1. Müşteri & Fiş Bilgisi
             c1, c2 = st.columns(2)
             with c1:
                 firma, yeni_svk_musteri = musteri_secici_bileseni(
@@ -597,7 +630,6 @@ with tab3:
             with c2:
                 fis_no = st.text_input("Fiş No", value=f"SVK-{datetime.now().strftime('%y%m%d-%H%M')}", key="svk_fis_no")
 
-            # 2. Kalite Adı ve Renk No Seçimi
             sc1, sc2 = st.columns(2)
             with sc1:
                 mevcut_kaliteler = sorted(depoda["kalite_ad"].unique().tolist())
@@ -614,7 +646,6 @@ with tab3:
             else:
                 filtrelenmis_stok = kalite_stok.copy()
 
-            # 3. Mobil Uyumlu Tablo ile Top Seçimi
             st.markdown("#### 4. Sevk Edilecek Topları Tablodan İşaretleyin")
             tumunu_sec = st.checkbox("Listelenen tüm topları seç", key="svk_tumunu_sec")
 
@@ -697,55 +728,227 @@ with tab3:
                             ws_toplar.update_cells(guncellenecek_hucreler, value_input_option="USER_ENTERED")
                         ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
                     onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat ({fis_no} → {firma}) tamamlandı! 'Çeki Listesi' sekmesinden PDF indirebilirsiniz."
+                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat ({fis_no} → {firma}) tamamlandı! 'Çeki Listesi' sekmesinden ön izleyebilir, kaydedebilir veya paylaşabilirsiniz."
                     st.rerun()
 
 # === SEKME 4: ÇEKİ LİSTESİ ===
 with tab4:
-    st.subheader("Müşteri Çeki Listesi")
+    st.subheader("Müşteri Çeki Listeleri")
     if df_sevkiyat.empty:
         st.info("Henüz kesilmiş sevkiyat fişi yok.")
     else:
-        fisler = df_sevkiyat[["fis_no", "firma", "tarih"]].drop_duplicates().iloc[::-1]
-        fisler["secim"] = fisler["fis_no"] + " | " + fisler["firma"] + " (" + fisler["tarih"] + ")"
-        secilen_fis = st.selectbox("Çeki Listesi Seçin", fisler["secim"])
-        sec_fis_no = secilen_fis.split(" | ")[0]
+        svk_tam = df_sevkiyat.copy()
+        svk_tam["renk_no"] = svk_tam["renk_no"].astype(str)
+        svk_tam["metre_num"] = svk_tam["metre"].apply(sayi_temizle)
+        svk_tam["kg_num"] = svk_tam["kg"].apply(sayi_temizle)
 
-        manuel_logo = st.file_uploader("Farklı bir logo kullanmak isterseniz yükleyin (Varsayılan: Depodaki logo.png)", type=["png", "jpg", "jpeg"])
-        logo_bytes = manuel_logo.getvalue() if manuel_logo else None
+        k_map = df_kartela.copy()
+        k_map["renk_no"] = k_map["renk_no"].astype(str)
+        svk_tam = svk_tam.merge(k_map[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
+        svk_tam["kalite_ad"] = svk_tam["kalite_ad"].fillna("-")
+        svk_tam["renk_adi"] = svk_tam["renk_adi"].fillna("")
 
-        df_sevkiyat["renk_no"] = df_sevkiyat["renk_no"].astype(str)
-        df_kartela["renk_no"] = df_kartela["renk_no"].astype(str)
-        detay = df_sevkiyat[df_sevkiyat["fis_no"] == sec_fis_no].merge(df_kartela, on="renk_no", how="left")
+        ozet_liste = []
+        for fis_no_grp, grp in svk_tam.groupby("fis_no", sort=False):
+            kumaslar_str = ", ".join(sorted(grp["kalite_ad"].unique().tolist()))
+            renkler_str = ", ".join(sorted(grp["renk_no"].unique().tolist()))
+            tarih_str = str(grp["tarih"].iloc[0])
+            tarih_dt = pd.to_datetime(tarih_str, format="%d.%m.%Y", errors="coerce")
+            ozet_liste.append({
+                "Tarih": tarih_dt if pd.notna(tarih_dt) else pd.NaT,
+                "Tarih_Metin": tarih_str,
+                "Fiş No": str(fis_no_grp),
+                "Müşteri / Firma": str(grp["firma"].iloc[0]),
+                "Kumaşlar": kumaslar_str,
+                "Renkler": renkler_str,
+                "Top": len(grp),
+                "Metre (mt)": round(grp["metre_num"].sum(), 2),
+                "Kilo (kg)": round(grp["kg_num"].sum(), 2),
+            })
 
-        ceki_df = pd.DataFrame({
-            "Kalite Adı": detay["kalite_ad"].fillna("-"),
-            "Renk No": detay["renk_no"],
-            "Metre (mt)": detay["metre"].apply(sayi_temizle),
-            "Kilo (kg)": detay["kg"].apply(sayi_temizle)
-        })
+        fis_ozet_df = pd.DataFrame(ozet_liste).iloc[::-1].reset_index(drop=True)
 
-        st.dataframe(ceki_df, use_container_width=True, hide_index=True)
-
-        st.markdown("#### Kumaş Toplamı")
-        ozet_grup = ceki_df.groupby("Kalite Adı", as_index=False).agg(
-            Top=("Metre (mt)", "count"),
-            Toplam_Mt=("Metre (mt)", "sum"),
-            Toplam_Kg=("Kilo (kg)", "sum")
+        arama_metni = st.text_input(
+            "🔍 Çeki Listesi Ara (Müşteri adı, kumaş kalitesi, renk no veya fiş no yazın)",
+            placeholder="Örn: İpekyol, Tafta, 5321, SVK-...",
+            key="ceki_arama"
         )
-        for _, g in ozet_grup.iterrows():
-            st.write(f"• **{g['Kalite Adı']}:** {int(g['Top'])} Top | **{g['Toplam_Mt']:.2f} mt** | {g['Toplam_Kg']:.2f} kg")
 
-        bilgi = fisler[fisler["fis_no"] == sec_fis_no].iloc[0]
-        pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, bilgi["firma"], bilgi["tarih"], logo_bytes)
-        st.download_button(
-            label="📄 PDF İndir (.pdf)",
-            data=pdf_bytes,
-            file_name=f"Ceki_Listesi_{sec_fis_no}_{bilgi['firma']}.pdf",
-            mime="application/pdf",
-            type="primary",
-            use_container_width=True
-        )
+        if arama_metni.strip():
+            q = tr_kucuk(arama_metni.strip())
+            maske_arama = (
+                fis_ozet_df["Müşteri / Firma"].apply(lambda x: q in tr_kucuk(x)) |
+                fis_ozet_df["Kumaşlar"].apply(lambda x: q in tr_kucuk(x)) |
+                fis_ozet_df["Renkler"].apply(lambda x: q in tr_kucuk(x)) |
+                fis_ozet_df["Fiş No"].apply(lambda x: q in tr_kucuk(x))
+            )
+            gosterilen_fisler = fis_ozet_df[maske_arama].reset_index(drop=True)
+        else:
+            gosterilen_fisler = fis_ozet_df.copy()
+
+        if gosterilen_fisler.empty:
+            st.warning("Aramanızla eşleşen çeki listesi bulunamadı.")
+        else:
+            st.caption("💡 Sütun başlıklarına tıklayarak sıralayabilir; işlem yapmak istediğiniz çeki listesine dokunabilirsiniz.")
+
+            secim_olayi = st.dataframe(
+                gosterilen_fisler[["Tarih", "Fiş No", "Müşteri / Firma", "Kumaşlar", "Top", "Metre (mt)", "Kilo (kg)"]],
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+                column_config={
+                    "Tarih": st.column_config.DateColumn("Tarih", format="DD.MM.YYYY", width="small"),
+                    "Fiş No": st.column_config.TextColumn("Fiş No", width="medium"),
+                    "Müşteri / Firma": st.column_config.TextColumn("Müşteri / Firma", width="medium"),
+                    "Kumaşlar": st.column_config.TextColumn("Kumaşlar", width="large"),
+                    "Top": st.column_config.NumberColumn("Top", format="%d", width="small"),
+                    "Metre (mt)": st.column_config.NumberColumn("Metre (mt)", format="%.2f", width="small"),
+                    "Kilo (kg)": st.column_config.NumberColumn("Kilo (kg)", format="%.2f", width="small"),
+                },
+                key="ceki_tablosu_secim"
+            )
+
+            secili_satir_indeksleri = secim_olayi.selection.rows if secim_olayi and secim_olayi.selection else []
+            secili_idx = secili_satir_indeksleri[0] if secili_satir_indeksleri else 0
+            if secili_idx >= len(gosterilen_fisler):
+                secili_idx = 0
+
+            secili_fis_satiri = gosterilen_fisler.iloc[secili_idx]
+            sec_fis_no = secili_fis_satiri["Fiş No"]
+            firma_adi_secili = secili_fis_satiri["Müşteri / Firma"]
+            tarih_secili = secili_fis_satiri["Tarih_Metin"]
+
+            st.markdown("---")
+            st.markdown(f"### 📋 Seçili Çeki Listesi: **{sec_fis_no}** — {firma_adi_secili} ({tarih_secili})")
+
+            detay = svk_tam[svk_tam["fis_no"] == sec_fis_no]
+            ceki_df = pd.DataFrame({
+                "Kalite Adı": detay["kalite_ad"],
+                "Renk No": detay["renk_no"],
+                "Metre (mt)": detay["metre_num"],
+                "Kilo (kg)": detay["kg_num"]
+            })
+
+            st.dataframe(ceki_df, use_container_width=True, hide_index=True)
+
+            st.markdown("#### Kumaş Toplamı")
+            ozet_grup = ceki_df.groupby("Kalite Adı", as_index=False).agg(
+                Top=("Metre (mt)", "count"),
+                Toplam_Mt=("Metre (mt)", "sum"),
+                Toplam_Kg=("Kilo (kg)", "sum")
+            )
+            ozet_satirlari_metin = []
+            for _, g in ozet_grup.iterrows():
+                satir_txt = f"• {g['Kalite Adı']}: {int(g['Top'])} Top | {g['Toplam_Mt']:.2f} mt | {g['Toplam_Kg']:.2f} kg"
+                ozet_satirlari_metin.append(satir_txt)
+                st.write(f"• **{g['Kalite Adı']}:** {int(g['Top'])} Top | **{g['Toplam_Mt']:.2f} mt** | {g['Toplam_Kg']:.2f} kg")
+
+            with st.expander("🖼️ Farklı Logo Kullan (Varsayılan: Depodaki logo.png)"):
+                manuel_logo = st.file_uploader("Özel logo yükleyin", type=["png", "jpg", "jpeg"], key="ozel_logo_up")
+                logo_bytes = manuel_logo.getvalue() if manuel_logo else None
+
+            pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili, logo_bytes)
+            guvenli_firma = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma_adi_secili]).strip()
+            dosya_adi_pdf = f"Ceki_Listesi_{sec_fis_no}_{guvenli_firma}.pdf"
+
+            if "onizleme_acik" not in st.session_state:
+                st.session_state["onizleme_acik"] = False
+
+            st.markdown("#### Çeki Listesi İşlemleri")
+            b1, b2, b3, b4 = st.columns(4)
+
+            with b1:
+                if st.button("👁️ Ön İzleme", use_container_width=True, key="btn_onizleme"):
+                    st.session_state["onizleme_acik"] = not st.session_state["onizleme_acik"]
+
+            with b2:
+                if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
+                    with st.spinner("Google Drive'a kaydediliyor..."):
+                        try:
+                            link = pdf_drive_kaydet(pdf_bytes, dosya_adi_pdf)
+                            st.session_state["kayit_sonucu"] = f"✅ Google Drive → **Haccar_Ceki_Listeleri/{dosya_adi_pdf}** olarak kaydedildi!"
+                        except Exception as e:
+                            st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
+
+            with b3:
+                st.download_button(
+                    label="📥 İndir",
+                    data=pdf_bytes,
+                    file_name=dosya_adi_pdf,
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True,
+                    key="btn_indir"
+                )
+
+            with b4:
+                # Mobil tarayıcı yerel paylaşım menüsü (WhatsApp, Mail, AirDrop vb.)
+                b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
+                paylasim_ozeti = (
+                    f"Haccar Tekstil Çeki Listesi\\n"
+                    f"Fiş No: {sec_fis_no}\\n"
+                    f"Müşteri: {firma_adi_secili}\\n"
+                    f"Tarih: {tarih_secili}\\n"
+                    + "\\n".join(ozet_satirlari_metin)
+                    + f"\\nGenel Toplam: {len(ceki_df)} Top | {ceki_df['Metre (mt)'].sum():.2f} mt | {ceki_df['Kilo (kg)'].sum():.2f} kg"
+                )
+                paylas_html = f"""
+                <div style="margin:0; padding:0;">
+                    <button id="shareBtn" style="
+                        width: 100%;
+                        min-height: 46px;
+                        background-color: #25D366;
+                        color: white;
+                        border: none;
+                        border-radius: 8px;
+                        font-size: 15px;
+                        font-weight: 600;
+                        cursor: pointer;
+                        font-family: sans-serif;
+                    ">📤 Paylaş</button>
+                </div>
+                <script>
+                document.getElementById('shareBtn').addEventListener('click', async () => {{
+                    try {{
+                        const byteChars = atob('{b64_pdf}');
+                        const byteNumbers = new Array(byteChars.length);
+                        for (let i = 0; i < byteChars.length; i++) {{
+                            byteNumbers[i] = byteChars.charCodeAt(i);
+                        }}
+                        const byteArray = new Uint8Array(byteNumbers);
+                        const file = new File([byteArray], '{dosya_adi_pdf}', {{ type: 'application/pdf' }});
+
+                        if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+                            await navigator.share({{
+                                title: 'Çeki Listesi - {firma_adi_secili}',
+                                text: '{paylasim_ozeti}',
+                                files: [file]
+                            }});
+                        }} else {{
+                            const waUrl = 'https://wa.me/?text=' + encodeURIComponent('{paylasim_ozeti}');
+                            window.open(waUrl, '_blank');
+                        }}
+                    }} catch (err) {{
+                        if (err.name !== 'AbortError') {{
+                            const waUrl = 'https://wa.me/?text=' + encodeURIComponent('{paylasim_ozeti}');
+                            window.open(waUrl, '_blank');
+                        }}
+                    }}
+                }});
+                </script>
+                """
+                components.html(paylas_html, height=54)
+
+            if "kayit_sonucu" in st.session_state:
+                st.info(st.session_state["kayit_sonucu"])
+                del st.session_state["kayit_sonucu"]
+
+            if st.session_state["onizleme_acik"]:
+                st.markdown("#### 📄 PDF Ön İzleme")
+                b64_preview = base64.b64encode(pdf_bytes).decode("utf-8")
+                pdf_gosterici = f'<iframe src="data:application/pdf;base64,{b64_preview}" width="100%" height="650px" style="border: 1px solid #ddd; border-radius: 8px;"></iframe>'
+                st.markdown(pdf_gosterici, unsafe_allow_html=True)
 
 # === SEKME 5: RENK EŞLEŞTİRME ===
 with tab5:
