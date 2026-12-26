@@ -101,47 +101,54 @@ def sifre_kontrol():
 
 sifre_kontrol()
 
-# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI ---
+MUSTERI_KOLONLARI = ["firma_adi", "telefon", "eposta", "adres", "il", "ilce", "vergi_dairesi", "vergi_no", "not"]
+TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod"]
+
+# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI (TAM ÖNBELLEKLİ & KOTA KORUMALI) ---
 @st.cache_resource
 def baglan_google():
     scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
     creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
     client = gspread.authorize(creds)
     drive_service = build("drive", "v3", credentials=creds)
-    return client.open("Isletme_Stok_DB"), drive_service
 
-sh, drive_service = baglan_google()
-ws_kartela = sh.worksheet("kartela")
-ws_eslestirme = sh.worksheet("eslestirme")
-ws_toplar = sh.worksheet("toplar")
-ws_sevkiyat = sh.worksheet("sevkiyatlar")
+    for deneme in range(4):
+        try:
+            sh = client.open("Isletme_Stok_DB")
+            mevcut_sayfalar = {ws.title: ws for ws in sh.worksheets()}
 
-MUSTERI_KOLONLARI = ["firma_adi", "telefon", "eposta", "adres", "il", "ilce", "vergi_dairesi", "vergi_no", "not"]
-TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod"]
+            ws_kartela = mevcut_sayfalar["kartela"]
+            ws_eslestirme = mevcut_sayfalar["eslestirme"]
+            ws_toplar = mevcut_sayfalar["toplar"]
+            ws_sevkiyat = mevcut_sayfalar["sevkiyatlar"]
 
-@st.cache_resource
-def musteriler_sayfasi_getir():
-    try:
-        ws = sh.worksheet("musteriler")
-        basliklar = ws.row_values(1)
-        if not basliklar:
-            ws.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
-        else:
-            eksikler = [k for k in MUSTERI_KOLONLARI if k not in basliklar]
-            if eksikler:
-                if ws.col_count < len(basliklar) + len(eksikler):
-                    ws.resize(cols=len(basliklar) + len(eksikler))
-                for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
-                    ws.update_cell(1, idx, k)
-        return ws
-    except Exception:
-        ws = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
-        ws.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
-        return ws
+            if "musteriler" in mevcut_sayfalar:
+                ws_musteriler = mevcut_sayfalar["musteriler"]
+                basliklar = ws_musteriler.row_values(1)
+                if not basliklar:
+                    ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
+                else:
+                    eksikler = [k for k in MUSTERI_KOLONLARI if k not in basliklar]
+                    if eksikler:
+                        if ws_musteriler.col_count < len(basliklar) + len(eksikler):
+                            ws_musteriler.resize(cols=len(basliklar) + len(eksikler))
+                        for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
+                            ws_musteriler.update_cell(1, idx, k)
+            else:
+                ws_musteriler = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
+                ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
 
-ws_musteriler = musteriler_sayfasi_getir()
+            return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler
+        except Exception as e:
+            if deneme == 3:
+                raise e
+            time.sleep(3 * (deneme + 1))
+
+sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler = baglan_google()
 
 def toplar_baslik_kontrol():
+    if st.session_state.get("toplar_baslik_ok"):
+        return
     basliklar = ws_toplar.row_values(1)
     if not basliklar:
         ws_toplar.append_row(TOPLAR_KOLONLARI, value_input_option="USER_ENTERED")
@@ -149,11 +156,15 @@ def toplar_baslik_kontrol():
         if ws_toplar.col_count < len(basliklar) + 1:
             ws_toplar.resize(cols=len(basliklar) + 1)
         ws_toplar.update_cell(1, len(basliklar) + 1, "barkod")
+    st.session_state["toplar_baslik_ok"] = True
 
 def sevkiyat_baslik_kontrol():
+    if st.session_state.get("svk_baslik_ok"):
+        return
     basliklar = ws_sevkiyat.row_values(1)
     if basliklar and "top_id" not in basliklar:
         ws_sevkiyat.update_cell(1, len(basliklar) + 1, "top_id")
+    st.session_state["svk_baslik_ok"] = True
 
 def pdf_drive_kaydet(pdf_bytes, dosya_adi):
     klasor_adi = "Haccar_Ceki_Listeleri"
@@ -181,7 +192,7 @@ def pdf_drive_kaydet(pdf_bytes, dosya_adi):
         olusan = drive_service.files().create(body=dosya_meta, media_body=media, fields="id, webViewLink").execute()
         return olusan.get("webViewLink", "")
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=120, show_spinner=False)
 def tum_verileri_yukle():
     sayfalar = {
         "kartela": (ws_kartela, ["renk_no", "kalite_ad", "renk_adi"]),
@@ -192,7 +203,7 @@ def tum_verileri_yukle():
     }
     sonuc = {}
     for ad, (ws, kolonlar) in sayfalar.items():
-        for deneme in range(3):
+        for deneme in range(4):
             try:
                 tum_satirlar = ws.get_all_values()
                 if len(tum_satirlar) <= 1:
@@ -210,9 +221,9 @@ def tum_verileri_yukle():
                 sonuc[ad] = df
                 break
             except Exception as e:
-                if deneme == 2:
+                if deneme == 3:
                     raise e
-                time.sleep(2.5)
+                time.sleep(3 * (deneme + 1))
     return sonuc
 
 def onbellegi_temizle():
