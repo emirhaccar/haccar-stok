@@ -335,7 +335,7 @@ def onbellegi_temizle():
     tum_verileri_yukle.clear()
     kullanicilari_getir_cached.clear()
 
-# --- AKILLI CARİ EŞLEŞTİRME & ZORUNLU KAYITLI MÜŞTERİ DOĞRULAMA ---
+# --- KESİN TELEFON + AKILLI ŞİRKET ADI ÇİFT DOĞRULAMA ---
 def telefon_son10_temizle(tel):
     rakamlar = re.sub(r"\D", "", str(tel or ""))
     if rakamlar.startswith("0090") and len(rakamlar) >= 14:
@@ -379,7 +379,7 @@ def firma_cekirdek_normalize(ad):
         "tekstil", "sanayi", "san", "ticaret", "tic", "limited", "ltd", "sirketi", "şirketi",
         "sti", "şti", "anonim", "as", "aş", "konfeksiyon", "giyim", "kumas", "kumaş",
         "dokuma", "ipek", "moda", "triko", "ic", "iç", "dis", "dış", "pazarlama", "paz",
-        "ithalat", "ihracat", "ve", "grup", "group", "holding", "insaat", "inşaat"
+        "ithalat", "ihracat", "ve", "grup", "group", "holding", "insaat", "inşaat", "orgu", "örgü"
     }
     kelimeler = [k for k in s.split() if k not in ekler and len(k) > 1]
     return " ".join(kelimeler) if kelimeler else " ".join(s.split())
@@ -399,74 +399,61 @@ def akilli_firma_benzerlik_skoru(girilen_firma, kayit_firma):
     skorlar = [difflib.SequenceMatcher(None, hedef_tam, kayit_tam).ratio()]
     if hedef_cek and kayit_cek:
         skorlar.append(difflib.SequenceMatcher(None, hedef_cek, kayit_cek).ratio())
-        if len(hedef_cek) >= 3 and len(kayit_cek) >= 3:
+        # Örneğin kayıt "İpekyol Giyim" ise müşteri sadece "İpekyol" veya "İpekyol Tekstil" yazarsa
+        if len(hedef_cek) >= 4 and len(kayit_cek) >= 4:
             if hedef_cek in kayit_cek or kayit_cek in hedef_cek:
-                skorlar.append(0.90)
-        # Ortak kelime kesişimi (ör. "İpekyol Tekstil" vs "İpekyol Giyim")
+                skorlar.append(0.88)
         h_set = set(hedef_cek.split())
         k_set = set(kayit_cek.split())
         if h_set and k_set and (h_set & k_set):
             ortak_oran = len(h_set & k_set) / min(len(h_set), len(k_set))
             if ortak_oran >= 0.5:
-                skorlar.append(0.85)
+                skorlar.append(0.84)
 
     return max(skorlar)
 
 def akilli_cari_dogrula(df_musteriler, girilen_firma, girilen_tel):
     """
-    Sadece kayıtlı müşterilerin kataloğa girmesine izin verir.
-    Kural:
-    1) Telefon numarası kayıtlı cari ile tutuyorsa -> Firma adı da o cariyle akıllı eşleşmeli (skor >= 0.65).
-    2) Firma adı kayıtlı cari ile güçlü eşleşiyorsa (skor >= 0.78) -> Girilen telefon o caride kayıtlı telefonla aynı olmalı (eğer caride telefon kayıtlıysa).
+    ZORUNLU ÇİFT DOĞRULAMA:
+    1) Girilen telefon numarası 'musteriler' tablosundaki bir kaydın telefon numarasıyla birebir tutmalıdır.
+    2) O telefon numarasına sahip kaydın firma adı, girilen firma adıyla akıllı eşleşmelidir (skor >= 0.65).
+    Telefonu tutmayan veya telefonsuz kayıtlı hiçbir firmaya KESİNLİKLE giriş izni verilmez.
     """
     if df_musteriler.empty:
         return False, "", "Sistemde kayıtlı müşteri listesi bulunamadı."
 
     hedef_tel10 = telefon_son10_temizle(girilen_tel)
+    if len(hedef_tel10) < 10:
+        return False, "", "Geçerli bir 10 haneli telefon numarası girilmelidir."
+
     en_iyi_cari = ""
     en_iyi_skor = 0.0
-    en_iyi_detay = ""
-    tel_tuttu_ama_firma_farkli = False
-    firma_tuttu_ama_tel_farkli = False
+    tel_bulundu_ama_firma_uyumsuz = False
 
     for _, r in df_musteriler.iterrows():
         kayit_firma = metin_hucre_temizle(r.get("firma_adi", ""))
-        if not kayit_firma:
-            continue
         kayit_tel10 = telefon_son10_temizle(r.get("telefon", ""))
-        firma_skoru = akilli_firma_benzerlik_skoru(girilen_firma, kayit_firma)
-        tel_eslesti = (len(hedef_tel10) >= 10 and len(kayit_tel10) >= 10 and hedef_tel10 == kayit_tel10)
+        if not kayit_firma or len(kayit_tel10) < 10:
+            continue
 
-        # Durum A: Telefon numarası birebir tutuyor
-        if tel_eslesti:
-            if firma_skoru >= 0.60:
-                toplam_skor = 1.0 + firma_skoru
-                if toplam_skor > en_iyi_skor:
-                    en_iyi_skor = toplam_skor
+        # 1. Şart: Telefon numarası birebir tutmalı
+        if hedef_tel10 == kayit_tel10:
+            benzerlik = akilli_firma_benzerlik_skoru(girilen_firma, kayit_firma)
+            # 2. Şart: Aynı satırdaki şirket ismi esnek/akıllı olarak tutmalı (%65+)
+            if benzerlik >= 0.65:
+                if benzerlik > en_iyi_skor:
+                    en_iyi_skor = benzerlik
                     en_iyi_cari = kayit_firma
-                    en_iyi_detay = f"Telefon + Firma Akıllı Eşleşme (%{int(firma_skoru * 100)})"
             else:
-                tel_tuttu_ama_firma_farkli = True
-
-        # Durum B: Firma adı güçlü eşleşiyor
-        elif firma_skoru >= 0.78:
-            if not kayit_tel10:
-                # Caride telefon kayıtlı değilse, geçerli GSM ile firma eşleşmesini kabul et
-                if firma_skoru > en_iyi_skor:
-                    en_iyi_skor = firma_skoru
-                    en_iyi_cari = kayit_firma
-                    en_iyi_detay = f"Firma Akıllı Eşleşme (%{int(firma_skoru * 100)})"
-            else:
-                firma_tuttu_ama_tel_farkli = True
+                tel_bulundu_ama_firma_uyumsuz = True
 
     if en_iyi_cari:
-        return True, en_iyi_cari, en_iyi_detay
+        return True, en_iyi_cari, f"Tel + Firma Eşleşti (%{int(en_iyi_skor * 100)})"
 
-    if tel_tuttu_ama_firma_farkli:
-        return False, "", "Girdiğiniz telefon numarası ile firma adı sistemdeki kaydımızla uyuşmuyor. Lütfen kayıtlı firma adınızı girin."
-    if firma_tuttu_ama_tel_farkli:
-        return False, "", "Firma adınız bulundu ancak girdiğiniz telefon numarası sistemimizdeki kayıtlı numara ile uyuşmuyor."
-    return False, "", "Girdiğiniz firma adı ve telefon numarası kayıtlı müşteri listemizde bulunamadı. Erişim için lütfen bizimle iletişime geçin."
+    if tel_bulundu_ama_firma_uyumsuz:
+        return False, "", "Girdiğiniz telefon numarası ile şirket ismi birbirini tutmuyor! Lütfen sistemde kayıtlı şirket adınızı girin."
+
+    return False, "", "Girdiğiniz telefon numarası ve şirket ismi sistemdeki kayıtlarımızla uyuşmuyor. Erişim reddedildi."
 
 def katalog_giris_log_yaz(firma_temiz, tel_temiz, durum_metni):
     kolonlari_tamamla(ws_katalog_giris, KATALOG_GIRIS_KOLONLARI)
@@ -482,7 +469,7 @@ def katalog_giris_log_yaz(firma_temiz, tel_temiz, durum_metni):
     )
     tum_verileri_yukle.clear()
 
-# --- MÜŞTERİ CANLI STOK KATALOĞU PORTALI (?musteri=1 - ZORUNLU CARİ + TELEFON EŞLEŞMESİ) ---
+# --- MÜŞTERİ CANLI STOK KATALOĞU PORTALI (?musteri=1 - ZORUNLU TELEFON + FİRMA EŞLEŞMESİ) ---
 def musteri_katalog_portali_ciz():
     veriler_m = tum_verileri_yukle()
     df_k = veriler_m["kartela"].copy()
@@ -501,18 +488,18 @@ def musteri_katalog_portali_ciz():
         c_sol, c_orta, c_sag = st.columns([0.5, 2, 0.5])
         with c_orta:
             with st.container(border=True):
-                st.markdown("#### 🔐 Kayıtlı Müşteri Girişi")
-                st.caption("Canlı stok kataloğumuz yalnızca kayıtlı müşterilerimize açıktır. Lütfen sistemimizde kayıtlı **Firma Adı** ve **Telefon Numaranızı** girin.")
+                st.markdown("#### 🔐 Kayıtlı Müşteri Doğrulama")
+                st.caption("Canlı stok kataloğuna girmek için sistemimizde kayıtlı **Cep Telefonu Numaranız** ve **Şirket İsminiz** birbirini tutmalıdır.")
 
-                m_firma = st.text_input(
-                    "Firma / Müşteri Adınız *",
-                    placeholder="Örn: İpekyol Tekstil...",
-                    key="portal_login_firma"
-                )
                 m_tel = st.text_input(
-                    "Kayıtlı Telefon Numaranız *",
+                    "Kayıtlı Cep Telefonu Numaranız *",
                     placeholder="05XX XXX XX XX",
                     key="portal_login_tel"
+                )
+                m_firma = st.text_input(
+                    "Şirket / Firma İsminiz *",
+                    placeholder="Örn: İpekyol Tekstil...",
+                    key="portal_login_firma"
                 )
 
                 if st.button("📋 Doğrula ve Kataloğu Aç", type="primary", use_container_width=True, key="portal_login_btn"):
@@ -520,13 +507,13 @@ def musteri_katalog_portali_ciz():
                     tel_temiz = str(m_tel or "").strip()
 
                     if len(firma_temiz) < 2:
-                        st.error("Lütfen geçerli bir Firma / Müşteri Adı girin.")
+                        st.error("Lütfen geçerli bir Şirket / Firma İsmi girin.")
                     else:
                         tel_gecerli, tel_hata = tr_gsm_gecerli_mi(tel_temiz)
                         if not tel_gecerli:
                             st.error(f"⚠️ {tel_hata}")
                         else:
-                            with st.spinner("Müşteri kaydı doğrulanıyor..."):
+                            with st.spinner("Telefon ve şirket kaydı doğrulanıyor..."):
                                 dogrulandi, eslesen_cari_adi, sonuc_mesaji = akilli_cari_dogrula(df_m, firma_temiz, tel_temiz)
 
                                 if dogrulandi:
@@ -537,7 +524,7 @@ def musteri_katalog_portali_ciz():
                                     st.rerun()
                                 else:
                                     katalog_giris_log_yaz(firma_temiz, tel_temiz, f"⛔ Reddedildi ({sonuc_mesaji[:45]})")
-                                    st.error(f"🚫 **Giriş Reddedildi:** {sonuc_mesaji}")
+                                    st.error(f"🚫 **Giriş Engellendi:** {sonuc_mesaji}")
         return
 
     # Giriş yapan müşteri üst bilgi barı
@@ -2349,7 +2336,7 @@ elif aktif_sekme == SEKMELER[1]:
     # --- MÜŞTERİ CANLI STOK KATALOĞU LİNKİ & GİRİŞ RAPORU ---
     with st.expander("🔗 Müşteri Canlı Stok Kataloğu Linki & Giriş Raporu", expanded=False):
         st.markdown("**Müşteriye Gönderilecek Canlı Stok Kataloğu Linki**")
-        st.caption("Kataloğa yalnızca kayıtlı müşterileriniz (firma adı ve telefon numarası eşleşenler) girebilir.")
+        st.caption("Kataloğa yalnızca kayıtlı müşterileriniz (telefon numarası ve şirket ismi birbirini tutanlar) girebilir.")
         musteri_katalog_link_paylas_ciz()
 
         st.markdown("---")
