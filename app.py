@@ -426,12 +426,33 @@ def ocr_sayi_duzelt(val, max_makul=250.0):
         num = round(num / 100.0, 2)
     return num
 
-def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin", varsayilan_firma=""):
-    kayitli = df_musteriler["firma_adi"].dropna().astype(str).str.strip().tolist() if not df_musteriler.empty else []
-    gecmis = df_sevkiyat["firma"].dropna().astype(str).str.strip().tolist() if not df_sevkiyat.empty else []
-    tum_firmalar = sorted(list({f for f in (kayitli + gecmis) if f != ""}))
+def yeni_musteri_sisteme_kaydet(df_musteriler, firma_adi, detay_dict):
+    temiz_ad = str(firma_adi or "").strip()
+    if not temiz_ad:
+        return False
+    mevcut_m = {tr_kucuk(str(x).strip()) for x in df_musteriler["firma_adi"].dropna().tolist()} if not df_musteriler.empty else set()
+    if tr_kucuk(temiz_ad) in mevcut_m:
+        return False
+    kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+    ws_musteriler.append_row([
+        temiz_ad,
+        str(detay_dict.get("telefon", "")).strip(),
+        str(detay_dict.get("eposta", "")).strip(),
+        str(detay_dict.get("adres", "")).strip(),
+        str(detay_dict.get("il", "")).strip(),
+        str(detay_dict.get("ilce", "")).strip(),
+        str(detay_dict.get("vergi_dairesi", "")).strip(),
+        str(detay_dict.get("vergi_no", "")).strip(),
+        f"Ekleyen: {AKTIF_KULLANICI}"
+    ], value_input_option="USER_ENTERED")
+    return True
 
-    # Tüm kullanıcılar tanımlı olmayan müşteriyi el ile ekleyebilir
+def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin", varsayilan_firma=""):
+    kayitli_set = {str(x).strip() for x in df_musteriler["firma_adi"].dropna().tolist() if str(x).strip()} if not df_musteriler.empty else set()
+    kayitli_kucuk = {tr_kucuk(x) for x in kayitli_set}
+    gecmis_set = {str(x).strip() for x in df_sevkiyat["firma"].dropna().tolist() if str(x).strip()} if not df_sevkiyat.empty else set()
+    tum_firmalar = sorted(list(kayitli_set | gecmis_set))
+
     secenekler = [""] + tum_firmalar + ["➕ Yeni Müşteri Yaz..."]
     baslangic_idx = secenekler.index(varsayilan_firma) if varsayilan_firma in secenekler else 0
 
@@ -443,14 +464,37 @@ def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Mü�
         key=f"{key_prefix}_select"
     )
     if secim == "➕ Yeni Müşteri Yaz...":
+        st.info("🆕 **Yeni Müşteri Modu:** Gireceğiniz müşteri sistemde kayıtlı değil; işlemi onayladığınızda otomatik olarak **Müşteri Havuzuna** kaydedilecektir.")
         yc1, yc2 = st.columns(2)
         with yc1:
-            yeni_ad = st.text_input("Yeni Müşteri / Firma Adı (El ile)", key=f"{key_prefix}_yeni").strip()
+            yeni_ad = st.text_input("Yeni Müşteri / Firma Adı *", key=f"{key_prefix}_yeni").strip()
+            yeni_il = st.text_input("İl (Opsiyonel)", key=f"{key_prefix}_yeni_il").strip()
         with yc2:
             yeni_tel = st.text_input("Telefon / WhatsApp No (Opsiyonel)", key=f"{key_prefix}_yeni_tel").strip()
-        return yeni_ad, True, yeni_tel
+            yeni_ilce = st.text_input("İlçe (Opsiyonel)", key=f"{key_prefix}_yeni_ilce").strip()
+        yeni_adres = st.text_input("Açık Adres (Zarf için - Opsiyonel)", key=f"{key_prefix}_yeni_adres").strip()
+
+        if yeni_ad:
+            if tr_kucuk(yeni_ad) in kayitli_kucuk:
+                st.warning(f"ℹ️ **'{yeni_ad}'** müşteri havuzunda zaten kayıtlı!")
+            else:
+                st.warning(f"🆕 **'{yeni_ad}'** sistemde kayıtlı olmayan **yeni bir müşteridir**. Onayladığınızda bilgileri müşteri havuzuna eklenecektir.")
+        return yeni_ad, True, {
+            "telefon": yeni_tel,
+            "adres": yeni_adres,
+            "il": yeni_il,
+            "ilce": yeni_ilce,
+            "eposta": "",
+            "vergi_dairesi": "",
+            "vergi_no": ""
+        }
+
+    if secim and tr_kucuk(secim) not in kayitli_kucuk:
+        st.warning(f"🆕 **'{secim}'** müşteri havuzunda kayıtlı değildi; onayladığınızda yeni müşteri olarak havuza eklenecektir.")
+        return secim.strip(), True, {"telefon": "", "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
+
     mevcut_tel = musteri_telefon_bul(df_musteriler, secim)
-    return secim.strip(), False, mevcut_tel
+    return secim.strip(), False, {"telefon": mevcut_tel, "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
 
 # --- CANLI KAMERA İLE BARKOD OKUYUCU BİLEŞENİ ---
 def kamera_barkod_tarayici_ciz():
@@ -719,7 +763,7 @@ def sigan_hucre_yaz(pdf, font_adi, genislik, yukseklik, metin, hiza="L", border=
     pdf.cell(genislik, yukseklik, s, border=border, align=hiza, fill=fill)
 
 def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayisi, telefon_ekle=False):
-    """C6 standart mektup zarfı (162mm x 114mm, Yatay) nakliyeci / ambar zarf şablonu (Fiş No yok)."""
+    """C6 standart mektup zarfı (162mm x 114mm, Yatay) nakliyeci / ambar zarf şablonu."""
     font_path = font_hazirla()
     pdf = FPDF(orientation="L", unit="mm", format=(114, 162))
     pdf.set_auto_page_break(auto=False)
@@ -735,15 +779,11 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
         tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
         tr_temizle = lambda s: str(s).translate(tr_map)
 
-    # 1. SOL ÜST: Ambar Adı (varsa Ambar Adı, yoksa HACCAR TEKSTİL) — Fiş No yok
+    # 1. SOL ÜST: Ambar Adı (zorunlu)
     pdf.set_xy(9, 9)
     ambar_temiz = str(ambar_adi or "").strip()
-    if ambar_temiz:
-        pdf.set_font(font_adi, "B", 11.5)
-        pdf.multi_cell(72, 5.4, tr_temizle(ambar_temiz.upper()), align="L")
-    else:
-        pdf.set_font(font_adi, "B", 10.5)
-        pdf.cell(72, 5.0, tr_temizle("HACCAR TEKSTİL"), align="L", ln=True)
+    pdf.set_font(font_adi, "B", 11.5)
+    pdf.multi_cell(72, 5.4, tr_temizle(ambar_temiz.upper()), align="L")
 
     # 2. SAĞ ORTA: Alıcı Firma, Adres ve (isteğe bağlı) Telefon
     pdf.set_xy(74, 38)
@@ -873,7 +913,6 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
 
     antet_ciz()
 
-    # 3 paralel sütun bloğu: Her blok 45.5 mm genişliğinde (No: 5.5, Barkod: 17.0, Mt: 12.0, Kg: 11.0)
     blok_x_koordinatlari = [4.0, 51.25, 98.5]
     kolon_genislikleri = [5.5, 17.0, 12.0, 11.0]
     blok_toplam_w = sum(kolon_genislikleri)
@@ -881,7 +920,7 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
     kolon_hizalari = ["C", "C", "R", "R"]
     satir_yuksekligi = 4.4
     baslik_yuksekligi = 4.8
-    blok_satir_kapasitesi = 34  # Üst şerit kaldırıldığı için sayfa başına 102 satır
+    blok_satir_kapasitesi = 34
 
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
@@ -1219,7 +1258,6 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
     kg_idx = svk_baslik.index("kg")
     top_id_idx = svk_baslik.index("top_id")
     sevk_eden_idx = svk_baslik.index("sevk_eden")
-    zaman_idx = svk_baslik.index("islem_zamani")
 
     eski_svk, diger_svk, max_svk_id = {}, [], 0
 
@@ -1411,6 +1449,7 @@ if "aktif_sekme" not in st.session_state:
 
 def sekme_degisti_otomatik_kapat():
     st.session_state["sidebar_kapat_tetik"] = st.session_state.get("sidebar_kapat_tetik", 0) + 1
+    st.session_state.pop("son_sevkiyat_wa", None)
 
 with st.sidebar:
     st.markdown("### 🧵 HACCAR TEKSTİL")
@@ -1428,6 +1467,7 @@ with st.sidebar:
         st.session_state["giris_yapildi"] = False
         st.session_state.pop("aktif_kullanici", None)
         st.session_state.pop("aktif_rol", None)
+        st.session_state.pop("son_sevkiyat_wa", None)
         st.rerun()
 
 if st.session_state.get("sidebar_kapat_tetik", 0) > 0:
@@ -1456,24 +1496,41 @@ if "basari_mesaji" in st.session_state:
     st.toast(st.session_state["basari_mesaji"], icon="✅")
     del st.session_state["basari_mesaji"]
 
+# Sadece sevkiyatın yapıldığı sekmede anlık evrak/zarf kutusunu göster; kapatılabilir olsun
 if "son_sevkiyat_wa" in st.session_state:
     wa_bilgi = st.session_state["son_sevkiyat_wa"]
-    with st.container(border=True):
-        st.markdown("#### 📲 Sevkiyat Evrakları (Çeki Listesi & C6 Nakliyeci Zarfı)")
-        st.write(f"**Fiş No:** {wa_bilgi['fis_no']}  |  **Müşteri:** {wa_bilgi['firma']}  |  **Toplam:** {wa_bilgi['top_sayisi']} Top / {wa_bilgi['toplam_mt']:.2f} mt")
+    if wa_bilgi.get("sekme") == aktif_sekme:
+        with st.container(border=True):
+            h_col1, h_col2 = st.columns([5, 1])
+            with h_col1:
+                st.markdown("#### 📲 Sevkiyat Evrakları (Çeki Listesi & C6 Nakliyeci Zarfı)")
+            with h_col2:
+                if st.button("✖️ Kapat", key="btn_kapat_anlik_evrak", use_container_width=True):
+                    del st.session_state["son_sevkiyat_wa"]
+                    st.rerun()
 
-        anlik_ambar = st.text_input("🚚 Ambar / Nakliyeci Adı (Zarf Sol Üst)", value=wa_bilgi.get("ambar", ""), placeholder="Örn: Bursa Anadolu Ambarı, Aras Kargo...", key="anlik_zarf_ambar")
-        anlik_tel_ekle = st.checkbox("📞 Zarf üzerine telefon numarasını ekle", value=False, key="anlik_zarf_tel_ekle")
-        anlik_adres_db, anlik_tel_db = musteri_tam_adres_bul(df_musteriler, wa_bilgi["firma"])
-        anlik_tel_son = anlik_tel_db or wa_bilgi.get("telefon", "")
-        zarf_pdf_anlik = pdf_zarf_olustur(anlik_ambar, wa_bilgi["firma"], anlik_adres_db, anlik_tel_son, wa_bilgi["top_sayisi"], telefon_ekle=anlik_tel_ekle)
-        zarf_dosya_anlik = f"Zarf_C6_{wa_bilgi['fis_no']}.pdf"
+            st.write(f"**Fiş No:** {wa_bilgi['fis_no']}  |  **Müşteri:** {wa_bilgi['firma']}  |  **Toplam:** {wa_bilgi['top_sayisi']} Top / {wa_bilgi['toplam_mt']:.2f} mt")
 
-        zc1, zc2 = st.columns(2)
-        with zc1:
-            whatsapp_pdf_gonder_butonu_ciz(wa_bilgi["pdf_bytes"], wa_bilgi["dosya_adi"], wa_bilgi["firma"], wa_bilgi["telefon"], "📲 WhatsApp PDF", "yeni_svk")
-        with zc2:
-            zarf_yazdir_butonu_ciz(zarf_pdf_anlik, zarf_dosya_anlik, "✉️ Zarf Yazdır (C6)", "yeni_svk_zarf")
+            anlik_ambar = st.text_input("🚚 Ambar / Nakliyeci Adı (Zarf için zorunlu) *", value=wa_bilgi.get("ambar", ""), placeholder="Örn: Bursa Anadolu Ambarı, Aras Kargo...", key="anlik_zarf_ambar")
+            anlik_tel_ekle = st.checkbox("📞 Zarf üzerine telefon numarasını ekle", value=False, key="anlik_zarf_tel_ekle")
+            anlik_adres_db, anlik_tel_db = musteri_tam_adres_bul(df_musteriler, wa_bilgi["firma"])
+            anlik_tel_son = anlik_tel_db or wa_bilgi.get("telefon", "")
+
+            if not anlik_ambar.strip():
+                st.warning("⚠️ Zarf yazdırmak için yukarıdaki alana **Ambar / Nakliyeci Adı** girmelisiniz.")
+
+            zc1, zc2 = st.columns(2)
+            with zc1:
+                whatsapp_pdf_gonder_butonu_ciz(wa_bilgi["pdf_bytes"], wa_bilgi["dosya_adi"], wa_bilgi["firma"], anlik_tel_son, "📲 WhatsApp PDF", "yeni_svk")
+            with zc2:
+                if anlik_ambar.strip():
+                    zarf_pdf_anlik = pdf_zarf_olustur(anlik_ambar.strip(), wa_bilgi["firma"], anlik_adres_db, anlik_tel_son, wa_bilgi["top_sayisi"], telefon_ekle=anlik_tel_ekle)
+                    zarf_dosya_anlik = f"Zarf_C6_{wa_bilgi['fis_no']}.pdf"
+                    zarf_yazdir_butonu_ciz(zarf_pdf_anlik, zarf_dosya_anlik, "✉️ Zarf Yazdır (C6)", "yeni_svk_zarf")
+                else:
+                    st.button("✉️ Zarf Yazdır (Ambar Adı Girin)", disabled=True, use_container_width=True, key="btn_anlik_zarf_pasif")
+    else:
+        del st.session_state["son_sevkiyat_wa"]
 
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
 if aktif_sekme == SEKMELER[0]:
@@ -1587,15 +1644,15 @@ if aktif_sekme == SEKMELER[0]:
 
         st.markdown("---")
         islem_yonu = st.radio("Bu mallar nereye gidecek?", ["📦 Depoya Al", "🚚 Doğrudan Müşteriye Sevk Et (Depoya Girmeden)"], horizontal=True)
-        direkt_firma, yeni_musteri_mi, direkt_tel, direkt_fis_no, direkt_ambar = "", False, "", "", ""
+        direkt_firma, yeni_musteri_mi, direkt_musteri_detay, direkt_fis_no, direkt_ambar = "", False, {}, "", ""
         if islem_yonu.startswith("🚚"):
             dc1, dc2, dc3 = st.columns([2, 1, 1.5])
             with dc1:
-                direkt_firma, yeni_musteri_mi, direkt_tel = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "direkt", "Müşteri / Firma Seçin")
+                direkt_firma, yeni_musteri_mi, direkt_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "direkt", "Müşteri / Firma Seçin")
             with dc2:
                 direkt_fis_no = st.text_input("Sevkiyat Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="direkt_fis")
             with dc3:
-                direkt_ambar = st.text_input("Ambar / Nakliyeci Adı (C6 Zarf)", placeholder="Opsiyonel...", key="direkt_ambar")
+                direkt_ambar = st.text_input("Ambar / Nakliyeci Adı (C6 Zarf)", placeholder="Örn: Bursa Anadolu Ambarı...", key="direkt_ambar")
 
         buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
         if st.button(buton_etiketi, type="primary", use_container_width=True):
@@ -1615,6 +1672,7 @@ if aktif_sekme == SEKMELER[0]:
             elif islem_yonu.startswith("🚚") and not direkt_firma:
                 st.error("Doğrudan sevkiyat için Müşteri / Firma seçmeli veya yazmalısınız.")
             else:
+                yeni_musteri_eklendi_notu = ""
                 with st.spinner("Google Sheets'e işleniyor..."):
                     toplar_baslik_kontrol()
                     sevkiyat_baslik_kontrol()
@@ -1627,10 +1685,9 @@ if aktif_sekme == SEKMELER[0]:
 
                     if eslesen.empty:
                         ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="USER_ENTERED")
-                    if islem_yonu.startswith("🚚") and yeni_musteri_mi and direkt_firma:
-                        mevcut_m = df_musteriler["firma_adi"].astype(str).str.strip().tolist() if not df_musteriler.empty else []
-                        if direkt_firma not in mevcut_m:
-                            ws_musteriler.append_row([direkt_firma, direkt_tel, "", "", "", "", "", "", ""], value_input_option="USER_ENTERED")
+                    if islem_yonu.startswith("🚚") and direkt_firma:
+                        if yeni_musteri_sisteme_kaydet(df_musteriler, direkt_firma, direkt_musteri_detay):
+                            yeni_musteri_eklendi_notu = f" (🆕 '{direkt_firma}' yeni müşteri olarak sisteme eklendi!)"
 
                     son_id = int(pd.to_numeric(guncel_toplar_db["id"]).max()) if not guncel_toplar_db.empty else 0
                     son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
@@ -1665,8 +1722,18 @@ if aktif_sekme == SEKMELER[0]:
                     pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, direkt_fis_no.strip(), direkt_firma, tarih)
                     guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in direkt_firma]).strip()
                     dosya_adi_anlik = f"Ceki_Listesi_{direkt_fis_no.strip()}_{guvenli_f}.pdf"
-                    st.session_state["son_sevkiyat_wa"] = {"fis_no": direkt_fis_no.strip(), "firma": direkt_firma, "telefon": direkt_tel, "ambar": direkt_ambar.strip(), "top_sayisi": eklenen_sayisi, "toplam_mt": toplam_mt, "pdf_bytes": pdf_bytes_anlik, "dosya_adi": dosya_adi_anlik}
-                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) **{AKTIF_KULLANICI}** tarafından doğrudan '{direkt_firma}' firmasına (Fiş No: {direkt_fis_no.strip()}) sevk edildi!"
+                    st.session_state["son_sevkiyat_wa"] = {
+                        "sekme": aktif_sekme,
+                        "fis_no": direkt_fis_no.strip(),
+                        "firma": direkt_firma,
+                        "telefon": direkt_musteri_detay.get("telefon", ""),
+                        "ambar": direkt_ambar.strip(),
+                        "top_sayisi": eklenen_sayisi,
+                        "toplam_mt": toplam_mt,
+                        "pdf_bytes": pdf_bytes_anlik,
+                        "dosya_adi": dosya_adi_anlik
+                    }
+                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) **{AKTIF_KULLANICI}** tarafından doğrudan '{direkt_firma}' firmasına (Fiş No: {direkt_fis_no.strip()}) sevk edildi!{yeni_musteri_eklendi_notu}"
                 else:
                     st.session_state["basari_mesaji"] = f"✅ **{AKTIF_KULLANICI}** tarafından stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
                 st.rerun()
@@ -1825,7 +1892,7 @@ elif aktif_sekme == SEKMELER[2]:
 
             c1, c2, c3 = st.columns([2, 1, 1.5])
             with c1:
-                firma, yeni_svk_musteri, svk_musteri_tel = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "svk", "1. Müşteri / Firma (Tanımlı değilse '➕ Yeni Müşteri Yaz...' seçin)")
+                firma, yeni_svk_musteri, svk_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "svk", "1. Müşteri / Firma (Tanımlı değilse '➕ Yeni Müşteri Yaz...' seçin)")
             with c2:
                 fis_no = st.text_input("Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="svk_fis_no")
             with c3:
@@ -1966,12 +2033,11 @@ elif aktif_sekme == SEKMELER[2]:
                 if not firma or sepet_df.empty:
                     st.error("Müşteri seçimi ve en az 1 top eklenmesi zorunludur.")
                 else:
+                    yeni_musteri_eklendi_notu = ""
                     with st.spinner("Sevkiyat işleniyor..."):
                         sevkiyat_baslik_kontrol()
-                        if yeni_svk_musteri and firma:
-                            mevcut_m = df_musteriler["firma_adi"].astype(str).str.strip().tolist() if not df_musteriler.empty else []
-                            if firma not in mevcut_m:
-                                ws_musteriler.append_row([firma, svk_musteri_tel, "", "", "", "", "", "", ""], value_input_option="USER_ENTERED")
+                        if firma and yeni_musteri_sisteme_kaydet(df_musteriler, firma, svk_musteri_detay):
+                            yeni_musteri_eklendi_notu = f" (🆕 '{firma}' yeni müşteri olarak sisteme eklendi!)"
 
                         tarih = datetime.now().strftime("%d.%m.%Y")
                         zaman_damgasi = simdi_damga()
@@ -2014,8 +2080,18 @@ elif aktif_sekme == SEKMELER[2]:
                     guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma]).strip()
                     dosya_adi_anlik = f"Ceki_Listesi_{fis_no.strip()}_{guvenli_f}.pdf"
 
-                    st.session_state["son_sevkiyat_wa"] = {"fis_no": fis_no.strip(), "firma": firma, "telefon": svk_musteri_tel, "ambar": svk_ambar_adi.strip(), "top_sayisi": len(ceki_df_anlik), "toplam_mt": float(ceki_df_anlik["Metre (mt)"].sum()), "pdf_bytes": pdf_bytes_anlik, "dosya_adi": dosya_adi_anlik}
-                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) **{AKTIF_KULLANICI}** tarafından tamamlandı!"
+                    st.session_state["son_sevkiyat_wa"] = {
+                        "sekme": aktif_sekme,
+                        "fis_no": fis_no.strip(),
+                        "firma": firma,
+                        "telefon": svk_musteri_detay.get("telefon", ""),
+                        "ambar": svk_ambar_adi.strip(),
+                        "top_sayisi": len(ceki_df_anlik),
+                        "toplam_mt": float(ceki_df_anlik["Metre (mt)"].sum()),
+                        "pdf_bytes": pdf_bytes_anlik,
+                        "dosya_adi": dosya_adi_anlik
+                    }
+                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) **{AKTIF_KULLANICI}** tarafından tamamlandı!{yeni_musteri_eklendi_notu}"
                     st.rerun()
 
 # === SEKME 4: ÇEKİ LİSTESİ ===
@@ -2101,162 +2177,169 @@ elif aktif_sekme == SEKMELER[3]:
             )
 
             secili_indeksler = secim_olayi.selection.rows if secim_olayi and secim_olayi.selection else []
-            secili_idx = secili_indeksler[0] if (secili_indeksler and secili_indeksler[0] < len(gosterilen_fisler)) else 0
-            secili_fis_satiri = gosterilen_fisler.iloc[secili_idx]
-            sec_fis_no = secili_fis_satiri["Fiş No"]
-            firma_adi_secili = secili_fis_satiri["Müşteri / Firma"]
-            tarih_secili = secili_fis_satiri["Tarih_Metin"]
-            sevk_eden_secili = secili_fis_satiri["Sevk Eden"]
-            zaman_secili = secili_fis_satiri["İşlem Zamanı"]
-            musteri_adres_secili, musteri_tel_secili = musteri_tam_adres_bul(df_musteriler, firma_adi_secili)
+            if not secili_indeksler or secili_indeksler[0] >= len(gosterilen_fisler):
+                st.info("👆 Detaylarını görmek ve PDF / zarf yazdırmak için yukarıdaki tablodan bir çeki listesi seçin.")
+            else:
+                secili_idx = secili_indeksler[0]
+                secili_fis_satiri = gosterilen_fisler.iloc[secili_idx]
+                sec_fis_no = secili_fis_satiri["Fiş No"]
+                firma_adi_secili = secili_fis_satiri["Müşteri / Firma"]
+                tarih_secili = secili_fis_satiri["Tarih_Metin"]
+                sevk_eden_secili = secili_fis_satiri["Sevk Eden"]
+                zaman_secili = secili_fis_satiri["İşlem Zamanı"]
+                musteri_adres_secili, musteri_tel_secili = musteri_tam_adres_bul(df_musteriler, firma_adi_secili)
 
-            st.markdown("---")
-            st.markdown(f"#### 📋 Fiş #{sec_fis_no} — {firma_adi_secili} ({tarih_secili})")
-            st.caption(f"👤 **Sevk Eden:** {sevk_eden_secili}  |  🕒 **İşlem Zamanı:** {zaman_secili}")
+                st.markdown("---")
+                st.markdown(f"#### 📋 Fiş #{sec_fis_no} — {firma_adi_secili} ({tarih_secili})")
+                st.caption(f"👤 **Sevk Eden:** {sevk_eden_secili}  |  🕒 **İşlem Zamanı:** {zaman_secili}")
 
-            y_col1, y_col2 = st.columns(2)
-            with y_col1:
-                if st.button("✏️ Düzenle", use_container_width=True, key="btn_duzenle_tetik"):
-                    if st.session_state.get("duzenleme_modu_fis") == sec_fis_no: del st.session_state["duzenleme_modu_fis"]
-                    else:
-                        st.session_state["duzenleme_modu_fis"] = sec_fis_no
-                        st.session_state.pop("iptal_onay_fis", None)
-            with y_col2:
-                if st.button("🗑️ Sil / İptal", use_container_width=True, key="btn_iptal_tetik"):
-                    st.session_state["iptal_onay_fis"] = sec_fis_no
-                    st.session_state.pop("duzenleme_modu_fis", None)
+                y_col1, y_col2 = st.columns(2)
+                with y_col1:
+                    if st.button("✏️ Düzenle", use_container_width=True, key="btn_duzenle_tetik"):
+                        if st.session_state.get("duzenleme_modu_fis") == sec_fis_no: del st.session_state["duzenleme_modu_fis"]
+                        else:
+                            st.session_state["duzenleme_modu_fis"] = sec_fis_no
+                            st.session_state.pop("iptal_onay_fis", None)
+                with y_col2:
+                    if st.button("🗑️ Sil / İptal", use_container_width=True, key="btn_iptal_tetik"):
+                        st.session_state["iptal_onay_fis"] = sec_fis_no
+                        st.session_state.pop("duzenleme_modu_fis", None)
 
-            if st.session_state.get("iptal_onay_fis") == sec_fis_no:
-                st.warning(f"⚠️ **{sec_fis_no}** numaralı çeki listesini iptal ettiğinizde içindeki toplar stoğa ('Depoda') geri eklenecektir.")
-                oc1, oc2 = st.columns(2)
-                with oc1:
-                    if st.button("✅ Evet, İptal Et", type="primary", use_container_width=True, key="btn_iptal_onayla"):
-                        iade_adedi = ceki_listesi_iptal_ve_stoga_iade(sec_fis_no)
-                        onbellegi_temizle()
-                        del st.session_state["iptal_onay_fis"]
-                        st.session_state["basari_mesaji"] = f"♻️ Fiş No **{sec_fis_no}** ({AKTIF_KULLANICI} tarafından) iptal edildi ve **{iade_adedi} top** stoğa geri eklendi!"
-                        st.rerun()
-                with oc2:
-                    if st.button("❌ Vazgeç", use_container_width=True, key="btn_iptal_vazgec"):
-                        del st.session_state["iptal_onay_fis"]
-                        st.rerun()
-
-            detay = svk_tam[svk_tam["fis_no"] == sec_fis_no].copy()
-
-            if st.session_state.get("duzenleme_modu_fis") == sec_fis_no:
-                with st.container(border=True):
-                    st.markdown("#### ✏️ Çeki Listesi Düzenleme")
-                    dc1, dc2, dc3 = st.columns([2, 1, 1])
-                    with dc1: duz_firma, duz_yeni_mi, duz_yeni_tel = musteri_secici_bileseni(df_musteriler, df_sevkiyat, f"duz_{sec_fis_no}", "Müşteri / Firma", firma_adi_secili)
-                    with dc2: duz_fis_no = st.text_input("Fiş No", value=sec_fis_no, key=f"duz_fis_no_{sec_fis_no}")
-                    with dc3: duz_tarih = st.text_input("Tarih", value=tarih_secili, key=f"duz_tarih_{sec_fis_no}")
-
-                    duz_tablo_ham = pd.DataFrame({
-                        "svk_id": detay["id"].values,
-                        "top_id": detay["top_id"].values if "top_id" in detay.columns else [""] * len(detay),
-                        "Barkod": detay["barkod_str"].values,
-                        "Kalite Adı": detay["kalite_ad"].values,
-                        "Renk No": detay["renk_no"].values,
-                        "Metre (mt)": detay["metre_num"].values,
-                        "Kilo (kg)": detay["kg_num"].values,
-                    })
-                    duzenlenen_kalemler = st.data_editor(
-                        duz_tablo_ham, num_rows="dynamic", use_container_width=True, hide_index=True,
-                        disabled=["svk_id", "top_id", "Barkod", "Kalite Adı"],
-                        column_config={
-                            "Renk No": st.column_config.SelectboxColumn("Renk No", options=k_map["renk_no"].tolist() if not k_map.empty else None),
-                            "Metre (mt)": st.column_config.NumberColumn("Metre (mt)", min_value=0.1, step=0.1, format="%.2f"),
-                            "Kilo (kg)": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
-                        },
-                        key=f"ceki_duzenle_editor_{sec_fis_no}"
-                    )
-
-                    eklenecek_top_idler = []
-                    depodaki_bos_toplar = df_toplar[df_toplar["durum"] == "Depoda"].copy() if not df_toplar.empty else pd.DataFrame()
-                    if not depodaki_bos_toplar.empty:
-                        depodaki_bos_toplar["renk_no"] = depodaki_bos_toplar["renk_no"].astype(str)
-                        depodaki_bos_toplar = depodaki_bos_toplar.merge(k_map[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
-                        depodaki_bos_toplar["kalite_ad"] = depodaki_bos_toplar["kalite_ad"].fillna("Tanımsız")
-                        depodaki_bos_toplar["etiket"] = "Top #" + depodaki_bos_toplar["id"].astype(str) + " | " + depodaki_bos_toplar["kalite_ad"] + " (" + depodaki_bos_toplar["renk_no"] + ") - " + depodaki_bos_toplar["metre"].astype(str) + " mt"
-                        secilen_ek = st.multiselect("➕ Depodan Yeni Top Ekle (Opsiyonel)", options=depodaki_bos_toplar["etiket"].tolist(), key=f"ceki_ek_top_{sec_fis_no}")
-                        eklenecek_top_idler = [e.split(" | ")[0].replace("Top #", "").strip() for e in secilen_ek]
-
-                    kb1, kb2 = st.columns(2)
-                    with kb1:
-                        if st.button("💾 Kaydet", type="primary", use_container_width=True, key=f"btn_duz_kaydet_{sec_fis_no}"):
-                            if not duz_firma or not duz_fis_no.strip():
-                                st.error("Müşteri adı ve Fiş No boş bırakılamaz.")
-                            else:
-                                if duz_yeni_mi and duz_firma:
-                                    mevcut_m = df_musteriler["firma_adi"].astype(str).str.strip().tolist() if not df_musteriler.empty else []
-                                    if duz_firma not in mevcut_m:
-                                        ws_musteriler.append_row([duz_firma, duz_yeni_tel, "", "", "", "", "", "", ""], value_input_option="USER_ENTERED")
-                                iade_ed, eklenen = ceki_listesi_guncelle(sec_fis_no, duz_fis_no, duz_firma, duz_tarih, duzenlenen_kalemler, eklenecek_top_idler)
-                                onbellegi_temizle()
-                                del st.session_state["duzenleme_modu_fis"]
-                                st.session_state["basari_mesaji"] = f"✅ Çeki listesi (**{duz_fis_no.strip()}**) **{AKTIF_KULLANICI}** tarafından güncellendi!"
-                                st.rerun()
-                    with kb2:
-                        if st.button("❌ İptal", use_container_width=True, key=f"btn_duz_iptal_{sec_fis_no}"):
-                            del st.session_state["duzenleme_modu_fis"]
+                if st.session_state.get("iptal_onay_fis") == sec_fis_no:
+                    st.warning(f"⚠️ **{sec_fis_no}** numaralı çeki listesini iptal ettiğinizde içindeki toplar stoğa ('Depoda') geri eklenecektir.")
+                    oc1, oc2 = st.columns(2)
+                    with oc1:
+                        if st.button("✅ Evet, İptal Et", type="primary", use_container_width=True, key="btn_iptal_onayla"):
+                            iade_adedi = ceki_listesi_iptal_ve_stoga_iade(sec_fis_no)
+                            onbellegi_temizle()
+                            del st.session_state["iptal_onay_fis"]
+                            st.session_state["basari_mesaji"] = f"♻️ Fiş No **{sec_fis_no}** ({AKTIF_KULLANICI} tarafından) iptal edildi ve **{iade_adedi} top** stoğa geri eklendi!"
+                            st.rerun()
+                    with oc2:
+                        if st.button("❌ Vazgeç", use_container_width=True, key="btn_iptal_vazgec"):
+                            del st.session_state["iptal_onay_fis"]
                             st.rerun()
 
-            ceki_df = pd.DataFrame({
-                "Barkod": detay["barkod_str"].replace("", "-"),
-                "Kalite Adı": detay["kalite_ad"],
-                "Renk No": detay["renk_no"],
-                "Renk Adı": detay["renk_adi"],
-                "Metre (mt)": detay["metre_num"],
-                "Kilo (kg)": detay["kg_num"]
-            })
-            st.dataframe(ceki_df, use_container_width=True, hide_index=True)
+                detay = svk_tam[svk_tam["fis_no"] == sec_fis_no].copy()
 
-            st.markdown("#### Kumaş Toplamı")
-            ozet_grup = ceki_df.groupby("Kalite Adı", as_index=False).agg(Top=("Metre (mt)", "count"), Toplam_Mt=("Metre (mt)", "sum"), Toplam_Kg=("Kilo (kg)", "sum"))
-            for _, g in ozet_grup.iterrows():
-                st.write(f"• **{g['Kalite Adı']}:** {int(g['Top'])} Top | **{float(g['Toplam_Mt']):.2f} mt** | {float(g['Toplam_Kg']):.2f} kg")
+                if st.session_state.get("duzenleme_modu_fis") == sec_fis_no:
+                    with st.container(border=True):
+                        st.markdown("#### ✏️ Çeki Listesi Düzenleme")
+                        dc1, dc2, dc3 = st.columns([2, 1, 1])
+                        with dc1: duz_firma, duz_yeni_mi, duz_yeni_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, f"duz_{sec_fis_no}", "Müşteri / Firma", firma_adi_secili)
+                        with dc2: duz_fis_no = st.text_input("Fiş No", value=sec_fis_no, key=f"duz_fis_no_{sec_fis_no}")
+                        with dc3: duz_tarih = st.text_input("Tarih", value=tarih_secili, key=f"duz_tarih_{sec_fis_no}")
 
-            kagit_secimi = st.radio("PDF Sayfa Boyutu", ["A5", "A4 (Yedek)"], horizontal=True, key="pdf_kagit_boyutu")
-            secili_format = "A4" if kagit_secimi.startswith("A4") else "A5"
+                        duz_tablo_ham = pd.DataFrame({
+                            "svk_id": detay["id"].values,
+                            "top_id": detay["top_id"].values if "top_id" in detay.columns else [""] * len(detay),
+                            "Barkod": detay["barkod_str"].values,
+                            "Kalite Adı": detay["kalite_ad"].values,
+                            "Renk No": detay["renk_no"].values,
+                            "Metre (mt)": detay["metre_num"].values,
+                            "Kilo (kg)": detay["kg_num"].values,
+                        })
+                        duzenlenen_kalemler = st.data_editor(
+                            duz_tablo_ham, num_rows="dynamic", use_container_width=True, hide_index=True,
+                            disabled=["svk_id", "top_id", "Barkod", "Kalite Adı"],
+                            column_config={
+                                "Renk No": st.column_config.SelectboxColumn("Renk No", options=k_map["renk_no"].tolist() if not k_map.empty else None),
+                                "Metre (mt)": st.column_config.NumberColumn("Metre (mt)", min_value=0.1, step=0.1, format="%.2f"),
+                                "Kilo (kg)": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
+                            },
+                            key=f"ceki_duzenle_editor_{sec_fis_no}"
+                        )
 
-            pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili, format_tipi=secili_format)
-            guvenli_firma = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma_adi_secili]).strip()
-            dosya_adi_pdf = f"Ceki_Listesi_{sec_fis_no}_{guvenli_firma}.pdf"
+                        eklenecek_top_idler = []
+                        depodaki_bos_toplar = df_toplar[df_toplar["durum"] == "Depoda"].copy() if not df_toplar.empty else pd.DataFrame()
+                        if not depodaki_bos_toplar.empty:
+                            depodaki_bos_toplar["renk_no"] = depodaki_bos_toplar["renk_no"].astype(str)
+                            depodaki_bos_toplar = depodaki_bos_toplar.merge(k_map[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
+                            depodaki_bos_toplar["kalite_ad"] = depodaki_bos_toplar["kalite_ad"].fillna("Tanımsız")
+                            depodaki_bos_toplar["etiket"] = "Top #" + depodaki_bos_toplar["id"].astype(str) + " | " + depodaki_bos_toplar["kalite_ad"] + " (" + depodaki_bos_toplar["renk_no"] + ") - " + depodaki_bos_toplar["metre"].astype(str) + " mt"
+                            secilen_ek = st.multiselect("➕ Depodan Yeni Top Ekle (Opsiyonel)", options=depodaki_bos_toplar["etiket"].tolist(), key=f"ceki_ek_top_{sec_fis_no}")
+                            eklenecek_top_idler = [e.split(" | ")[0].replace("Top #", "").strip() for e in secilen_ek]
 
-            st.markdown("#### Çeki Listesi İşlemleri")
-            r1c1, r1c2 = st.columns(2)
-            with r1c1: pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, f"prev_{sec_fis_no}_{secili_format}")
-            with r1c2:
-                if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
-                    try:
-                        pdf_drive_kaydet(pdf_bytes, dosya_adi_pdf)
-                        st.session_state["kayit_sonucu"] = f"✅ Google Drive → **Haccar_Ceki_Listeleri/{dosya_adi_pdf}** olarak kaydedildi!"
-                    except Exception as e:
-                        st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
+                        kb1, kb2 = st.columns(2)
+                        with kb1:
+                            if st.button("💾 Kaydet", type="primary", use_container_width=True, key=f"btn_duz_kaydet_{sec_fis_no}"):
+                                if not duz_firma or not duz_fis_no.strip():
+                                    st.error("Müşteri adı ve Fiş No boş bırakılamaz.")
+                                else:
+                                    yeni_mus_not = ""
+                                    if duz_firma and yeni_musteri_sisteme_kaydet(df_musteriler, duz_firma, duz_yeni_detay):
+                                        yeni_mus_not = f" (🆕 '{duz_firma}' yeni müşteri olarak sisteme eklendi!)"
+                                    iade_ed, eklenen = ceki_listesi_guncelle(sec_fis_no, duz_fis_no, duz_firma, duz_tarih, duzenlenen_kalemler, eklenecek_top_idler)
+                                    onbellegi_temizle()
+                                    del st.session_state["duzenleme_modu_fis"]
+                                    st.session_state["basari_mesaji"] = f"✅ Çeki listesi (**{duz_fis_no.strip()}**) **{AKTIF_KULLANICI}** tarafından güncellendi!{yeni_mus_not}"
+                                    st.rerun()
+                        with kb2:
+                            if st.button("❌ İptal", use_container_width=True, key=f"btn_duz_iptal_{sec_fis_no}"):
+                                del st.session_state["duzenleme_modu_fis"]
+                                st.rerun()
 
-            r2c1, r2c2 = st.columns(2)
-            with r2c1: st.download_button("📥 PDF İndir", pdf_bytes, dosya_adi_pdf, "application/pdf", type="primary", use_container_width=True, key="btn_indir")
-            with r2c2: whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}_{secili_format}")
+                ceki_df = pd.DataFrame({
+                    "Barkod": detay["barkod_str"].replace("", "-"),
+                    "Kalite Adı": detay["kalite_ad"],
+                    "Renk No": detay["renk_no"],
+                    "Renk Adı": detay["renk_adi"],
+                    "Metre (mt)": detay["metre_num"],
+                    "Kilo (kg)": detay["kg_num"]
+                })
+                st.dataframe(ceki_df, use_container_width=True, hide_index=True)
 
-            # --- NAKLİYECİ / AMBAR ZARF ŞABLONU (C6: 162 x 114 mm) ---
-            st.markdown("#### ✉️ Nakliyeci / Ambar Zarfı (C6 Zarf - 162x114mm)")
-            zc1, zc2 = st.columns([2, 1])
-            with zc1:
-                ceki_ambar_adi = st.text_input("Ambar / Nakliyeci Adı (Sol Üst)", placeholder="Örn: Bursa Anadolu Ambarı...", key=f"ceki_ambar_{sec_fis_no}")
-            with zc2:
-                ceki_zarf_top = st.number_input("Zarf Top Sayısı (Orta Alt)", min_value=1, value=int(len(ceki_df)), step=1, key=f"ceki_zarf_top_{sec_fis_no}")
+                st.markdown("#### Kumaş Toplamı")
+                ozet_grup = ceki_df.groupby("Kalite Adı", as_index=False).agg(Top=("Metre (mt)", "count"), Toplam_Mt=("Metre (mt)", "sum"), Toplam_Kg=("Kilo (kg)", "sum"))
+                for _, g in ozet_grup.iterrows():
+                    st.write(f"• **{g['Kalite Adı']}:** {int(g['Top'])} Top | **{float(g['Toplam_Mt']):.2f} mt** | {float(g['Toplam_Kg']):.2f} kg")
 
-            ceki_zarf_adres = st.text_area("Zarf Alıcı Adresi (Sağ Orta)", value=musteri_adres_secili, height=68, placeholder="Müşteri açık adresi...", key=f"ceki_zarf_adres_{sec_fis_no}")
-            ceki_zarf_tel_ekle = st.checkbox("📞 Zarf üzerine telefon numarasını ekle", value=False, key=f"ceki_zarf_tel_ekle_{sec_fis_no}")
-            zarf_pdf_ceki = pdf_zarf_olustur(ceki_ambar_adi, firma_adi_secili, ceki_zarf_adres, musteri_tel_secili, ceki_zarf_top, telefon_ekle=ceki_zarf_tel_ekle)
-            zarf_dosya_ceki = f"Zarf_C6_{sec_fis_no}_{guvenli_firma}.pdf"
-            zarf_yazdir_butonu_ciz(zarf_pdf_ceki, zarf_dosya_ceki, "✉️ Zarf Yazdır (C6 Zarf)", f"ceki_zarf_{sec_fis_no}")
+                kagit_secimi = st.radio("PDF Sayfa Boyutu", ["A5", "A4 (Yedek)"], horizontal=True, key="pdf_kagit_boyutu")
+                secili_format = "A4" if kagit_secimi.startswith("A4") else "A5"
 
-            if musteri_tel_secili:
-                st.caption(f"📞 Müşteri Telefon / WhatsApp No: **{musteri_tel_secili}**")
-            if "kayit_sonucu" in st.session_state:
-                st.info(st.session_state["kayit_sonucu"])
-                del st.session_state["kayit_sonucu"]
+                pdf_bytes = pdf_olustur(ceki_df, sec_fis_no, firma_adi_secili, tarih_secili, format_tipi=secili_format)
+                guvenli_firma = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma_adi_secili]).strip()
+                dosya_adi_pdf = f"Ceki_Listesi_{sec_fis_no}_{guvenli_firma}.pdf"
+
+                st.markdown("#### Çeki Listesi İşlemleri")
+                r1c1, r1c2 = st.columns(2)
+                with r1c1: pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, f"prev_{sec_fis_no}_{secili_format}")
+                with r1c2:
+                    if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
+                        try:
+                            pdf_drive_kaydet(pdf_bytes, dosya_adi_pdf)
+                            st.session_state["kayit_sonucu"] = f"✅ Google Drive → **Haccar_Ceki_Listeleri/{dosya_adi_pdf}** olarak kaydedildi!"
+                        except Exception as e:
+                            st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
+
+                r2c1, r2c2 = st.columns(2)
+                with r2c1: st.download_button("📥 PDF İndir", pdf_bytes, dosya_adi_pdf, "application/pdf", type="primary", use_container_width=True, key="btn_indir")
+                with r2c2: whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}_{secili_format}")
+
+                # --- NAKLİYECİ / AMBAR ZARF ŞABLONU (C6: 162 x 114 mm) ---
+                st.markdown("#### ✉️ Nakliyeci / Ambar Zarfı (C6 Zarf - 162x114mm)")
+                zc1, zc2 = st.columns([2, 1])
+                with zc1:
+                    ceki_ambar_adi = st.text_input("Ambar / Nakliyeci Adı (Zorunlu) *", placeholder="Örn: Bursa Anadolu Ambarı...", key=f"ceki_ambar_{sec_fis_no}")
+                with zc2:
+                    ceki_zarf_top = st.number_input("Zarf Top Sayısı (Orta Alt)", min_value=1, value=int(len(ceki_df)), step=1, key=f"ceki_zarf_top_{sec_fis_no}")
+
+                ceki_zarf_adres = st.text_area("Zarf Alıcı Adresi (Sağ Orta)", value=musteri_adres_secili, height=68, placeholder="Müşteri açık adresi...", key=f"ceki_zarf_adres_{sec_fis_no}")
+                ceki_zarf_tel_ekle = st.checkbox("📞 Zarf üzerine telefon numarasını ekle", value=False, key=f"ceki_zarf_tel_ekle_{sec_fis_no}")
+
+                if not ceki_ambar_adi.strip():
+                    st.warning("⚠️ Zarf yazdırmak için **Ambar / Nakliyeci Adı** alanını doldurmanız zorunludur.")
+                    st.button("✉️ Zarf Yazdır (Ambar Adı Girin)", disabled=True, use_container_width=True, key=f"btn_ceki_zarf_pasif_{sec_fis_no}")
+                else:
+                    zarf_pdf_ceki = pdf_zarf_olustur(ceki_ambar_adi.strip(), firma_adi_secili, ceki_zarf_adres, musteri_tel_secili, ceki_zarf_top, telefon_ekle=ceki_zarf_tel_ekle)
+                    zarf_dosya_ceki = f"Zarf_C6_{sec_fis_no}_{guvenli_firma}.pdf"
+                    zarf_yazdir_butonu_ciz(zarf_pdf_ceki, zarf_dosya_ceki, "✉️ Zarf Yazdır (C6 Zarf)", f"ceki_zarf_{sec_fis_no}")
+
+                if musteri_tel_secili:
+                    st.caption(f"📞 Müşteri Telefon / WhatsApp No: **{musteri_tel_secili}**")
+                if "kayit_sonucu" in st.session_state:
+                    st.info(st.session_state["kayit_sonucu"])
+                    del st.session_state["kayit_sonucu"]
 
 # === SEKME 5: RENK EŞLEŞTİRME ===
 elif aktif_sekme == SEKMELER[4]:
