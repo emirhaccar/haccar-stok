@@ -3397,60 +3397,55 @@ elif aktif_sekme == SEKMELER[5]:
         with mc2:
             st.markdown(f"**Kayıtlı Müşteri Havuzu ({len(df_musteriler)} Cari)**")
             musteri_arama = st.text_input("🔍 Müşteri Ara (Firma adı, telefon, adres, il, ilçe)", placeholder="Örn: İpekyol, Merter, 0532...", key="musteri_havuzu_arama")
-            if not df_musteriler.empty:
-                gosterim_k = ["firma_adi", "telefon", "portal_sifre", "eposta", "il", "ilce", "vergi_dairesi", "vergi_no", "adres"]
-                mus_tam_df = df_musteriler.copy()
-                for col in MUSTERI_KOLONLARI:
-                    if col not in mus_tam_df.columns:
-                        mus_tam_df[col] = ""
-                    mus_tam_df[col] = mus_tam_df[col].fillna("").astype(str)
-                mus_tam_df = mus_tam_df[gosterim_k]
+            gosterim_k = ["firma_adi", "telefon", "portal_sifre", "adres", "ilce", "il", "eposta", "vergi_dairesi", "vergi_no", "not"]
+            mus_tam_df = df_musteriler.copy() if not df_musteriler.empty else pd.DataFrame(columns=MUSTERI_KOLONLARI)
+            for col in MUSTERI_KOLONLARI:
+                if col not in mus_tam_df.columns:
+                    mus_tam_df[col] = ""
+                mus_tam_df[col] = mus_tam_df[col].fillna("").astype(str)
+            mus_tam_df = mus_tam_df[gosterim_k].reset_index(drop=True)
 
-                filtreli_mus = musteri_havuzu_filtrele(mus_tam_df, musteri_arama)
-                if musteri_arama.strip():
-                    st.caption(f"🔎 Arama sonucu: **{len(filtreli_mus)}** müşteri bulundu (Düzenleme tüm liste modunda yapılır).")
-                    st.dataframe(
-                        filtreli_mus[["firma_adi", "telefon", "portal_sifre", "adres", "ilce", "il"]],
-                        use_container_width=True,
-                        hide_index=True,
-                        height=340,
-                        column_config={
-                            "firma_adi": st.column_config.TextColumn("Firma Adı"),
-                            "telefon": st.column_config.TextColumn("Telefon"),
-                            "portal_sifre": st.column_config.TextColumn("Katalog Şifresi"),
-                            "adres": st.column_config.TextColumn("Sevk Adresi"),
-                            "ilce": st.column_config.TextColumn("İlçe"),
-                            "il": st.column_config.TextColumn("İl"),
-                        }
-                    )
-                else:
-                    duz_m = st.data_editor(
-                        mus_tam_df,
-                        num_rows="dynamic",
-                        use_container_width=True,
-                        hide_index=True,
-                        height=340,
-                        column_config={
-                            "firma_adi": st.column_config.TextColumn("Firma Adı"),
-                            "telefon": st.column_config.TextColumn("Telefon"),
-                            "portal_sifre": st.column_config.TextColumn("🔑 Katalog Şifresi"),
-                            "eposta": st.column_config.TextColumn("E-posta"),
-                            "il": st.column_config.TextColumn("İl"),
-                            "ilce": st.column_config.TextColumn("İlçe"),
-                            "vergi_dairesi": st.column_config.TextColumn("Vergi Dairesi"),
-                            "vergi_no": st.column_config.TextColumn("Vergi No"),
-                            "adres": st.column_config.TextColumn("Adres"),
-                        },
-                        key="musteri_editor_tablo"
-                    )
-                    if st.button("💾 Müşteri Tablosu Değişikliklerini Kaydet", use_container_width=True, key="btn_musteri_guncelle"):
-                        temiz_m = duz_m[duz_m["firma_adi"].notna() & (duz_m["firma_adi"].astype(str).str.strip() != "")]
-                        satirlar = [MUSTERI_KOLONLARI] + [[metin_hucre_temizle(r.get(k, "")) for k in MUSTERI_KOLONLARI] for _, r in temiz_m.iterrows()]
-                        ws_musteriler.clear()
-                        ws_musteriler.update("A1", satirlar, value_input_option="USER_ENTERED")
-                        onbellegi_temizle()
-                        st.session_state["basari_mesaji"] = "✅ Müşteri bilgileri güncellendi!"
-                        st.rerun()
+            if musteri_arama.strip():
+                q_mus = tr_kucuk(musteri_arama.strip())
+                mus_maske = pd.Series(False, index=mus_tam_df.index)
+                for col in ["firma_adi", "telefon", "adres", "il", "ilce", "vergi_no"]:
+                    mus_maske |= mus_tam_df[col].apply(lambda x: q_mus in tr_kucuk(x))
+                st.caption(f"🔎 Arama sonucu: **{int(mus_maske.sum())}** müşteri bulundu (Doğrudan düzenleyip kaydedebilirsiniz).")
+            else:
+                mus_maske = pd.Series(True, index=mus_tam_df.index)
+
+            gorunen_mus_df = mus_tam_df[mus_maske].reset_index(drop=True)
+            duz_m = st.data_editor(
+                gorunen_mus_df,
+                num_rows="dynamic" if not musteri_arama.strip() else "fixed",
+                use_container_width=True,
+                hide_index=True,
+                height=380,
+                column_config={
+                    "firma_adi": st.column_config.TextColumn("Firma Adı"),
+                    "telefon": st.column_config.TextColumn("Telefon"),
+                    "portal_sifre": st.column_config.TextColumn("🔑 Katalog Şifresi"),
+                    "adres": st.column_config.TextColumn("Sevk Adresi"),
+                    "ilce": st.column_config.TextColumn("İlçe"),
+                    "il": st.column_config.TextColumn("İl"),
+                    "eposta": st.column_config.TextColumn("E-posta"),
+                    "vergi_dairesi": st.column_config.TextColumn("Vergi Dairesi"),
+                    "vergi_no": st.column_config.TextColumn("Vergi No"),
+                    "not": st.column_config.TextColumn("Not"),
+                },
+                key=f"musteri_editor_tablo_{musteri_arama.strip()}"
+            )
+            if st.button("💾 Müşteri Tablosu Değişikliklerini Kaydet", type="primary", use_container_width=True, key="btn_musteri_guncelle"):
+                diger_mus = mus_tam_df[~mus_maske][MUSTERI_KOLONLARI].copy()
+                guncel_mus_parca = duz_m[MUSTERI_KOLONLARI].copy()
+                guncel_mus_parca = guncel_mus_parca[guncel_mus_parca["firma_adi"].notna() & (guncel_mus_parca["firma_adi"].astype(str).str.strip() != "")]
+                birlesik_mus = pd.concat([diger_mus, guncel_mus_parca], ignore_index=True)
+                satirlar = [MUSTERI_KOLONLARI] + [[metin_hucre_temizle(r.get(k, "")) for k in MUSTERI_KOLONLARI] for _, r in birlesik_mus.iterrows()]
+                ws_musteriler.clear()
+                ws_musteriler.update("A1", satirlar, value_input_option="USER_ENTERED")
+                onbellegi_temizle()
+                st.session_state["basari_mesaji"] = "✅ Müşteri bilgileri başarıyla güncellendi!"
+                st.rerun()
     else:
         st.info("🔒 Toplu müşteri tablosu düzenleme yetkisi Admin hesabındadır; sevkiyat yaparken tanımlı olmayan müşteriyi arama kutusuna adını yazarak ekleyebilirsiniz.")
         musteri_arama_pers = st.text_input("🔍 Müşteri Ara (Firma adı, telefon, adres, il, ilçe)", placeholder="Örn: İpekyol, Merter, 0532...", key="musteri_havuzu_arama_pers")
