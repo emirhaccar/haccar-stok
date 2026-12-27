@@ -107,7 +107,7 @@ TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg",
 # --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI (TAM ÖNBELLEKLİ & KOTA KORUMALI) ---
 @st.cache_resource
 def baglan_google():
-    scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+    scopes = ["[https://www.googleapis.com/auth/spreadsheets](https://www.googleapis.com/auth/spreadsheets)", "[https://www.googleapis.com/auth/drive](https://www.googleapis.com/auth/drive)"]
     creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
     client = gspread.authorize(creds)
     drive_service = build("drive", "v3", credentials=creds)
@@ -525,9 +525,9 @@ def font_hazirla():
     if os.path.exists(font_yolu) and os.path.getsize(font_yolu) > 10000:
         return font_yolu
     kaynaklar = [
-        "https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf",
-        "https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf",
-        "https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf",
+        "[https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf](https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf)",
+        "[https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf](https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf)",
+        "[https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf](https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf)",
     ]
     for url in kaynaklar:
         try:
@@ -910,7 +910,7 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw,
     b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
     guvenli_dosya = json.dumps(dosya_adi)
     guvenli_baslik = json.dumps(f"Çeki Listesi - {firma_adi}")
-    wa_chat_url = f"https://wa.me/{wa_numara}" if wa_numara else "https://web.whatsapp.com/"
+    wa_chat_url = f"[https://wa.me/](https://wa.me/){wa_numara}" if wa_numara else "[https://web.whatsapp.com/](https://web.whatsapp.com/)"
 
     html_kod = f"""
     <!DOCTYPE html><html><head><meta charset="utf-8"><style>
@@ -1099,7 +1099,7 @@ def musteri_excel_ayristir(yuklenen_df):
         })
     return kayitlar
 
-# --- 4. GEMINI AI İLE FOTOĞRAFTAN FİŞ OKUMA (WHATSAPP WEBP/JPG UYUMLU & HATA KORUMALI) ---
+# --- 4. GEMINI AI İLE FOTOĞRAFTAN FİŞ OKUMA ---
 def fisi_yapay_zeka_ile_oku(image_bytes):
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     img = Image.open(io.BytesIO(image_bytes))
@@ -1114,7 +1114,6 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
     elif img.mode != "RGB":
         img = img.convert("RGB")
 
-    # Tüm WhatsApp formatlarını (WebP/PNG/JPEG) standart temiz JPEG'e çevir
     temiz_buf = io.BytesIO()
     img.save(temiz_buf, format="JPEG", quality=90)
     temiz_buf.seek(0)
@@ -1139,31 +1138,36 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
     - Fişte kilo sütunu yoksa kg değerini 0.0 yaz.
     """
 
+    aday_modeller = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
     son_hata = None
-    for deneme in range(3):
-        try:
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=[temiz_img, prompt],
-                config=types.GenerateContentConfig(response_mime_type="application/json")
-            )
-            ham_metin = (resp.text or "").strip()
-            if ham_metin.startswith("```"):
-                ham_metin = re.sub(r"^```[a-zA-Z]*\n?", "", ham_metin)
-                ham_metin = re.sub(r"\n?```$", "", ham_metin).strip()
-            veri = json.loads(ham_metin)
 
-            if any(k in tr_kucuk(veri.get("kumas_cinsi", "") + veri.get("boyahane_renk_kodu", "") + veri.get("boyahane", "")) for k in ["abraham", "petrol", "acarer"]):
-                veri["boyahane"] = "Acarer Boyahanesi"
+    for model_adi in aday_modeller:
+        for deneme in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=model_adi,
+                    contents=[temiz_img, prompt],
+                    config=types.GenerateContentConfig(response_mime_type="application/json")
+                )
+                ham_metin = (resp.text or "").strip()
+                if ham_metin.startswith("```"):
+                    ham_metin = re.sub(r"^```[a-zA-Z]*\n?", "", ham_metin)
+                    ham_metin = re.sub(r"\n?```$", "", ham_metin).strip()
+                veri = json.loads(ham_metin)
 
-            for t in veri.get("toplar", []):
-                t["barkod"] = barkod_temizle(t.get("barkod", ""))
-                t["metre"] = ocr_sayi_duzelt(t.get("metre", 0), max_makul=250.0)
-                t["kg"] = ocr_sayi_duzelt(t.get("kg", 0), max_makul=120.0)
-            return veri
-        except Exception as e:
-            son_hata = e
-            time.sleep(1.5 * (deneme + 1))
+                if any(k in tr_kucuk(veri.get("kumas_cinsi", "") + veri.get("boyahane_renk_kodu", "") + veri.get("boyahane", "")) for k in ["abraham", "petrol", "acarer"]):
+                    veri["boyahane"] = "Acarer Boyahanesi"
+
+                for t in veri.get("toplar", []):
+                    t["barkod"] = barkod_temizle(t.get("barkod", ""))
+                    t["metre"] = ocr_sayi_duzelt(t.get("metre", 0), max_makul=250.0)
+                    t["kg"] = ocr_sayi_duzelt(t.get("kg", 0), max_makul=120.0)
+                return veri
+            except Exception as e:
+                son_hata = e
+                if "404" in str(e) or "NOT_FOUND" in str(e):
+                    break
+                time.sleep(1.2 * (deneme + 1))
 
     raise RuntimeError(f"Fiş okunamadı: {son_hata}")
 
