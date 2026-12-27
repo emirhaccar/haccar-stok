@@ -87,7 +87,7 @@ TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg",
 SEVKIYAT_KOLONLARI = ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id", "sevk_eden", "islem_zamani"]
 KULLANICI_KOLONLARI = ["kullanici_adi", "sifre", "rol", "durum"]
 
-# --- 1. GOOGLE SHEETS & DRIVE BAĞLANTISI ---
+# --- 1. GOOGLE SHEETS & DRIVE BAĞLANTISI (CACHE İLE TEK SEFER BAĞLANIR) ---
 def kolonlari_tamamla(ws, beklenen_kolonlar):
     basliklar = ws.row_values(1)
     if not basliklar:
@@ -100,52 +100,51 @@ def kolonlari_tamamla(ws, beklenen_kolonlar):
             for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
                 ws.update_cell(1, idx, k)
 
+@st.cache_resource
 def baglan_google():
-    try:
-        scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
-        if "gcp_json_raw" in st.secrets:
-            bilgi = json.loads(st.secrets["gcp_json_raw"])
-        else:
-            bilgi = dict(st.secrets["gcp_service_account"])
-        if "private_key" in bilgi:
-            pk = str(bilgi["private_key"]).replace("\\n", "\n").strip()
-            bilgi["private_key"] = pk + "\n" if not pk.endswith("\n") else pk
-        creds = Credentials.from_service_account_info(bilgi, scopes=scopes)
-        client = gspread.authorize(creds)
-        drive_service = build("drive", "v3", credentials=creds)
+    scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+    if "gcp_json_raw" in st.secrets:
+        bilgi = json.loads(st.secrets["gcp_json_raw"])
+    else:
+        bilgi = dict(st.secrets["gcp_service_account"])
+    if "private_key" in bilgi:
+        pk = str(bilgi["private_key"]).replace("\\n", "\n").strip()
+        bilgi["private_key"] = pk + "\n" if not pk.endswith("\n") else pk
+    creds = Credentials.from_service_account_info(bilgi, scopes=scopes)
+    client = gspread.authorize(creds)
+    drive_service = build("drive", "v3", credentials=creds)
 
-        sh = client.open("Isletme_Stok_DB")
-        mevcut_sayfalar = {ws.title: ws for ws in sh.worksheets()}
+    sh = client.open("Isletme_Stok_DB")
+    mevcut_sayfalar = {ws.title: ws for ws in sh.worksheets()}
 
-        ws_kartela = mevcut_sayfalar["kartela"]
-        ws_eslestirme = mevcut_sayfalar["eslestirme"]
-        ws_toplar = mevcut_sayfalar["toplar"]
-        ws_sevkiyat = mevcut_sayfalar["sevkiyatlar"]
+    ws_kartela = mevcut_sayfalar["kartela"]
+    ws_eslestirme = mevcut_sayfalar["eslestirme"]
+    ws_toplar = mevcut_sayfalar["toplar"]
+    ws_sevkiyat = mevcut_sayfalar["sevkiyatlar"]
 
-        if "musteriler" in mevcut_sayfalar:
-            ws_musteriler = mevcut_sayfalar["musteriler"]
-            kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
-        else:
-            ws_musteriler = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
-            ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
+    if "musteriler" in mevcut_sayfalar:
+        ws_musteriler = mevcut_sayfalar["musteriler"]
+        kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+    else:
+        ws_musteriler = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
+        ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
 
-        if "kullanicilar" in mevcut_sayfalar:
-            ws_kullanicilar = mevcut_sayfalar["kullanicilar"]
-            kolonlari_tamamla(ws_kullanicilar, KULLANICI_KOLONLARI)
-        else:
-            ws_kullanicilar = sh.add_worksheet(title="kullanicilar", rows=200, cols=len(KULLANICI_KOLONLARI))
-            ws_kullanicilar.append_row(KULLANICI_KOLONLARI, value_input_option="USER_ENTERED")
-            varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
-            ws_kullanicilar.append_row(["Emir", varsayilan_sifre, "Admin", "Aktif"], value_input_option="USER_ENTERED")
+    if "kullanicilar" in mevcut_sayfalar:
+        ws_kullanicilar = mevcut_sayfalar["kullanicilar"]
+        kolonlari_tamamla(ws_kullanicilar, KULLANICI_KOLONLARI)
+    else:
+        ws_kullanicilar = sh.add_worksheet(title="kullanicilar", rows=200, cols=len(KULLANICI_KOLONLARI))
+        ws_kullanicilar.append_row(KULLANICI_KOLONLARI, value_input_option="USER_ENTERED")
+        varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
+        ws_kullanicilar.append_row(["Emir", varsayilan_sifre, "Admin", "Aktif"], value_input_option="USER_ENTERED")
 
-        return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar
-    except Exception as e:
-        st.error(f"Google Bağlantı Hatası: {type(e).__name__} — {str(e)}")
-        if getattr(e, "__cause__", None):
-            st.code(f"Alt Sebep: {repr(e.__cause__)}")
-        st.stop()
+    return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar
 
-sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar = baglan_google()
+try:
+    sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar = baglan_google()
+except Exception as e:
+    st.error(f"Google Bağlantı Hatası: {type(e).__name__} — {str(e)}")
+    st.stop()
 
 def toplar_baslik_kontrol():
     if st.session_state.get("toplar_baslik_ok"):
@@ -159,7 +158,8 @@ def sevkiyat_baslik_kontrol():
     kolonlari_tamamla(ws_sevkiyat, SEVKIYAT_KOLONLARI)
     st.session_state["svk_baslik_ok"] = True
 
-def kullanicilari_getir():
+@st.cache_data(ttl=120, show_spinner=False)
+def kullanicilari_getir_cached():
     satirlar = ws_kullanicilar.get_all_values()
     if len(satirlar) <= 1:
         varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
@@ -173,35 +173,52 @@ def kullanicilari_getir():
             df[k] = ""
     return df
 
-# --- 2. ÇOKLU KULLANICI & ADMİN GİRİŞ KONTROLÜ ---
+# --- 2. ÇOKLU KULLANICI & ADMİN GİRİŞ KONTROLÜ (OTURUM KORUMALI) ---
 def sifre_kontrol():
-    if "giris_yapildi" not in st.session_state:
-        st.session_state["giris_yapildi"] = False
-    if not st.session_state["giris_yapildi"]:
-        st.title("🔒 Haccar Tekstil | Kullanıcı Girişi")
-        df_kul = kullanicilari_getir()
-        aktif_kul = df_kul[df_kul["durum"].astype(str).str.strip().str.lower() != "pasif"].copy()
-        if aktif_kul.empty:
-            varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
-            aktif_kul = pd.DataFrame([{"kullanici_adi": "Emir", "sifre": varsayilan_sifre, "rol": "Admin", "durum": "Aktif"}])
+    # Oturum zaten açıksa veya URL query parametresinde oturum tokenı varsa direkt geç
+    if st.session_state.get("giris_yapildi") is True:
+        return
 
-        kullanici_listesi = aktif_kul["kullanici_adi"].astype(str).str.strip().tolist()
-        c1, _ = st.columns([1, 2])
-        with c1:
-            secilen_kul = st.selectbox("Kullanıcı Seçin", kullanici_listesi, key="login_user_select")
-            sifre = st.text_input("Erişim Şifresi", type="password", key="login_pass_input")
-            if st.button("Giriş Yap", type="primary", use_container_width=True):
-                eslesen = aktif_kul[aktif_kul["kullanici_adi"].astype(str).str.strip() == secilen_kul]
-                kayitli_sifre = str(eslesen.iloc[0]["sifre"]).strip() if not eslesen.empty else ""
-                rol_bilgisi = str(eslesen.iloc[0]["rol"]).strip() if not eslesen.empty else "Personel"
-                if sifre == kayitli_sifre or (rol_bilgisi == "Admin" and sifre == str(st.secrets.get("APP_PASSWORD", ""))):
-                    st.session_state["giris_yapildi"] = True
-                    st.session_state["aktif_kullanici"] = secilen_kul
-                    st.session_state["aktif_rol"] = rol_bilgisi if rol_bilgisi else "Personel"
-                    st.rerun()
-                else:
-                    st.error("Hatalı şifre!")
-        st.stop()
+    qp_user = st.query_params.get("u", "")
+    qp_rol = st.query_params.get("r", "")
+    if qp_user:
+        df_kul = kullanicilari_getir_cached()
+        eslesen_qp = df_kul[
+            (df_kul["kullanici_adi"].astype(str).str.strip() == qp_user.strip()) &
+            (df_kul["durum"].astype(str).str.strip().str.lower() != "pasif")
+        ]
+        if not eslesen_qp.empty:
+            st.session_state["giris_yapildi"] = True
+            st.session_state["aktif_kullanici"] = qp_user.strip()
+            st.session_state["aktif_rol"] = str(eslesen_qp.iloc[0]["rol"]).strip() or qp_rol or "Personel"
+            return
+
+    st.title("🔒 Haccar Tekstil | Kullanıcı Girişi")
+    df_kul = kullanicilari_getir_cached()
+    aktif_kul = df_kul[df_kul["durum"].astype(str).str.strip().str.lower() != "pasif"].copy()
+    if aktif_kul.empty:
+        varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
+        aktif_kul = pd.DataFrame([{"kullanici_adi": "Emir", "sifre": varsayilan_sifre, "rol": "Admin", "durum": "Aktif"}])
+
+    kullanici_listesi = aktif_kul["kullanici_adi"].astype(str).str.strip().tolist()
+    c1, _ = st.columns([1, 2])
+    with c1:
+        secilen_kul = st.selectbox("Kullanıcı Seçin", kullanici_listesi, key="login_user_select")
+        sifre = st.text_input("Erişim Şifresi", type="password", key="login_pass_input")
+        if st.button("Giriş Yap", type="primary", use_container_width=True, key="btn_login_submit"):
+            eslesen = aktif_kul[aktif_kul["kullanici_adi"].astype(str).str.strip() == secilen_kul]
+            kayitli_sifre = str(eslesen.iloc[0]["sifre"]).strip() if not eslesen.empty else ""
+            rol_bilgisi = str(eslesen.iloc[0]["rol"]).strip() if not eslesen.empty else "Personel"
+            if sifre.strip() == kayitli_sifre or (rol_bilgisi.lower() == "admin" and sifre.strip() == str(st.secrets.get("APP_PASSWORD", "")).strip()):
+                st.session_state["giris_yapildi"] = True
+                st.session_state["aktif_kullanici"] = secilen_kul
+                st.session_state["aktif_rol"] = rol_bilgisi if rol_bilgisi else "Personel"
+                st.query_params["u"] = secilen_kul
+                st.query_params["r"] = st.session_state["aktif_rol"]
+                st.rerun()
+            else:
+                st.error("Hatalı şifre!")
+    st.stop()
 
 sifre_kontrol()
 
@@ -275,6 +292,7 @@ def tum_verileri_yukle():
 
 def onbellegi_temizle():
     tum_verileri_yukle.clear()
+    kullanicilari_getir_cached.clear()
 
 def sonraki_fis_no_getir(df_sevkiyat):
     en_yuksek = 1000
@@ -1325,6 +1343,7 @@ with st.sidebar:
         st.session_state["giris_yapildi"] = False
         st.session_state.pop("aktif_kullanici", None)
         st.session_state.pop("aktif_rol", None)
+        st.query_params.clear()
         st.rerun()
 
 if st.session_state.get("sidebar_kapat_tetik", 0) > 0:
@@ -2180,8 +2199,11 @@ elif aktif_sekme == SEKMELER[5]:
 
         with uk2:
             st.markdown("**Kayıtlı Kullanıcılar & Şifre / Durum Düzenleme**")
+            kul_tablo_df = df_kullanicilar[KULLANICI_KOLONLARI].copy()
+            for col in KULLANICI_KOLONLARI:
+                kul_tablo_df[col] = kul_tablo_df[col].fillna("").astype(str)
             duz_kul = st.data_editor(
-                df_kullanicilar[KULLANICI_KOLONLARI].copy(),
+                kul_tablo_df,
                 num_rows="dynamic",
                 use_container_width=True,
                 hide_index=True,
@@ -2191,7 +2213,7 @@ elif aktif_sekme == SEKMELER[5]:
                     "rol": st.column_config.SelectboxColumn("Rol", options=["Admin", "Personel"], default="Personel"),
                     "durum": st.column_config.SelectboxColumn("Durum", options=["Aktif", "Pasif"], default="Aktif"),
                 },
-                key="kullanici_editor"
+                key="kullanici_editor_tablo"
             )
             if st.button("💾 Kullanıcı Değişikliklerini Kaydet", use_container_width=True, key="btn_kul_guncelle"):
                 temiz_k = duz_kul[duz_kul["kullanici_adi"].notna() & (duz_kul["kullanici_adi"].astype(str).str.strip() != "")]
@@ -2277,7 +2299,10 @@ elif aktif_sekme == SEKMELER[5]:
         st.markdown(f"**Kayıtlı Müşteri Havuzu ({len(df_musteriler)} Cari)**")
         if not df_musteriler.empty:
             gosterim_k = ["firma_adi", "telefon", "eposta", "il", "ilce", "vergi_dairesi", "vergi_no", "adres"]
-            duz_m = st.data_editor(df_musteriler[gosterim_k].copy(), num_rows="dynamic", use_container_width=True, hide_index=True, height=340, key="musteri_editor")
+            mus_tablo_df = df_musteriler[gosterim_k].copy()
+            for col in gosterim_k:
+                mus_tablo_df[col] = mus_tablo_df[col].fillna("").astype(str)
+            duz_m = st.data_editor(mus_tablo_df, num_rows="dynamic", use_container_width=True, hide_index=True, height=340, key="musteri_editor_tablo")
             if st.button("💾 Müşteri Tablosu Değişikliklerini Kaydet", use_container_width=True, key="btn_musteri_guncelle"):
                 temiz_m = duz_m[duz_m["firma_adi"].notna() & (duz_m["firma_adi"].astype(str).str.strip() != "")]
                 satirlar = [MUSTERI_KOLONLARI] + [[metin_hucre_temizle(r.get(k, "")) for k in MUSTERI_KOLONLARI] for _, r in temiz_m.iterrows()]
