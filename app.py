@@ -734,7 +734,7 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
         tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
         tr_temizle = lambda s: str(s).translate(tr_map)
 
-    # 1. SOL ÜST: Ambar Adı (varsa Ambar Adı, yoksa Müşteri/Nakliye başlığı)
+    # 1. SOL ÜST: Ambar Adı (varsa Ambar Adı, yoksa HACCAR TEKSTİL)
     pdf.set_xy(12, 10)
     ambar_temiz = str(ambar_adi or "").strip()
     if ambar_temiz:
@@ -801,7 +801,44 @@ def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, etiket="✉️ Zarf Yazdır", k
     """
     components.html(html_kod, height=44)
 
+def ceki_kayitlari_olustur(kalemler_df):
+    """Aynı kumaş + renk grubunu tek başlık altında toplar, altında sadece No | Mt | Kg satırları oluşturur."""
+    calisma_df = kalemler_df.copy()
+    calisma_df["_kalite"] = calisma_df["Kalite Adı"].astype(str).str.strip()
+    calisma_df["_renk_no"] = calisma_df["Renk No"].astype(str).str.strip()
+    calisma_df["_renk_adi"] = calisma_df["Renk Adı"].astype(str).str.strip() if "Renk Adı" in calisma_df.columns else ""
+    calisma_df["_mt"] = pd.to_numeric(calisma_df["Metre (mt)"], errors="coerce").fillna(0.0)
+    calisma_df["_kg"] = pd.to_numeric(calisma_df["Kilo (kg)"], errors="coerce").fillna(0.0)
+
+    kayitlar = []
+    global_top_sayaci = 0
+
+    for (kalite_grp, renk_no_grp, renk_adi_grp), grp in calisma_df.groupby(["_kalite", "_renk_no", "_renk_adi"], sort=False):
+        renk_tam = f"{renk_no_grp} {renk_adi_grp}".strip() if renk_adi_grp else renk_no_grp
+        grup_baslik = f"{kalite_grp} — {renk_tam}".strip(" —")
+        kayitlar.append({
+            "tip": "grup_baslik",
+            "baslik": grup_baslik,
+        })
+        for _, row in grp.iterrows():
+            global_top_sayaci += 1
+            kayitlar.append({
+                "tip": "top",
+                "no": str(global_top_sayaci),
+                "mt": f"{row['_mt']:.2f}",
+                "kg": f"{row['_kg']:.2f}",
+            })
+        kayitlar.append({
+            "tip": "ara_toplam",
+            "etiket": f"{len(grp)} Top",
+            "mt": f"{grp['_mt'].sum():.2f}",
+            "kg": f"{grp['_kg'].sum():.2f}",
+        })
+
+    return kayitlar, global_top_sayaci
+
 def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
+    """A5 (148 x 210 mm) maksimum yoğunluklu sadeleştirilmiş 4 sütun bloklu çeki listesi."""
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A5")
     pdf.set_auto_page_break(auto=False)
@@ -820,70 +857,55 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
     def antet_ciz():
         logo_buf = sabit_logo_stream_getir()
         if logo_buf is not None:
-            pdf.image(logo_buf, x=5, y=5, w=34)
+            pdf.image(logo_buf, x=4, y=4, w=28)
         else:
-            pdf.set_xy(5, 7)
-            pdf.set_font(font_adi, "B", 11)
-            pdf.cell(68, 6, tr_temizle("HACCAR TEKSTİL"), ln=False, align="L")
+            pdf.set_xy(4, 5.5)
+            pdf.set_font(font_adi, "B", 10)
+            pdf.cell(65, 5, tr_temizle("HACCAR TEKSTİL"), ln=False, align="L")
 
-        pdf.set_xy(75, 5.5)
-        pdf.set_font(font_adi, "B", 10.5)
-        pdf.cell(68, 5, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
-        pdf.set_x(75)
-        pdf.set_font(font_adi, "", 7.5)
-        pdf.cell(68, 4.2, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
+        pdf.set_xy(74, 4.5)
+        pdf.set_font(font_adi, "B", 9.5)
+        pdf.cell(70, 4.5, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
+        pdf.set_x(74)
+        pdf.set_font(font_adi, "", 7.0)
+        pdf.cell(70, 3.8, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
 
-        pdf.set_draw_color(180, 180, 180)
-        pdf.set_xy(5, 20.5)
-        pdf.set_font(font_adi, "B", 8.2)
-        pdf.cell(138, 5.5, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+        pdf.set_draw_color(175, 175, 175)
+        pdf.set_xy(4, 15.5)
+        pdf.set_font(font_adi, "B", 7.8)
+        pdf.cell(140, 4.8, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+
+        # Üst referans şeridi (Başlık alanları)
+        pdf.set_xy(4, 20.6)
+        pdf.set_font(font_adi, "I" if font_adi == "Helvetica" else "", 6.0)
+        pdf.set_text_color(95, 95, 95)
+        pdf.cell(140, 3.6, tr_temizle("No  |  Kumaş Adı  |  Renk  |  Metre (mt)  |  Kilo (kg)"), ln=True, align="L")
+        pdf.set_text_color(0, 0, 0)
 
     antet_ciz()
 
-    blok_x_koordinatlari = [5.0, 76.0]
-    kolon_genislikleri = [6.0, 18.0, 22.0, 11.0, 10.0]
-    kolon_basliklari = ["No", "Kalite", "Renk", "Mt", "Kg"]
-    kolon_hizalari = ["C", "L", "L", "R", "R"]
-    satir_yuksekligi = 5.0
-    baslik_yuksekligi = 5.5
-    blok_satir_kapasitesi = 22
+    # 4 paralel sütun bloğu: Her blok 33 mm genişliğinde (No: 6.5, Mt: 13.5, Kg: 13.0)
+    blok_x_koordinatlari = [4.0, 39.5, 75.0, 110.5]
+    kolon_genislikleri = [6.5, 13.5, 13.0]
+    blok_toplam_w = sum(kolon_genislikleri)
+    kolon_basliklari = ["No", "Mt", "Kg"]
+    kolon_hizalari = ["C", "R", "R"]
+    satir_yuksekligi = 4.35
+    baslik_yuksekligi = 4.6
+    blok_satir_kapasitesi = 33  # 4 blok x 33 satır = Tek A5 sayfasına 132 satır (~115+ top)!
 
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
-        pdf.set_draw_color(120, 120, 120)
+        pdf.set_draw_color(110, 110, 110)
         pdf.set_font(font_adi, "B", 6.2)
-        for i in range(5):
+        for i in range(3):
             pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border="TB", align=kolon_hizalari[i])
 
-    calisma_df = kalemler_df.copy()
-    calisma_df["_kalite"] = calisma_df["Kalite Adı"].astype(str).str.strip()
-    calisma_df["_renk_no"] = calisma_df["Renk No"].astype(str).str.strip()
-    calisma_df["_renk_adi"] = calisma_df["Renk Adı"].astype(str).str.strip() if "Renk Adı" in calisma_df.columns else ""
-    calisma_df["_mt"] = pd.to_numeric(calisma_df["Metre (mt)"], errors="coerce").fillna(0.0)
-    calisma_df["_kg"] = pd.to_numeric(calisma_df["Kilo (kg)"], errors="coerce").fillna(0.0)
-
-    kayitlar = []
-    global_top_sayaci = 0
-
-    for (kalite_grp, renk_no_grp, renk_adi_grp), grp in calisma_df.groupby(["_kalite", "_renk_no", "_renk_adi"], sort=False):
-        renk_tam = f"{renk_no_grp} {renk_adi_grp}".strip() if renk_adi_grp else renk_no_grp
-        for _, row in grp.iterrows():
-            global_top_sayaci += 1
-            kayitlar.append({
-                "tip": "top",
-                "degerler": (str(global_top_sayaci), kalite_grp, renk_tam, f"{row['_mt']:.2f}", f"{row['_kg']:.2f}")
-            })
-        kayitlar.append({
-            "tip": "ara_toplam",
-            "etiket": f"{len(grp)} Top Top.",
-            "mt": f"{grp['_mt'].sum():.2f}",
-            "kg": f"{grp['_kg'].sum():.2f}"
-        })
-
-    toplam_top = global_top_sayaci
+    kayitlar, toplam_top = ceki_kayitlari_olustur(kalemler_df)
     toplam_satir_adedi = len(kayitlar)
-    sayfa_basi_kapasite = blok_satir_kapasitesi * 2
-    tablo_ust_y = 28.0
+    sayfa_basi_kapasite = blok_satir_kapasitesi * 4
+    tablo_ust_y = 24.8
+    son_y = tablo_ust_y + baslik_yuksekligi
 
     for sayfa_baslangic in range(0, max(toplam_satir_adedi, 1), sayfa_basi_kapasite):
         if sayfa_baslangic > 0:
@@ -892,7 +914,7 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
 
         sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
         dilim_adedi = len(sayfa_dilimi)
-        gereken_blok = max(1, min(2, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
+        gereken_blok = max(1, min(4, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
         for b_idx in range(gereken_blok):
             blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
 
@@ -906,43 +928,48 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
             y_cur = tablo_ust_y + baslik_yuksekligi + (satir_no * satir_yuksekligi)
             pdf.set_xy(x_cur, y_cur)
 
-            if item["tip"] == "top":
-                pdf.set_draw_color(228, 228, 228)
-                for k_idx in range(5):
-                    sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[k_idx], satir_yuksekligi, tr_temizle(item["degerler"][k_idx]), hiza=kolon_hizalari[k_idx], border="B", baz_boyut=6.0, min_boyut=3.2)
+            if item["tip"] == "grup_baslik":
+                pdf.set_fill_color(232, 236, 242)
+                pdf.set_draw_color(130, 130, 130)
+                sigan_hucre_yaz(pdf, font_adi, blok_toplam_w, satir_yuksekligi, tr_temizle(item["baslik"]), hiza="L", border="TB", baz_boyut=6.1, min_boyut=3.6, stil="B", fill=True)
+            elif item["tip"] == "top":
+                pdf.set_draw_color(232, 232, 232)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["no"]), hiza="C", border="B", baz_boyut=6.1, min_boyut=3.6)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="B", baz_boyut=6.1, min_boyut=3.6)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="B", baz_boyut=6.1, min_boyut=3.6)
             else:
-                pdf.set_fill_color(242, 243, 245)
+                pdf.set_fill_color(244, 245, 247)
                 pdf.set_draw_color(145, 145, 145)
-                sol_w = kolon_genislikleri[0] + kolon_genislikleri[1] + kolon_genislikleri[2]
-                sigan_hucre_yaz(pdf, font_adi, sol_w, satir_yuksekligi, tr_temizle(item["etiket"]), hiza="R", border="TB", baz_boyut=5.9, min_boyut=3.5, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[3], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=5.9, min_boyut=3.5, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[4], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=5.9, min_boyut=3.5, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["etiket"]), hiza="C", border="TB", baz_boyut=5.4, min_boyut=3.3, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=5.8, min_boyut=3.5, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=5.8, min_boyut=3.5, stil="B", fill=True)
 
-        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 4
+        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 2.5
 
     grup = kalemler_df.groupby("Kalite Adı", as_index=False).agg(Top_Sayisi=("Metre (mt)", "count"), Toplam_Mt=("Metre (mt)", "sum"), Toplam_Kg=("Kilo (kg)", "sum"))
-    if son_y + 14 + (len(grup) * 4.6) > 203:
+    if son_y + 11 + (len(grup) * 4.0) > 205:
         pdf.add_page()
         antet_ciz()
-        son_y = 28
+        son_y = 25.5
 
     pdf.set_draw_color(140, 140, 140)
-    pdf.set_xy(5, son_y)
-    pdf.set_font(font_adi, "B", 8.0)
-    pdf.cell(138, 5.0, tr_temizle("Kumaş Toplamı"), ln=True)
-    pdf.set_font(font_adi, "", 7.5)
+    pdf.set_xy(4, son_y)
+    pdf.set_font(font_adi, "B", 7.4)
+    pdf.cell(140, 4.2, tr_temizle("Kumaş Toplamı"), ln=True)
+    pdf.set_font(font_adi, "", 7.0)
     for _, g in grup.iterrows():
-        pdf.set_x(5)
-        pdf.cell(138, 4.4, tr_temizle(f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"), ln=True)
+        pdf.set_x(4)
+        pdf.cell(140, 3.9, tr_temizle(f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"), ln=True)
 
-    pdf.ln(1.0)
-    pdf.set_x(5)
-    pdf.set_font(font_adi, "B", 8.8)
-    pdf.cell(138, 6.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {kalemler_df['Metre (mt)'].sum():.2f} mt  |  {kalemler_df['Kilo (kg)'].sum():.2f} kg"), border="T", ln=True, align="R")
+    pdf.ln(0.8)
+    pdf.set_x(4)
+    pdf.set_font(font_adi, "B", 8.2)
+    pdf.cell(140, 5.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {kalemler_df['Metre (mt)'].sum():.2f} mt  |  {kalemler_df['Kilo (kg)'].sum():.2f} kg"), border="T", ln=True, align="R")
 
     return bytes(pdf.output())
 
 def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
+    """A4 (210 x 297 mm) sadeleştirilmiş 5 sütun bloklu yedek çeki listesi."""
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=False)
@@ -961,70 +988,53 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
     def antet_ciz():
         logo_buf = sabit_logo_stream_getir()
         if logo_buf is not None:
-            pdf.image(logo_buf, x=6, y=6, w=45)
+            pdf.image(logo_buf, x=6, y=6, w=40)
         else:
-            pdf.set_xy(6, 9)
-            pdf.set_font(font_adi, "B", 13)
-            pdf.cell(90, 7, tr_temizle("HACCAR TEKSTİL"), ln=False, align="L")
+            pdf.set_xy(6, 8)
+            pdf.set_font(font_adi, "B", 12)
+            pdf.cell(90, 6, tr_temizle("HACCAR TEKSTİL"), ln=False, align="L")
 
-        pdf.set_xy(110, 7)
-        pdf.set_font(font_adi, "B", 13)
-        pdf.cell(94, 6, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
+        pdf.set_xy(110, 6.5)
+        pdf.set_font(font_adi, "B", 12)
+        pdf.cell(94, 5.5, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
         pdf.set_x(110)
-        pdf.set_font(font_adi, "", 8.5)
-        pdf.cell(94, 5, tr_temizle(f"Fiş No: {fis_no}   |   Tarih: {tarih}"), ln=True, align="R")
+        pdf.set_font(font_adi, "", 8.2)
+        pdf.cell(94, 4.5, tr_temizle(f"Fiş No: {fis_no}   |   Tarih: {tarih}"), ln=True, align="R")
 
         pdf.set_draw_color(180, 180, 180)
-        pdf.set_xy(6, 26)
-        pdf.set_font(font_adi, "B", 9.5)
-        pdf.cell(198, 6.5, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+        pdf.set_xy(6, 22)
+        pdf.set_font(font_adi, "B", 9.2)
+        pdf.cell(198, 5.8, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+
+        pdf.set_xy(6, 28.2)
+        pdf.set_font(font_adi, "", 7.2)
+        pdf.set_text_color(95, 95, 95)
+        pdf.cell(198, 4.2, tr_temizle("No  |  Kumaş Adı  |  Renk  |  Metre (mt)  |  Kilo (kg)"), ln=True, align="L")
+        pdf.set_text_color(0, 0, 0)
 
     antet_ciz()
 
-    blok_x_koordinatlari = [6.0, 74.0, 142.0]
-    kolon_genislikleri = [5.5, 16.5, 20.0, 10.5, 9.5]
-    kolon_basliklari = ["No", "Kalite", "Renk", "Mt", "Kg"]
-    kolon_hizalari = ["C", "L", "L", "R", "R"]
-    satir_yuksekligi = 5.7
-    baslik_yuksekligi = 6.2
-    blok_satir_kapasitesi = 25
+    blok_x_koordinatlari = [6.0, 46.2, 86.4, 126.6, 166.8]
+    kolon_genislikleri = [7.2, 15.5, 14.5]
+    blok_toplam_w = sum(kolon_genislikleri)
+    kolon_basliklari = ["No", "Mt", "Kg"]
+    kolon_hizalari = ["C", "R", "R"]
+    satir_yuksekligi = 5.0
+    baslik_yuksekligi = 5.4
+    blok_satir_kapasitesi = 42
 
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
-        pdf.set_draw_color(120, 120, 120)
+        pdf.set_draw_color(110, 110, 110)
         pdf.set_font(font_adi, "B", 6.8)
-        for i in range(5):
+        for i in range(3):
             pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border="TB", align=kolon_hizalari[i])
 
-    calisma_df = kalemler_df.copy()
-    calisma_df["_kalite"] = calisma_df["Kalite Adı"].astype(str).str.strip()
-    calisma_df["_renk_no"] = calisma_df["Renk No"].astype(str).str.strip()
-    calisma_df["_renk_adi"] = calisma_df["Renk Adı"].astype(str).str.strip() if "Renk Adı" in calisma_df.columns else ""
-    calisma_df["_mt"] = pd.to_numeric(calisma_df["Metre (mt)"], errors="coerce").fillna(0.0)
-    calisma_df["_kg"] = pd.to_numeric(calisma_df["Kilo (kg)"], errors="coerce").fillna(0.0)
-
-    kayitlar = []
-    global_top_sayaci = 0
-
-    for (kalite_grp, renk_no_grp, renk_adi_grp), grp in calisma_df.groupby(["_kalite", "_renk_no", "_renk_adi"], sort=False):
-        renk_tam = f"{renk_no_grp} {renk_adi_grp}".strip() if renk_adi_grp else renk_no_grp
-        for _, row in grp.iterrows():
-            global_top_sayaci += 1
-            kayitlar.append({
-                "tip": "top",
-                "degerler": (str(global_top_sayaci), kalite_grp, renk_tam, f"{row['_mt']:.2f}", f"{row['_kg']:.2f}")
-            })
-        kayitlar.append({
-            "tip": "ara_toplam",
-            "etiket": f"{len(grp)} Top Top.",
-            "mt": f"{grp['_mt'].sum():.2f}",
-            "kg": f"{grp['_kg'].sum():.2f}"
-        })
-
-    toplam_top = global_top_sayaci
+    kayitlar, toplam_top = ceki_kayitlari_olustur(kalemler_df)
     toplam_satir_adedi = len(kayitlar)
-    sayfa_basi_kapasite = blok_satir_kapasitesi * 3
-    tablo_ust_y = 35.0
+    sayfa_basi_kapasite = blok_satir_kapasitesi * 5
+    tablo_ust_y = 33.5
+    son_y = tablo_ust_y + baslik_yuksekligi
 
     for sayfa_baslangic in range(0, max(toplam_satir_adedi, 1), sayfa_basi_kapasite):
         if sayfa_baslangic > 0:
@@ -1033,7 +1043,7 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
 
         sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
         dilim_adedi = len(sayfa_dilimi)
-        gereken_blok = max(1, min(3, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
+        gereken_blok = max(1, min(5, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
         for b_idx in range(gereken_blok):
             blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
 
@@ -1047,39 +1057,43 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
             y_cur = tablo_ust_y + baslik_yuksekligi + (satir_no * satir_yuksekligi)
             pdf.set_xy(x_cur, y_cur)
 
-            if item["tip"] == "top":
-                pdf.set_draw_color(228, 228, 228)
-                for k_idx in range(5):
-                    sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[k_idx], satir_yuksekligi, tr_temizle(item["degerler"][k_idx]), hiza=kolon_hizalari[k_idx], border="B", baz_boyut=6.6, min_boyut=3.5)
+            if item["tip"] == "grup_baslik":
+                pdf.set_fill_color(232, 236, 242)
+                pdf.set_draw_color(130, 130, 130)
+                sigan_hucre_yaz(pdf, font_adi, blok_toplam_w, satir_yuksekligi, tr_temizle(item["baslik"]), hiza="L", border="TB", baz_boyut=6.7, min_boyut=4.0, stil="B", fill=True)
+            elif item["tip"] == "top":
+                pdf.set_draw_color(232, 232, 232)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["no"]), hiza="C", border="B", baz_boyut=6.7, min_boyut=4.0)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="B", baz_boyut=6.7, min_boyut=4.0)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="B", baz_boyut=6.7, min_boyut=4.0)
             else:
-                pdf.set_fill_color(242, 243, 245)
+                pdf.set_fill_color(244, 245, 247)
                 pdf.set_draw_color(145, 145, 145)
-                sol_w = kolon_genislikleri[0] + kolon_genislikleri[1] + kolon_genislikleri[2]
-                sigan_hucre_yaz(pdf, font_adi, sol_w, satir_yuksekligi, tr_temizle(item["etiket"]), hiza="R", border="TB", baz_boyut=6.5, min_boyut=4.0, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[3], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=6.5, min_boyut=4.0, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[4], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=6.5, min_boyut=4.0, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["etiket"]), hiza="C", border="TB", baz_boyut=6.0, min_boyut=3.6, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=6.5, min_boyut=4.0, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=6.5, min_boyut=4.0, stil="B", fill=True)
 
-        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 5
+        son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 4
 
     grup = kalemler_df.groupby("Kalite Adı", as_index=False).agg(Top_Sayisi=("Metre (mt)", "count"), Toplam_Mt=("Metre (mt)", "sum"), Toplam_Kg=("Kilo (kg)", "sum"))
-    if son_y + 16 + (len(grup) * 5.5) > 289:
+    if son_y + 15 + (len(grup) * 5.0) > 290:
         pdf.add_page()
         antet_ciz()
-        son_y = 36
+        son_y = 34
 
     pdf.set_draw_color(140, 140, 140)
     pdf.set_xy(6, son_y)
-    pdf.set_font(font_adi, "B", 9)
-    pdf.cell(198, 6, tr_temizle("Kumaş Toplamı"), ln=True)
-    pdf.set_font(font_adi, "", 8.5)
+    pdf.set_font(font_adi, "B", 8.5)
+    pdf.cell(198, 5.5, tr_temizle("Kumaş Toplamı"), ln=True)
+    pdf.set_font(font_adi, "", 8.0)
     for _, g in grup.iterrows():
         pdf.set_x(6)
-        pdf.cell(198, 5.2, tr_temizle(f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"), ln=True)
+        pdf.cell(198, 4.8, tr_temizle(f"• {g['Kalite Adı']}:  {int(g['Top_Sayisi'])} Top  |  {g['Toplam_Mt']:.2f} mt  |  {g['Toplam_Kg']:.2f} kg"), ln=True)
 
-    pdf.ln(1.5)
+    pdf.ln(1.2)
     pdf.set_x(6)
-    pdf.set_font(font_adi, "B", 10)
-    pdf.cell(198, 7.5, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {kalemler_df['Metre (mt)'].sum():.2f} mt  |  {kalemler_df['Kilo (kg)'].sum():.2f} kg"), border="T", ln=True, align="R")
+    pdf.set_font(font_adi, "B", 9.5)
+    pdf.cell(198, 6.8, tr_temizle(f"GENEL TOPLAM:  {toplam_top} Top  |  {kalemler_df['Metre (mt)'].sum():.2f} mt  |  {kalemler_df['Kilo (kg)'].sum():.2f} kg"), border="T", ln=True, align="R")
 
     return bytes(pdf.output())
 
@@ -2451,7 +2465,6 @@ elif aktif_sekme == SEKMELER[5]:
                         st.session_state["basari_mesaji"] = "✅ Müşteri bilgileri güncellendi!"
                         st.rerun()
     else:
-        # Personel görünümü: Sadece arama + salt okunur sevk adresi & telefon listesi
         st.info("🔒 Müşteri kayıtlarını ekleme/düzenleme yetkisi yalnızca **Admin** hesabına aittir. Sevk adresi ve telefon bilgilerini aşağıdan arayabilirsiniz.")
         musteri_arama_pers = st.text_input("🔍 Müşteri Ara (Firma adı, telefon, adres, il, ilçe)", placeholder="Örn: İpekyol, Merter, 0532...", key="musteri_havuzu_arama_pers")
         if not df_musteriler.empty:
