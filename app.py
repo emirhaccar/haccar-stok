@@ -2275,18 +2275,29 @@ if aktif_sekme == SEKMELER[0]:
         )
 
         sistemde_var_olanlar, tablo_tekrarlar, barkodsuz_ayni = mukerrer_fis_kontrol(df_toplar, toplar_edit, b_ad, b_kod)
+        mukerrer_durumu_var = bool(sistemde_var_olanlar or tablo_tekrarlar or barkodsuz_ayni)
+        mukerrer_onay_verildi = True
 
-        if sistemde_var_olanlar:
-            cakisan_ozet = ", ".join([
-                f"{x['barkod']} (Top #{x['id']} - {x['durum']}" + (f" / Ekleyen: {x['ekleyen']}" if x['ekleyen'] else "") + ")"
-                for x in sistemde_var_olanlar[:8]
-            ])
-            ek_not = f" ve {len(sistemde_var_olanlar) - 8} top daha" if len(sistemde_var_olanlar) > 8 else ""
-            st.error(f"🚫 **MÜKERRER FİŞ / TOP UYARISI:** Bu fişteki **{len(sistemde_var_olanlar)} top** sisteme daha önce girilmiş! ({cakisan_ozet}{ek_not}). Mükerrer kayıt engellendi; yeni bir fiş yükleyin veya çakışan satırları tablodan silin.")
-        elif tablo_tekrarlar:
-            st.error(f"🚫 **TABLO İÇİNDE TEKRAR EDEN BARKOD:** Aynı barkod bu listede birden fazla kez geçiyor: **{', '.join(tablo_tekrarlar)}**. Tekrarlayan satırı silin.")
-        elif barkodsuz_ayni:
-            st.error(f"🚫 **MÜKERRER FİŞ UYARISI:** **{b_ad}** ({b_kod}) için birebir aynı metre listesine sahip bir fiş zaten sisteme girilmiş!")
+        if mukerrer_durumu_var:
+            uyari_parcalari = []
+            if sistemde_var_olanlar:
+                cakisan_ozet = ", ".join([
+                    f"{x['barkod']} (Top #{x['id']} - {x['durum']}" + (f" / Ekleyen: {x['ekleyen']}" if x['ekleyen'] else "") + ")"
+                    for x in sistemde_var_olanlar[:8]
+                ])
+                ek_not = f" ve {len(sistemde_var_olanlar) - 8} top daha" if len(sistemde_var_olanlar) > 8 else ""
+                uyari_parcalari.append(f"Bu fişteki **{len(sistemde_var_olanlar)} barkod** sistemde daha önce kayıtlı görünüyor ({cakisan_ozet}{ek_not}).")
+            if tablo_tekrarlar:
+                uyari_parcalari.append(f"Aynı barkod bu listede birden fazla kez geçiyor: **{', '.join(tablo_tekrarlar)}**.")
+            if barkodsuz_ayni:
+                uyari_parcalari.append(f"**{b_ad}** ({b_kod}) için birebir aynı metre listesine sahip bir fiş zaten sisteme girilmiş.")
+
+            st.warning("⚠️ **Mükerrer Fiş / Top Uyarısı:** " + " ".join(uyari_parcalari))
+            mukerrer_onay_verildi = st.checkbox(
+                "⚠️ Mükerrer kayda rağmen bu fişi yine de sisteme eklemek istediğime eminim",
+                value=False,
+                key="mukerrer_fis_onay_chk"
+            )
 
         toplam_mt = float(pd.to_numeric(toplar_edit["metre"], errors="coerce").fillna(0).sum())
         toplam_kg = float(pd.to_numeric(toplar_edit["kg"], errors="coerce").fillna(0).sum())
@@ -2315,22 +2326,15 @@ if aktif_sekme == SEKMELER[0]:
 
         buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
         if st.button(buton_etiketi, type="primary", use_container_width=True):
-            onbellegi_temizle()
-            guncel_toplar_db = tum_verileri_yukle()["toplar"]
-            son_sistemde_var, son_tablo_tekrar, son_barkodsuz_ayni = mukerrer_fis_kontrol(guncel_toplar_db, toplar_edit, b_ad, b_kod)
-
-            if son_sistemde_var:
-                cakisanlar_str = ", ".join([f"{x['barkod']} (Top #{x['id']})" for x in son_sistemde_var])
-                st.error(f"❌ **İşlem Durduruldu (Mükerrer Kayıt):** Bu fiş ve bu barkodlu toplar zaten girilmiş → **{cakisanlar_str}**")
-            elif son_tablo_tekrar:
-                st.error(f"❌ **İşlem Durduruldu:** Tabloda mükerrer barkod var → **{', '.join(son_tablo_tekrar)}**")
-            elif son_barkodsuz_ayni:
-                st.error(f"❌ **İşlem Durduruldu (Mükerrer Fiş):** **{b_ad}** ({b_kod}) için aynı metre listesine sahip fiş zaten sisteme girilmiş!")
+            if mukerrer_durumu_var and not mukerrer_onay_verildi:
+                st.warning("⚠️ Bu fişte mükerrer kayıt uyarısı var. Devam etmek için tablonun hemen altındaki **'eminim'** onay kutucuğunu işaretleyin.")
             elif not secili_renk_no:
                 st.error("Lütfen bir Kartela Renk No belirleyin.")
             elif islem_yonu.startswith("🚚") and not direkt_firma:
                 st.error("Doğrudan sevkiyat için Müşteri / Firma seçmeli veya yazmalısınız.")
             else:
+                onbellegi_temizle()
+                guncel_toplar_db = tum_verileri_yukle()["toplar"]
                 yeni_musteri_eklendi_notu = ""
                 with st.spinner("Google Sheets'e işleniyor..."):
                     toplar_baslik_kontrol()
@@ -2542,15 +2546,21 @@ elif aktif_sekme == SEKMELER[1]:
             with mc_raf: m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...", key="manuel_raf")
             with mc_not: m_konum_notu = st.text_input("🪵 Palet / Konum Notu (Rafta değilse)", placeholder="Örn: Palet 2 üzeri, Giriş sağ palet...", key="manuel_konum_notu")
 
+            temiz_m_barkod_on = barkod_temizle(m_barkod)
+            mevcut_barkodlar_on = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
+            manuel_mukerrer_var = bool(temiz_m_barkod_on and temiz_m_barkod_on in mevcut_barkodlar_on)
+            manuel_mukerrer_onay = True
+            if manuel_mukerrer_var:
+                st.warning(f"⚠️ **{temiz_m_barkod_on}** barkodlu top sistemde zaten kayıtlı görünüyor.")
+                manuel_mukerrer_onay = st.checkbox("⚠️ Bu barkodu yine de yeni top olarak eklemek istediğime eminim", value=False, key="manuel_mukerrer_onay_chk")
+
             if st.button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True, key="btn_manuel_top_ekle"):
-                temiz_m_barkod = barkod_temizle(m_barkod)
-                mevcut_barkodlar = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
                 if not m_kartela:
                     st.error("⚠️ Lütfen önce 'Kalite & Renk Seç' kutusundan kumaş ve renk seçin!")
                 elif m_mt <= 0:
                     st.error("Metre 0'dan büyük olmalı.")
-                elif temiz_m_barkod and temiz_m_barkod in mevcut_barkodlar:
-                    st.error(f"❌ **{temiz_m_barkod}** barkodlu top sistemde zaten kayıtlı! Mükerrer top eklenemez.")
+                elif manuel_mukerrer_var and not manuel_mukerrer_onay:
+                    st.warning("⚠️ Devam etmek için yukarıdaki 'eminim' onay kutucuğunu işaretleyin.")
                 else:
                     toplar_baslik_kontrol()
                     sec_r = m_kartela.split(" | ")[0].strip()
@@ -2558,7 +2568,7 @@ elif aktif_sekme == SEKMELER[1]:
                     ws_toplar.append_row([
                         yeni_id, sec_r, m_boyahane.strip(), "-",
                         tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda",
-                        temiz_m_barkod, AKTIF_KULLANICI, simdi_damga(),
+                        temiz_m_barkod_on, AKTIF_KULLANICI, simdi_damga(),
                         m_raf.strip(), m_konum_notu.strip()
                     ], value_input_option="USER_ENTERED")
                     onbellegi_temizle()
