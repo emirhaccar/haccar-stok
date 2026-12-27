@@ -335,7 +335,7 @@ def onbellegi_temizle():
     tum_verileri_yukle.clear()
     kullanicilari_getir_cached.clear()
 
-# --- AKILLI CARİ EŞLEŞTİRME & GSM DOĞRULAMA YARDIMCILARI ---
+# --- AKILLI CARİ EŞLEŞTİRME & ZORUNLU KAYITLI MÜŞTERİ DOĞRULAMA ---
 def telefon_son10_temizle(tel):
     rakamlar = re.sub(r"\D", "", str(tel or ""))
     if rakamlar.startswith("0090") and len(rakamlar) >= 14:
@@ -347,12 +347,11 @@ def telefon_son10_temizle(tel):
     return rakamlar
 
 def tr_gsm_gecerli_mi(tel):
-    """Türkiye GSM numara formatını ve sahte tekrar eden rakam dizilerini denetler."""
+    """Türkiye GSM/sabit numara formatını ve sahte tekrar eden rakam dizilerini denetler."""
     ham_rakam = re.sub(r"\D", "", str(tel or ""))
     if len(ham_rakam) < 10:
         return False, "Lütfen en az 10 haneli geçerli bir telefon numarası girin (Örn: 0532 XXX XX XX)."
 
-    # Yurt dışı numarası (+ ile veya 00 ile başlayan ve 90 olmayanlar)
     temiz_str = str(tel or "").strip()
     if (temiz_str.startswith("+") and not temiz_str.startswith("+90")) or (ham_rakam.startswith("00") and not ham_rakam.startswith("0090")):
         if 10 <= len(ham_rakam) <= 15 and len(set(ham_rakam[-8:])) >= 3:
@@ -363,11 +362,9 @@ def tr_gsm_gecerli_mi(tel):
     if len(son10) != 10:
         return False, "Telefon numarası 10 veya 11 haneli olmalıdır (Örn: 0532 123 45 67)."
 
-    # Sabit hat (02xx, 03xx, 04xx) veya GSM (50x, 53x, 54x, 55x, 561) kontrolü
     if not (son10.startswith(("50", "51", "52", "53", "54", "55", "56")) or son10[0] in ("2", "3", "4")):
         return False, "Lütfen geçerli bir Türkiye GSM (05XX) veya sabit iş telefonu numarası girin."
 
-    # Sahte/ardışık numara engeli (örn: 5555555555, 5321234567, 5000000000)
     son7 = son10[3:]
     if len(set(son7)) <= 2 or son7 in ("1234567", "2345678", "3456789", "7654321", "9876543", "0000000", "1111111"):
         return False, "Lütfen gerçek ve aktif kullanılan bir telefon numarası girin."
@@ -387,59 +384,105 @@ def firma_cekirdek_normalize(ad):
     kelimeler = [k for k in s.split() if k not in ekler and len(k) > 1]
     return " ".join(kelimeler) if kelimeler else " ".join(s.split())
 
-def akilli_cari_eslestir(df_musteriler, girilen_firma, girilen_tel):
-    """Kayıtlı müşteriler arasında telefon (son 10 hane) veya esnek firma adı ile eşleşme arar."""
+def akilli_firma_benzerlik_skoru(girilen_firma, kayit_firma):
+    """İki firma adı arasındaki akıllı benzerlik skorunu (0.0 - 1.0) döndürür."""
+    hedef_tam = tr_kucuk(str(girilen_firma or "").strip())
+    kayit_tam = tr_kucuk(str(kayit_firma or "").strip())
+    hedef_cek = firma_cekirdek_normalize(girilen_firma)
+    kayit_cek = firma_cekirdek_normalize(kayit_firma)
+
+    if not hedef_tam or not kayit_tam:
+        return 0.0
+    if hedef_tam == kayit_tam or (hedef_cek and hedef_cek == kayit_cek):
+        return 1.0
+
+    skorlar = [difflib.SequenceMatcher(None, hedef_tam, kayit_tam).ratio()]
+    if hedef_cek and kayit_cek:
+        skorlar.append(difflib.SequenceMatcher(None, hedef_cek, kayit_cek).ratio())
+        if len(hedef_cek) >= 3 and len(kayit_cek) >= 3:
+            if hedef_cek in kayit_cek or kayit_cek in hedef_cek:
+                skorlar.append(0.90)
+        # Ortak kelime kesişimi (ör. "İpekyol Tekstil" vs "İpekyol Giyim")
+        h_set = set(hedef_cek.split())
+        k_set = set(kayit_cek.split())
+        if h_set and k_set and (h_set & k_set):
+            ortak_oran = len(h_set & k_set) / min(len(h_set), len(k_set))
+            if ortak_oran >= 0.5:
+                skorlar.append(0.85)
+
+    return max(skorlar)
+
+def akilli_cari_dogrula(df_musteriler, girilen_firma, girilen_tel):
+    """
+    Sadece kayıtlı müşterilerin kataloğa girmesine izin verir.
+    Kural:
+    1) Telefon numarası kayıtlı cari ile tutuyorsa -> Firma adı da o cariyle akıllı eşleşmeli (skor >= 0.65).
+    2) Firma adı kayıtlı cari ile güçlü eşleşiyorsa (skor >= 0.78) -> Girilen telefon o caride kayıtlı telefonla aynı olmalı (eğer caride telefon kayıtlıysa).
+    """
     if df_musteriler.empty:
-        return False, "", ""
+        return False, "", "Sistemde kayıtlı müşteri listesi bulunamadı."
 
     hedef_tel10 = telefon_son10_temizle(girilen_tel)
-    hedef_tam = tr_kucuk(str(girilen_firma or "").strip())
-    hedef_cekirdek = firma_cekirdek_normalize(girilen_firma)
-
-    en_iyi_firma = ""
+    en_iyi_cari = ""
     en_iyi_skor = 0.0
-    eslesme_nedeni = ""
+    en_iyi_detay = ""
+    tel_tuttu_ama_firma_farkli = False
+    firma_tuttu_ama_tel_farkli = False
 
     for _, r in df_musteriler.iterrows():
         kayit_firma = metin_hucre_temizle(r.get("firma_adi", ""))
         if not kayit_firma:
             continue
         kayit_tel10 = telefon_son10_temizle(r.get("telefon", ""))
+        firma_skoru = akilli_firma_benzerlik_skoru(girilen_firma, kayit_firma)
+        tel_eslesti = (len(hedef_tel10) >= 10 and len(kayit_tel10) >= 10 and hedef_tel10 == kayit_tel10)
 
-        # 1. Telefon numarası eşleşmesi (en güçlü sinyal - son 10 hane aynıysa direkt tanır)
-        if len(hedef_tel10) >= 10 and len(kayit_tel10) >= 10 and hedef_tel10 == kayit_tel10:
-            return True, kayit_firma, "Telefon Eşleşmesi"
+        # Durum A: Telefon numarası birebir tutuyor
+        if tel_eslesti:
+            if firma_skoru >= 0.60:
+                toplam_skor = 1.0 + firma_skoru
+                if toplam_skor > en_iyi_skor:
+                    en_iyi_skor = toplam_skor
+                    en_iyi_cari = kayit_firma
+                    en_iyi_detay = f"Telefon + Firma Akıllı Eşleşme (%{int(firma_skoru * 100)})"
+            else:
+                tel_tuttu_ama_firma_farkli = True
 
-        # 2. Esnek Firma Adı Eşleşmesi
-        kayit_tam = tr_kucuk(kayit_firma)
-        kayit_cekirdek = firma_cekirdek_normalize(kayit_firma)
+        # Durum B: Firma adı güçlü eşleşiyor
+        elif firma_skoru >= 0.78:
+            if not kayit_tel10:
+                # Caride telefon kayıtlı değilse, geçerli GSM ile firma eşleşmesini kabul et
+                if firma_skoru > en_iyi_skor:
+                    en_iyi_skor = firma_skoru
+                    en_iyi_cari = kayit_firma
+                    en_iyi_detay = f"Firma Akıllı Eşleşme (%{int(firma_skoru * 100)})"
+            else:
+                firma_tuttu_ama_tel_farkli = True
 
-        if hedef_tam == kayit_tam or (hedef_cekirdek and hedef_cekirdek == kayit_cekirdek):
-            return True, kayit_firma, "Firma Adı Eşleşmesi"
+    if en_iyi_cari:
+        return True, en_iyi_cari, en_iyi_detay
 
-        # İçerme kontrolü (Örn: "İpekyol" yazınca "İpekyol Tekstil San. Tic." yakalar)
-        if len(hedef_cekirdek) >= 4 and len(kayit_cekirdek) >= 4:
-            if hedef_cekirdek in kayit_cekirdek or kayit_cekirdek in hedef_cekirdek:
-                skor = 0.88
-                if skor > en_iyi_skor:
-                    en_iyi_skor = skor
-                    en_iyi_firma = kayit_firma
-                    eslesme_nedeni = "Benzer Firma Adı"
+    if tel_tuttu_ama_firma_farkli:
+        return False, "", "Girdiğiniz telefon numarası ile firma adı sistemdeki kaydımızla uyuşmuyor. Lütfen kayıtlı firma adınızı girin."
+    if firma_tuttu_ama_tel_farkli:
+        return False, "", "Firma adınız bulundu ancak girdiğiniz telefon numarası sistemimizdeki kayıtlı numara ile uyuşmuyor."
+    return False, "", "Girdiğiniz firma adı ve telefon numarası kayıtlı müşteri listemizde bulunamadı. Erişim için lütfen bizimle iletişime geçin."
 
-        # Yazım hatası / kısaltma toleransı (difflib >= 0.76)
-        if hedef_cekirdek and kayit_cekirdek:
-            oran = difflib.SequenceMatcher(None, hedef_cekirdek, kayit_cekirdek).ratio()
-            if oran >= 0.76 and oran > en_iyi_skor:
-                en_iyi_skor = oran
-                en_iyi_firma = kayit_firma
-                eslesme_nedeni = f"Yakın Eşleşme %{int(oran * 100)}"
+def katalog_giris_log_yaz(firma_temiz, tel_temiz, durum_metni):
+    kolonlari_tamamla(ws_katalog_giris, KATALOG_GIRIS_KOLONLARI)
+    mevcut_girisler = ws_katalog_giris.get_all_values()
+    yeni_giris_id = 1
+    if len(mevcut_girisler) > 1:
+        idler = [int(r[0]) for r in mevcut_girisler[1:] if len(r) > 0 and str(r[0]).strip().isdigit()]
+        if idler:
+            yeni_giris_id = max(idler) + 1
+    ws_katalog_giris.append_row(
+        [str(yeni_giris_id), simdi_damga(), firma_temiz, tel_temiz, durum_metni],
+        value_input_option="USER_ENTERED"
+    )
+    tum_verileri_yukle.clear()
 
-    if en_iyi_firma:
-        return True, en_iyi_firma, eslesme_nedeni
-
-    return False, "", ""
-
-# --- MÜŞTERİ CANLI STOK KATALOĞU PORTALI (?musteri=1 - AKILLI CARİ EŞLEŞME + GİRİŞ LOGU) ---
+# --- MÜŞTERİ CANLI STOK KATALOĞU PORTALI (?musteri=1 - ZORUNLU CARİ + TELEFON EŞLEŞMESİ) ---
 def musteri_katalog_portali_ciz():
     veriler_m = tum_verileri_yukle()
     df_k = veriler_m["kartela"].copy()
@@ -453,78 +496,56 @@ def musteri_katalog_portali_ciz():
     </div>
     """, unsafe_allow_html=True)
 
-    # Zorunlu Müşteri Kimlik & Akıllı Telefon/Cari Doğrulaması
+    # Zorunlu Kayıtlı Müşteri & Telefon Doğrulaması (Eşleşmeyen içeri giremez)
     if not st.session_state.get("portal_giris_tamam"):
         c_sol, c_orta, c_sag = st.columns([0.5, 2, 0.5])
         with c_orta:
             with st.container(border=True):
-                st.markdown("#### 🔐 Katalog Girişi")
-                st.caption("Güncel hazır stoklarımızı görüntülemek için lütfen **Firma Adı** ve **Telefon Numaranızı** girin.")
+                st.markdown("#### 🔐 Kayıtlı Müşteri Girişi")
+                st.caption("Canlı stok kataloğumuz yalnızca kayıtlı müşterilerimize açıktır. Lütfen sistemimizde kayıtlı **Firma Adı** ve **Telefon Numaranızı** girin.")
 
                 m_firma = st.text_input(
                     "Firma / Müşteri Adınız *",
-                    placeholder="Örn: İpekyol Tekstil, Ahmet Yılmaz...",
+                    placeholder="Örn: İpekyol Tekstil...",
                     key="portal_login_firma"
                 )
                 m_tel = st.text_input(
-                    "Telefon Numaranız *",
+                    "Kayıtlı Telefon Numaranız *",
                     placeholder="05XX XXX XX XX",
                     key="portal_login_tel"
                 )
 
-                if st.button("📋 Stok Kataloğunu Görüntüle", type="primary", use_container_width=True, key="portal_login_btn"):
+                if st.button("📋 Doğrula ve Kataloğu Aç", type="primary", use_container_width=True, key="portal_login_btn"):
                     firma_temiz = str(m_firma or "").strip()
                     tel_temiz = str(m_tel or "").strip()
 
                     if len(firma_temiz) < 2:
                         st.error("Lütfen geçerli bir Firma / Müşteri Adı girin.")
                     else:
-                        # 1. Akıllı Cari Eşleşmesini Kontrol Et
-                        cari_bulundu, eslesen_cari_adi, eslesme_tipi = akilli_cari_eslestir(df_m, firma_temiz, tel_temiz)
-
-                        # 2. Telefon numarasının gerçek bir GSM / iş hattı formatında olup olmadığını denetle
                         tel_gecerli, tel_hata = tr_gsm_gecerli_mi(tel_temiz)
-
-                        if not tel_gecerli and not cari_bulundu:
+                        if not tel_gecerli:
                             st.error(f"⚠️ {tel_hata}")
                         else:
-                            with st.spinner("Katalog hazırlanıyor..."):
-                                kolonlari_tamamla(ws_katalog_giris, KATALOG_GIRIS_KOLONLARI)
-                                mevcut_girisler = ws_katalog_giris.get_all_values()
-                                yeni_giris_id = 1
-                                if len(mevcut_girisler) > 1:
-                                    idler = [int(r[0]) for r in mevcut_girisler[1:] if len(r) > 0 and str(r[0]).strip().isdigit()]
-                                    if idler:
-                                        yeni_giris_id = max(idler) + 1
+                            with st.spinner("Müşteri kaydı doğrulanıyor..."):
+                                dogrulandi, eslesen_cari_adi, sonuc_mesaji = akilli_cari_dogrula(df_m, firma_temiz, tel_temiz)
 
-                                if cari_bulundu:
-                                    cari_durumu = f"✅ Kayıtlı Cari ({eslesen_cari_adi} - {eslesme_tipi})"
+                                if dogrulandi:
+                                    katalog_giris_log_yaz(firma_temiz, tel_temiz, f"✅ Onaylandı ({eslesen_cari_adi} - {sonuc_mesaji})")
+                                    st.session_state["portal_giris_tamam"] = True
+                                    st.session_state["portal_aktif_firma"] = eslesen_cari_adi
+                                    st.session_state["portal_aktif_tel"] = tel_temiz
+                                    st.rerun()
                                 else:
-                                    cari_durumu = "🆕 Yeni Ziyaretçi"
-
-                                zaman_now = simdi_damga()
-                                ws_katalog_giris.append_row(
-                                    [str(yeni_giris_id), zaman_now, firma_temiz, tel_temiz, cari_durumu],
-                                    value_input_option="USER_ENTERED"
-                                )
-                                tum_verileri_yukle.clear()
-
-                            st.session_state["portal_giris_tamam"] = True
-                            st.session_state["portal_aktif_firma"] = eslesen_cari_adi if cari_bulundu else firma_temiz
-                            st.session_state["portal_aktif_tel"] = tel_temiz
-                            st.session_state["portal_cari_tanindi"] = cari_bulundu
-                            st.rerun()
+                                    katalog_giris_log_yaz(firma_temiz, tel_temiz, f"⛔ Reddedildi ({sonuc_mesaji[:45]})")
+                                    st.error(f"🚫 **Giriş Reddedildi:** {sonuc_mesaji}")
         return
 
     # Giriş yapan müşteri üst bilgi barı
     u1, u2 = st.columns([4, 1])
     with u1:
-        hosgeldin_etiket = f"👤 Hoş geldiniz, **{st.session_state.get('portal_aktif_firma', '')}** ({st.session_state.get('portal_aktif_tel', '')})"
-        if st.session_state.get("portal_cari_tanindi"):
-            hosgeldin_etiket += "  `✓ Kayıtlı Müşteri`"
-        st.caption(f"{hosgeldin_etiket} — Sipariş ve numune talepleriniz için bizimle doğrudan iletişime geçebilirsiniz.")
+        st.caption(f"👤 Hoş geldiniz, **{st.session_state.get('portal_aktif_firma', '')}** ({st.session_state.get('portal_aktif_tel', '')}) `✓ Doğrulanmış Müşteri` — Sipariş ve numune talepleriniz için bizimle doğrudan iletişime geçebilirsiniz.")
     with u2:
-        if st.button("🔄 Bilgileri Değiştir", key="portal_cikis_btn", use_container_width=True):
+        if st.button("🔄 Çıkış / Değiştir", key="portal_cikis_btn", use_container_width=True):
             st.session_state["portal_giris_tamam"] = False
             st.rerun()
 
@@ -2042,7 +2063,8 @@ with st.sidebar:
         dep_mt_ozet = float(dep_sayac["metre"].apply(sayi_temizle).sum()) if not dep_sayac.empty else 0.0
         st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
     if not df_katalog_giris.empty:
-        st.caption(f"👁️ **Katalog Girişi:** {len(df_katalog_giris)} ziyaret")
+        onayli_sayisi = sum(1 for x in df_katalog_giris["kayitli_cari_durumu"].astype(str) if x.startswith("✅"))
+        st.caption(f"👁️ **Katalog Girişi:** {onayli_sayisi} onaylı / {len(df_katalog_giris)} toplam")
     st.markdown("")
     if st.button("🚪 Çıkış Yap", use_container_width=True, key="btn_cikis_yap"):
         st.session_state["giris_yapildi"] = False
@@ -2327,7 +2349,7 @@ elif aktif_sekme == SEKMELER[1]:
     # --- MÜŞTERİ CANLI STOK KATALOĞU LİNKİ & GİRİŞ RAPORU ---
     with st.expander("🔗 Müşteri Canlı Stok Kataloğu Linki & Giriş Raporu", expanded=False):
         st.markdown("**Müşteriye Gönderilecek Canlı Stok Kataloğu Linki**")
-        st.caption("Müşteri bu linke girdiğinde Firma Adı ve Telefon Numarasını girer; sistem kayıtlı carilerle akıllı eşleştirme ve GSM doğrulaması yaparak kataloğu açar.")
+        st.caption("Kataloğa yalnızca kayıtlı müşterileriniz (firma adı ve telefon numarası eşleşenler) girebilir.")
         musteri_katalog_link_paylas_ciz()
 
         st.markdown("---")
@@ -2352,7 +2374,7 @@ elif aktif_sekme == SEKMELER[1]:
             )
 
             rm1, rm2 = st.columns(2)
-            rm1.metric("Toplam Katalog Girişi", f"{len(rapor_df)} Ziyaret")
+            rm1.metric("Toplam Giriş Denemesi", f"{len(rapor_df)} Kayıt")
             rm2.metric("Farklı Müşteri / Firma", f"{len(ozet_ziyaret)} Firma")
 
             tab_son_girisler, tab_firma_ozet = st.tabs(["🕒 Kronolojik Giriş Kayıtları", "🏢 Müşteri Bazlı Özet"])
@@ -2361,7 +2383,7 @@ elif aktif_sekme == SEKMELER[1]:
                     "tarih_saat": "Giriş Tarihi / Saati",
                     "firma_adi": "Yazılan Firma Adı",
                     "telefon": "Telefon No",
-                    "kayitli_cari_durumu": "Akıllı Cari Eşleşme Durumu"
+                    "kayitli_cari_durumu": "Doğrulama Sonucu"
                 })
                 st.dataframe(kronolojik_df, use_container_width=True, hide_index=True)
 
@@ -2370,10 +2392,10 @@ elif aktif_sekme == SEKMELER[1]:
                     ozet_ziyaret.rename(columns={
                         "firma_adi": "Yazılan Firma Adı",
                         "telefon": "Telefon No",
-                        "Ziyaret_Sayisi": "Toplam Giriş",
+                        "Ziyaret_Sayisi": "Toplam Deneme",
                         "Ilk_Giris": "İlk Giriş",
                         "Son_Giris": "Son Giriş",
-                        "Durum": "Akıllı Cari Eşleşme Durumu"
+                        "Durum": "Son Doğrulama Sonucu"
                     }),
                     use_container_width=True,
                     hide_index=True
