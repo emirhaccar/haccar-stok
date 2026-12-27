@@ -87,7 +87,7 @@ TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg",
 SEVKIYAT_KOLONLARI = ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id", "sevk_eden", "islem_zamani"]
 KULLANICI_KOLONLARI = ["kullanici_adi", "sifre", "rol", "durum"]
 
-# --- 1. GOOGLE SHEETS & DRIVE BAĞLANTISI (CACHE İLE TEK SEFER BAĞLANIR) ---
+# --- 1. GOOGLE SHEETS & DRIVE BAĞLANTISI ---
 def kolonlari_tamamla(ws, beklenen_kolonlar):
     basliklar = ws.row_values(1)
     if not basliklar:
@@ -173,25 +173,10 @@ def kullanicilari_getir_cached():
             df[k] = ""
     return df
 
-# --- 2. ÇOKLU KULLANICI & ADMİN GİRİŞ KONTROLÜ (OTURUM KORUMALI) ---
+# --- 2. ÇOKLU KULLANICI & ADMİN GİRİŞ KONTROLÜ ---
 def sifre_kontrol():
-    # Oturum zaten açıksa veya URL query parametresinde oturum tokenı varsa direkt geç
     if st.session_state.get("giris_yapildi") is True:
         return
-
-    qp_user = st.query_params.get("u", "")
-    qp_rol = st.query_params.get("r", "")
-    if qp_user:
-        df_kul = kullanicilari_getir_cached()
-        eslesen_qp = df_kul[
-            (df_kul["kullanici_adi"].astype(str).str.strip() == qp_user.strip()) &
-            (df_kul["durum"].astype(str).str.strip().str.lower() != "pasif")
-        ]
-        if not eslesen_qp.empty:
-            st.session_state["giris_yapildi"] = True
-            st.session_state["aktif_kullanici"] = qp_user.strip()
-            st.session_state["aktif_rol"] = str(eslesen_qp.iloc[0]["rol"]).strip() or qp_rol or "Personel"
-            return
 
     st.title("🔒 Haccar Tekstil | Kullanıcı Girişi")
     df_kul = kullanicilari_getir_cached()
@@ -213,8 +198,6 @@ def sifre_kontrol():
                 st.session_state["giris_yapildi"] = True
                 st.session_state["aktif_kullanici"] = secilen_kul
                 st.session_state["aktif_rol"] = rol_bilgisi if rol_bilgisi else "Personel"
-                st.query_params["u"] = secilen_kul
-                st.query_params["r"] = st.session_state["aktif_rol"]
                 st.rerun()
             else:
                 st.error("Hatalı şifre!")
@@ -1339,11 +1322,11 @@ with st.sidebar:
         dep_sayac = df_toplar[df_toplar["durum"] == "Depoda"]
         dep_mt_ozet = float(dep_sayac["metre"].apply(sayi_temizle).sum()) if not dep_sayac.empty else 0.0
         st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
+    st.markdown("")
     if st.button("🚪 Çıkış Yap", use_container_width=True, key="btn_cikis_yap"):
         st.session_state["giris_yapildi"] = False
         st.session_state.pop("aktif_kullanici", None)
         st.session_state.pop("aktif_rol", None)
-        st.query_params.clear()
         st.rerun()
 
 if st.session_state.get("sidebar_kapat_tetik", 0) > 0:
@@ -1358,10 +1341,8 @@ if st.session_state.get("sidebar_kapat_tetik", 0) > 0:
                 const kapat = () => {{
                     const sidebar = doc.querySelector('section[data-testid="stSidebar"]');
                     if (!sidebar || sidebar.getAttribute('aria-expanded') === 'false') return;
-                    const btn = doc.querySelector('[data-testid="stSidebarCollapseButton"] button') || doc.querySelector('button[aria-label="Close sidebar"]') || sidebar.querySelector('button');
-                    if (btn) btn.click();
-                    const backdrop = doc.querySelector('[data-testid="stSidebarUserContent"]')?.parentElement?.previousElementSibling;
-                    if (sidebar.getAttribute('aria-expanded') === 'true' && backdrop) backdrop.click();
+                    const closeBtn = doc.querySelector('[data-testid="stSidebarCollapseButton"] button') || doc.querySelector('button[aria-label="Close sidebar"]');
+                    if (closeBtn) closeBtn.click();
                 }};
                 setTimeout(kapat, 60); setTimeout(kapat, 200);
             }}
