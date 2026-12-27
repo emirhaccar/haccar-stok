@@ -104,13 +104,17 @@ sifre_kontrol()
 MUSTERI_KOLONLARI = ["firma_adi", "telefon", "eposta", "adres", "il", "ilce", "vergi_dairesi", "vergi_no", "not"]
 TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod"]
 
-# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI (GERÇEK HATA GÖSTERİMLİ) ---
+# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI ---
 def baglan_google():
     try:
         scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
-        bilgi = dict(st.secrets["gcp_service_account"])
+        if "gcp_json_raw" in st.secrets:
+            bilgi = json.loads(st.secrets["gcp_json_raw"])
+        else:
+            bilgi = dict(st.secrets["gcp_service_account"])
         if "private_key" in bilgi:
-            bilgi["private_key"] = str(bilgi["private_key"]).replace("\\n", "\n")
+            pk = str(bilgi["private_key"]).replace("\\n", "\n").strip()
+            bilgi["private_key"] = pk + "\n" if not pk.endswith("\n") else pk
         creds = Credentials.from_service_account_info(bilgi, scopes=scopes)
         client = gspread.authorize(creds)
         drive_service = build("drive", "v3", credentials=creds)
@@ -144,7 +148,6 @@ def baglan_google():
         st.error(f"Google Bağlantı Hatası: {type(e).__name__} — {str(e)}")
         if getattr(e, "__cause__", None):
             st.code(f"Alt Sebep: {repr(e.__cause__)}")
-        st.info(f"Kullanılan Servis Hesabı: {st.secrets.get('gcp_service_account', {}).get('client_email', 'Bulunamadı')}")
         st.stop()
 
 sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler = baglan_google()
@@ -255,6 +258,68 @@ def metin_hucre_temizle(val):
 
 def barkod_temizle(val):
     return metin_hucre_temizle(val).replace(" ", "").upper()
+
+def mukerrer_fis_kontrol(df_toplar_mevcut, kontrol_edilecek_df, boyahane_adi="", boyahane_kodu=""):
+    """
+    Sistemde kayıtlı barkodları ve aynı fişin tekrar girişini kontrol eder.
+    Dönüş: (sistemde_var_olan_barkodlar, tablo_ici_tekrar_barkodlar, barkodsuz_eslesme_var_mi)
+    """
+    kayitli_barkod_bilgi = {}
+    if not df_toplar_mevcut.empty and "barkod" in df_toplar_mevcut.columns:
+        for _, r in df_toplar_mevcut.iterrows():
+            b = barkod_temizle(r.get("barkod", ""))
+            if b:
+                kayitli_barkod_bilgi[b] = {
+                    "id": metin_hucre_temizle(r.get("id", "")),
+                    "durum": metin_hucre_temizle(r.get("durum", "Depoda")),
+                    "metre": sayi_temizle(r.get("metre", 0)),
+                }
+
+    sistemde_var = []
+    tablo_ici_tekrar = []
+    gorulen_bu_tabloda = set()
+
+    for _, r in kontrol_edilecek_df.iterrows():
+        mt = sayi_temizle(r.get("metre", 0))
+        if mt <= 0:
+            continue
+        b = barkod_temizle(r.get("barkod", ""))
+        if not b:
+            continue
+        if b in gorulen_bu_tabloda and b not in tablo_ici_tekrar:
+            tablo_ici_tekrar.append(b)
+        gorulen_bu_tabloda.add(b)
+
+        if b in kayitli_barkod_bilgi and not any(x["barkod"] == b for x in sistemde_var):
+            bilgi = kayitli_barkod_bilgi[b]
+            sistemde_var.append({
+                "barkod": b,
+                "id": bilgi["id"],
+                "durum": bilgi["durum"],
+                "metre": bilgi["metre"],
+            })
+
+    # Barkodsuz fişler için aynı boyahane + renk kodu + metre dizilimi kontrolü
+    barkodsuz_ayni_fis = False
+    yeni_mt_listesi = sorted([
+        round(sayi_temizle(r.get("metre", 0)), 2)
+        for _, r in kontrol_edilecek_df.iterrows()
+        if sayi_temizle(r.get("metre", 0)) > 0
+    ])
+    if len(yeni_mt_listesi) >= 2 and not sistemde_var and not df_toplar_mevcut.empty:
+        b_hedef = tr_kucuk(boyahane_adi.strip())
+        k_hedef = tr_kucuk(boyahane_kodu.strip())
+        if b_hedef and k_hedef:
+            ayni_parti = df_toplar_mevcut[
+                (df_toplar_mevcut["boyahane"].apply(lambda x: tr_kucuk(str(x).strip())) == b_hedef) &
+                (df_toplar_mevcut["boyahane_kodu"].apply(lambda x: tr_kucuk(str(x).strip())) == k_hedef)
+            ]
+            if len(ayni_parti) == len(yeni_mt_listesi):
+                mevcut_mt_listesi = sorted([round(sayi_temizle(x), 2) for x in ayni_parti["metre"].tolist()])
+                if mevcut_mt_listesi == yeni_mt_listesi:
+                    barkodsuz_ayni_fis = True
+
+    return sistemde_var, tablo_ici_tekrar, barkodsuz_ayni_fis
 
 def telefon_whatsapp_formatla(tel):
     if not tel or pd.isna(tel):
@@ -1336,6 +1401,19 @@ if aktif_sekme == SEKMELER[0]:
                 "kg": st.column_config.NumberColumn("Kilo (kg)", format="%.2f", step=0.1),
             }
         )
+
+        # --- ANLIK MÜKERRER FİŞ / BARKOD KONTROLÜ ---
+        sistemde_var_olanlar, tablo_tekrarlar, barkodsuz_ayni = mukerrer_fis_kontrol(df_toplar, toplar_edit, b_ad, b_kod)
+
+        if sistemde_var_olanlar:
+            cakisan_ozet = ", ".join([f"{x['barkod']} (Top #{x['id']} - {x['durum']})" for x in sistemde_var_olanlar[:8]])
+            ek_not = f" ve {len(sistemde_var_olanlar) - 8} top daha" if len(sistemde_var_olanlar) > 8 else ""
+            st.error(f"🚫 **MÜKERRER FİŞ / TOP UYARISI:** Bu fişteki **{len(sistemde_var_olanlar)} top** sisteme daha önce girilmiş! ({cakisan_ozet}{ek_not}). Mükerrer kayıt engellendi; yeni bir fiş yükleyin veya çakışan satırları tablodan silin.")
+        elif tablo_tekrarlar:
+            st.error(f"🚫 **TABLO İÇİNDE TEKRAR EDEN BARKOD:** Aynı barkod bu listede birden fazla kez geçiyor: **{', '.join(tablo_tekrarlar)}**. Tekrarlayan satırı silin.")
+        elif barkodsuz_ayni:
+            st.error(f"🚫 **MÜKERRER FİŞ UYARISI:** **{b_ad}** ({b_kod}) için birebir aynı metre listesine sahip bir fiş zaten sisteme girilmiş!")
+
         toplam_mt = float(pd.to_numeric(toplar_edit["metre"], errors="coerce").fillna(0).sum())
         toplam_kg = float(pd.to_numeric(toplar_edit["kg"], errors="coerce").fillna(0).sum())
         barkodlu_sayisi = sum(1 for b in toplar_edit["barkod"] if barkod_temizle(b) != "")
@@ -1353,7 +1431,19 @@ if aktif_sekme == SEKMELER[0]:
 
         buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
         if st.button(buton_etiketi, type="primary", use_container_width=True):
-            if not secili_renk_no:
+            # Kayıt anında güncel veritabanından tekrar mükerrer kontrolü yap
+            onbellegi_temizle()
+            guncel_toplar_db = tum_verileri_yukle()["toplar"]
+            son_sistemde_var, son_tablo_tekrar, son_barkodsuz_ayni = mukerrer_fis_kontrol(guncel_toplar_db, toplar_edit, b_ad, b_kod)
+
+            if son_sistemde_var:
+                cakisanlar_str = ", ".join([f"{x['barkod']} (Top #{x['id']})" for x in son_sistemde_var])
+                st.error(f"❌ **İşlem Durduruldu (Mükerrer Kayıt):** Bu fiş ve bu barkodlu toplar zaten girilmiş → **{cakisanlar_str}**")
+            elif son_tablo_tekrar:
+                st.error(f"❌ **İşlem Durduruldu:** Tabloda mükerrer barkod var → **{', '.join(son_tablo_tekrar)}**")
+            elif son_barkodsuz_ayni:
+                st.error(f"❌ **İşlem Durduruldu (Mükerrer Fiş):** **{b_ad}** ({b_kod}) için aynı metre listesine sahip fiş zaten sisteme girilmiş!")
+            elif not secili_renk_no:
                 st.error("Lütfen bir Kartela Renk No belirleyin.")
             elif islem_yonu.startswith("🚚") and not direkt_firma:
                 st.error("Doğrudan sevkiyat için Müşteri / Firma seçmeli veya yazmalısınız.")
@@ -1375,7 +1465,7 @@ if aktif_sekme == SEKMELER[0]:
                         if direkt_firma not in mevcut_m:
                             ws_musteriler.append_row([direkt_firma, direkt_tel, "", "", "", "", "", "", ""], value_input_option="USER_ENTERED")
 
-                    son_id = int(pd.to_numeric(df_toplar["id"]).max()) if not df_toplar.empty else 0
+                    son_id = int(pd.to_numeric(guncel_toplar_db["id"]).max()) if not guncel_toplar_db.empty else 0
                     son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
                     tarih = datetime.now().strftime("%d.%m.%Y")
 
@@ -1429,13 +1519,17 @@ elif aktif_sekme == SEKMELER[1]:
             with mc_mt: m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f", key="manuel_mt")
             with mc_kg: m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f", key="manuel_kg")
             if st.button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True, key="btn_manuel_top_ekle"):
+                temiz_m_barkod = barkod_temizle(m_barkod)
+                mevcut_barkodlar = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
                 if m_mt <= 0:
                     st.error("Metre 0'dan büyük olmalı.")
+                elif temiz_m_barkod and temiz_m_barkod in mevcut_barkodlar:
+                    st.error(f"❌ **{temiz_m_barkod}** barkodlu top sistemde zaten kayıtlı! Mükerrer top eklenemez.")
                 else:
                     toplar_baslik_kontrol()
                     sec_r = m_kartela.split(" | ")[0].strip()
                     yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
-                    ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda", barkod_temizle(m_barkod)], value_input_option="USER_ENTERED")
+                    ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda", temiz_m_barkod], value_input_option="USER_ENTERED")
                     onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) başarıyla stoğa eklendi!"
                     st.rerun()
