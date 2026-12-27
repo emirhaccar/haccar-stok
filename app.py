@@ -428,7 +428,7 @@ def ocr_sayi_duzelt(val, max_makul=250.0):
 
 def yeni_musteri_sisteme_kaydet(df_musteriler, firma_adi, detay_dict):
     temiz_ad = str(firma_adi or "").strip()
-    if not temiz_ad:
+    if not temiz_ad or not detay_dict.get("kaydet_onay", False):
         return False
     mevcut_m = {tr_kucuk(str(x).strip()) for x in df_musteriler["firma_adi"].dropna().tolist()} if not df_musteriler.empty else set()
     if tr_kucuk(temiz_ad) in mevcut_m:
@@ -447,54 +447,60 @@ def yeni_musteri_sisteme_kaydet(df_musteriler, firma_adi, detay_dict):
     ], value_input_option="USER_ENTERED")
     return True
 
-def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin", varsayilan_firma=""):
+def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin veya Adını Yazın", varsayilan_firma=""):
     kayitli_set = {str(x).strip() for x in df_musteriler["firma_adi"].dropna().tolist() if str(x).strip()} if not df_musteriler.empty else set()
     kayitli_kucuk = {tr_kucuk(x) for x in kayitli_set}
     gecmis_set = {str(x).strip() for x in df_sevkiyat["firma"].dropna().tolist() if str(x).strip()} if not df_sevkiyat.empty else set()
     tum_firmalar = sorted(list(kayitli_set | gecmis_set))
 
-    secenekler = [""] + tum_firmalar + ["➕ Yeni Müşteri Yaz..."]
-    baslangic_idx = secenekler.index(varsayilan_firma) if varsayilan_firma in secenekler else 0
+    secenekler = tum_firmalar
+    baslangic_idx = secenekler.index(varsayilan_firma) if varsayilan_firma in secenekler else None
 
     secim = st.selectbox(
         etiket,
         options=secenekler,
         index=baslangic_idx,
-        placeholder="Müşteri adının ilk 2 harfini yazın veya '➕ Yeni Müşteri Yaz...' seçin...",
+        placeholder="Müşteri adını yazın veya listeden seçin...",
+        accept_new_options=True,
         key=f"{key_prefix}_select"
     )
-    if secim == "➕ Yeni Müşteri Yaz...":
-        st.info("🆕 **Yeni Müşteri Modu:** Gireceğiniz müşteri sistemde kayıtlı değil; işlemi onayladığınızda otomatik olarak **Müşteri Havuzuna** kaydedilecektir.")
-        yc1, yc2 = st.columns(2)
-        with yc1:
-            yeni_ad = st.text_input("Yeni Müşteri / Firma Adı *", key=f"{key_prefix}_yeni").strip()
-            yeni_il = st.text_input("İl (Opsiyonel)", key=f"{key_prefix}_yeni_il").strip()
-        with yc2:
-            yeni_tel = st.text_input("Telefon / WhatsApp No (Opsiyonel)", key=f"{key_prefix}_yeni_tel").strip()
-            yeni_ilce = st.text_input("İlçe (Opsiyonel)", key=f"{key_prefix}_yeni_ilce").strip()
-        yeni_adres = st.text_input("Açık Adres (Zarf için - Opsiyonel)", key=f"{key_prefix}_yeni_adres").strip()
 
-        if yeni_ad:
-            if tr_kucuk(yeni_ad) in kayitli_kucuk:
-                st.warning(f"ℹ️ **'{yeni_ad}'** müşteri havuzunda zaten kayıtlı!")
-            else:
-                st.warning(f"🆕 **'{yeni_ad}'** sistemde kayıtlı olmayan **yeni bir müşteridir**. Onayladığınızda bilgileri müşteri havuzuna eklenecektir.")
-        return yeni_ad, True, {
-            "telefon": yeni_tel,
-            "adres": yeni_adres,
-            "il": yeni_il,
-            "ilce": yeni_ilce,
-            "eposta": "",
-            "vergi_dairesi": "",
-            "vergi_no": ""
-        }
+    girilen_firma = str(secim or "").strip()
+    if not girilen_firma:
+        return "", False, {"kaydet_onay": False, "telefon": "", "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
 
-    if secim and tr_kucuk(secim) not in kayitli_kucuk:
-        st.warning(f"🆕 **'{secim}'** müşteri havuzunda kayıtlı değildi; onayladığınızda yeni müşteri olarak havuza eklenecektir.")
-        return secim.strip(), True, {"telefon": "", "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
+    if tr_kucuk(girilen_firma) not in kayitli_kucuk:
+        st.warning(f"🆕 **'{girilen_firma}'** sistemde kayıtlı değil. Yeni müşteri olarak eklensin mi?")
+        ekle_karar = st.radio(
+            "Yeni müşteri kaydı",
+            ["✅ Evet, yeni müşteri olarak sisteme eklensin", "❌ Hayır, müşteri listesine ekleme"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key=f"{key_prefix}_yeni_onay"
+        )
+        kaydet_onay = ekle_karar.startswith("✅")
+        if kaydet_onay:
+            yc1, yc2 = st.columns(2)
+            with yc1:
+                yeni_tel = st.text_input("Telefon / WhatsApp No (Opsiyonel)", key=f"{key_prefix}_yeni_tel").strip()
+                yeni_il = st.text_input("İl (Opsiyonel)", key=f"{key_prefix}_yeni_il").strip()
+            with yc2:
+                yeni_adres = st.text_input("Açık Adres (Zarf için - Opsiyonel)", key=f"{key_prefix}_yeni_adres").strip()
+                yeni_ilce = st.text_input("İlçe (Opsiyonel)", key=f"{key_prefix}_yeni_ilce").strip()
+            return girilen_firma, True, {
+                "kaydet_onay": True,
+                "telefon": yeni_tel,
+                "adres": yeni_adres,
+                "il": yeni_il,
+                "ilce": yeni_ilce,
+                "eposta": "",
+                "vergi_dairesi": "",
+                "vergi_no": ""
+            }
+        return girilen_firma, False, {"kaydet_onay": False, "telefon": "", "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
 
-    mevcut_tel = musteri_telefon_bul(df_musteriler, secim)
-    return secim.strip(), False, {"telefon": mevcut_tel, "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
+    mevcut_tel = musteri_telefon_bul(df_musteriler, girilen_firma)
+    return girilen_firma, False, {"kaydet_onay": False, "telefon": mevcut_tel, "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
 
 # --- CANLI KAMERA İLE BARKOD OKUYUCU BİLEŞENİ ---
 def kamera_barkod_tarayici_ciz():
@@ -1802,7 +1808,7 @@ if aktif_sekme == SEKMELER[0]:
         if islem_yonu.startswith("🚚"):
             dc1, dc2, dc3 = st.columns([2, 1, 1.5])
             with dc1:
-                direkt_firma, yeni_musteri_mi, direkt_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "direkt", "Müşteri / Firma Seçin")
+                direkt_firma, yeni_musteri_mi, direkt_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "direkt", "Müşteri / Firma Seçin veya Adını Yazın")
             with dc2:
                 direkt_fis_no = st.text_input("Sevkiyat Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="direkt_fis")
             with dc3:
@@ -2018,7 +2024,7 @@ elif aktif_sekme == SEKMELER[1]:
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
-# === SEKME 3: SEVKİYAT YAP (KAMERA BARKOD + MOBİL TEK BAKIŞTA TOP SEÇİMİ) ===
+# === SEKME 3: SEVKİYAT YAP (KAMERA BARKOD + SARI VURGULU MANUEL TOP SEÇİMİ) ===
 elif aktif_sekme == SEKMELER[2]:
     st.subheader("🚚 Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
@@ -2046,7 +2052,7 @@ elif aktif_sekme == SEKMELER[2]:
 
             c1, c2, c3 = st.columns([2, 1, 1.5])
             with c1:
-                firma, yeni_svk_musteri, svk_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "svk", "1. Müşteri / Firma (Tanımlı değilse '➕ Yeni Müşteri Yaz...' seçin)")
+                firma, yeni_svk_musteri, svk_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "svk", "1. Müşteri / Firma Seçin veya Adını Yazın")
             with c2:
                 fis_no = st.text_input("Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="svk_fis_no")
             with c3:
@@ -2088,7 +2094,7 @@ elif aktif_sekme == SEKMELER[2]:
                     else: st.error(mesaj)
                     del st.session_state["barkod_uyari"]
 
-            st.markdown("#### 📋 Tek Bakışta Top Seçimi (Metre Öncelikli)")
+            st.markdown("#### 📋 Manuel Top Seçimi")
             sc1, sc2 = st.columns(2)
             with sc1:
                 sec_svk_kalite = st.selectbox("Kumaş Kalitesi", sorted(depoda["kalite_ad"].unique().tolist()))
@@ -2139,8 +2145,16 @@ elif aktif_sekme == SEKMELER[2]:
             st.checkbox(f"Tümünü Seç ({len(mevcut_idler_listesi)} Top — {toplam_filt_mt:.2f} mt)", key="svk_tumunu_sec_chk", on_change=tumunu_sec_degisti)
             kompakt_yukseklik = min(320, max(125, 38 + len(st.session_state["svk_tablo_df"]) * 35))
 
+            # Seçili (Seç == True) satırları sarıya boyayan Styler
+            def secili_satiri_sari_boya(row):
+                if bool(row.get("Seç", False)):
+                    return ["background-color: #FEF08A; color: #713F12; font-weight: 600;"] * len(row)
+                return [""] * len(row)
+
+            styler_tablo = st.session_state["svk_tablo_df"].style.apply(secili_satiri_sari_boya, axis=1)
+
             duzenlenen_secim = st.data_editor(
-                st.session_state["svk_tablo_df"], use_container_width=True, hide_index=True, height=kompakt_yukseklik,
+                styler_tablo, use_container_width=True, hide_index=True, height=kompakt_yukseklik,
                 disabled=["Metre", "Renk", "Barkod / Top"],
                 column_config={
                     "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
@@ -2162,6 +2176,13 @@ elif aktif_sekme == SEKMELER[2]:
             for tid in aktif_idler_sirali:
                 if tid in tablo_secililer_str:
                     yeni_sepet.append(tid)
+
+            # DataFrame'i güncel Seç durumuyla senkronize tut (bir sonraki render'da sarı boya anında güncellensin)
+            if st.session_state["svk_tablo_df"]["Seç"].tolist() != secili_bayraklar:
+                st.session_state["svk_tablo_df"]["Seç"] = secili_bayraklar
+                st.session_state["svk_sepet_idler"] = yeni_sepet
+                st.rerun()
+
             st.session_state["svk_sepet_idler"] = yeni_sepet
 
             secili_idler = st.session_state["svk_sepet_idler"]
@@ -2771,7 +2792,7 @@ elif aktif_sekme == SEKMELER[5]:
                         st.session_state["basari_mesaji"] = "✅ Müşteri bilgileri güncellendi!"
                         st.rerun()
     else:
-        st.info("🔒 Toplu müşteri tablosu düzenleme yetkisi Admin hesabındadır; sevkiyat yaparken tanımlı olmayan müşteriyi **'➕ Yeni Müşteri Yaz...'** seçeneğiyle el ile ekleyebilirsiniz.")
+        st.info("🔒 Toplu müşteri tablosu düzenleme yetkisi Admin hesabındadır; sevkiyat yaparken tanımlı olmayan müşteriyi arama kutusuna adını yazarak ekleyebilirsiniz.")
         musteri_arama_pers = st.text_input("🔍 Müşteri Ara (Firma adı, telefon, adres, il, ilçe)", placeholder="Örn: İpekyol, Merter, 0532...", key="musteri_havuzu_arama_pers")
         if not df_musteriler.empty:
             pers_kolonlar = ["firma_adi", "telefon", "adres", "ilce", "il"]
