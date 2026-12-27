@@ -9,7 +9,7 @@ import re
 import time
 import base64
 import urllib.request
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageDraw, ImageFont
 from fpdf import FPDF
 import gspread
 from google.oauth2.service_account import Credentials
@@ -686,7 +686,7 @@ def kamera_barkod_tarayici_ciz():
     """
     components.html(html_kod, height=285)
 
-# --- 3. PDF OLUŞTURUCULAR (A5, A4 & C6 ZARF ŞABLONU) ---
+# --- 3. PDF & STOK KARTELA GÖRSELİ OLUŞTURUCULAR ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -708,32 +708,48 @@ def font_hazirla():
             continue
     return None
 
-def sabit_logo_stream_getir():
+@st.cache_resource
+def font_bold_hazirla():
+    font_yolu = "DejaVuSans-Bold.ttf"
+    if os.path.exists(font_yolu) and os.path.getsize(font_yolu) > 10000:
+        return font_yolu
+    kaynaklar = [
+        "https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans-Bold.ttf",
+        "https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans-Bold.ttf",
+        "https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans-Bold.ttf",
+    ]
+    for url in kaynaklar:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=10) as resp, open(font_yolu, "wb") as f:
+                f.write(resp.read())
+            if os.path.exists(font_yolu) and os.path.getsize(font_yolu) > 10000:
+                return font_yolu
+        except Exception:
+            continue
+    return font_hazirla()
+
+def sabit_logo_yol_getir():
     uygulama_dizini = os.path.dirname(os.path.abspath(__file__))
     aranacak_dizinler = [uygulama_dizini, os.getcwd(), "."]
     aday_isimler = ["logo.jpg", "logo.png", "logo.jpeg", "LOGO.jpg", "LOGO.png", "LOGO.jpeg"]
 
-    bulunan_yol = None
     for dizin in aranacak_dizinler:
         if not os.path.isdir(dizin):
             continue
         mevcut_dosyalar = os.listdir(dizin)
         for aday in aday_isimler:
             if aday in mevcut_dosyalar:
-                bulunan_yol = os.path.join(dizin, aday)
-                break
-        if bulunan_yol:
-            break
+                return os.path.join(dizin, aday)
         for f_name in mevcut_dosyalar:
             if f_name.lower().startswith("logo.") and f_name.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-                bulunan_yol = os.path.join(dizin, f_name)
-                break
-        if bulunan_yol:
-            break
+                return os.path.join(dizin, f_name)
+    return None
 
+def sabit_logo_stream_getir():
+    bulunan_yol = sabit_logo_yol_getir()
     if not bulunan_yol or not os.path.exists(bulunan_yol):
         return None
-
     try:
         img = Image.open(bulunan_yol)
         if img.mode in ("RGBA", "P", "LA"):
@@ -765,13 +781,14 @@ def sigan_hucre_yaz(pdf, font_adi, genislik, yukseklik, metin, hiza="L", border=
 def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayisi, telefon_ekle=False):
     """C6 standart mektup zarfı (162mm x 114mm, Yatay) nakliyeci / ambar zarf şablonu."""
     font_path = font_hazirla()
+    font_bold_path = font_bold_hazirla()
     pdf = FPDF(orientation="L", unit="mm", format=(114, 162))
     pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
     if font_path:
         pdf.add_font("DejaVu", "", font_path)
-        pdf.add_font("DejaVu", "B", font_path)
+        pdf.add_font("DejaVu", "B", font_bold_path or font_path)
         font_adi = "DejaVu"
         tr_temizle = lambda s: str(s)
     else:
@@ -785,10 +802,10 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
     pdf.set_font(font_adi, "B", 11.5)
     pdf.multi_cell(72, 5.4, tr_temizle(ambar_temiz.upper()), align="L")
 
-    # 2. SAĞ ORTA: Alıcı Firma, Adres ve (isteğe bağlı) Telefon
-    pdf.set_xy(74, 38)
-    pdf.set_font(font_adi, "B", 9.8)
-    pdf.multi_cell(80, 4.8, tr_temizle(str(firma_adi or "").strip().upper()), align="L")
+    # 2. SAĞ ORTA: Alıcı Firma (Büyük & Bold), Adres ve (isteğe bağlı) Telefon
+    pdf.set_xy(68, 35)
+    pdf.set_font(font_adi, "B", 13.0)
+    pdf.multi_cell(86, 6.0, tr_temizle(str(firma_adi or "").strip().upper()), align="L")
 
     detay_satirlari = []
     if str(adres_metni or "").strip():
@@ -797,9 +814,10 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
         detay_satirlari.append(f"Tel: {str(telefon_metni).strip()}")
 
     if detay_satirlari:
-        pdf.set_x(74)
-        pdf.set_font(font_adi, "", 8.6)
-        pdf.multi_cell(80, 4.4, tr_temizle("\n".join(detay_satirlari)), align="L")
+        pdf.ln(1.0)
+        pdf.set_x(68)
+        pdf.set_font(font_adi, "", 8.8)
+        pdf.multi_cell(86, 4.4, tr_temizle("\n".join(detay_satirlari)), align="L")
 
     # 3. ORTA ALT: Top Sayısı (162mm x 114mm alt orta)
     kutu_w = 68
@@ -876,13 +894,14 @@ def ceki_kayitlari_olustur(kalemler_df):
 def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
     """A5 (148 x 210 mm) barkodlu 3 sütun bloklu çeki listesi."""
     font_path = font_hazirla()
+    font_bold_path = font_bold_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A5")
     pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
     if font_path:
         pdf.add_font("DejaVu", "", font_path)
-        pdf.add_font("DejaVu", "B", font_path)
+        pdf.add_font("DejaVu", "B", font_bold_path or font_path)
         font_adi = "DejaVu"
         tr_temizle = lambda s: str(s)
     else:
@@ -907,9 +926,12 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
         pdf.cell(70, 3.8, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
 
         pdf.set_draw_color(175, 175, 175)
-        pdf.set_xy(4, 15.5)
-        pdf.set_font(font_adi, "B", 7.8)
-        pdf.cell(140, 4.8, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+        pdf.set_xy(4, 15.2)
+        sigan_hucre_yaz(
+            pdf, font_adi, 140, 6.2,
+            tr_temizle(f"Müşteri / Firma: {str(firma).strip().upper()}"),
+            hiza="L", border="B", baz_boyut=10.5, min_boyut=7.5, stil="B"
+        )
 
     antet_ciz()
 
@@ -932,7 +954,7 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
     kayitlar, toplam_top = ceki_kayitlari_olustur(kalemler_df)
     toplam_satir_adedi = len(kayitlar)
     sayfa_basi_kapasite = blok_satir_kapasitesi * 3
-    tablo_ust_y = 21.8
+    tablo_ust_y = 22.8
     son_y = tablo_ust_y + baslik_yuksekligi
 
     for sayfa_baslangic in range(0, max(toplam_satir_adedi, 1), sayfa_basi_kapasite):
@@ -980,7 +1002,7 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
     if son_y + 11 + (len(grup) * 4.0) > 205:
         pdf.add_page()
         antet_ciz()
-        son_y = 22.5
+        son_y = 23.5
 
     pdf.set_draw_color(140, 140, 140)
     pdf.set_xy(4, son_y)
@@ -1001,13 +1023,14 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
 def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
     """A4 (210 x 297 mm) barkodlu 4 sütun bloklu yedek çeki listesi."""
     font_path = font_hazirla()
+    font_bold_path = font_bold_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
     if font_path:
         pdf.add_font("DejaVu", "", font_path)
-        pdf.add_font("DejaVu", "B", font_path)
+        pdf.add_font("DejaVu", "B", font_bold_path or font_path)
         font_adi = "DejaVu"
         tr_temizle = lambda s: str(s)
     else:
@@ -1032,9 +1055,12 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
         pdf.cell(94, 4.5, tr_temizle(f"Fiş No: {fis_no}   |   Tarih: {tarih}"), ln=True, align="R")
 
         pdf.set_draw_color(180, 180, 180)
-        pdf.set_xy(6, 22)
-        pdf.set_font(font_adi, "B", 9.2)
-        pdf.cell(198, 5.8, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
+        pdf.set_xy(6, 21.5)
+        sigan_hucre_yaz(
+            pdf, font_adi, 198, 7.2,
+            tr_temizle(f"Müşteri / Firma: {str(firma).strip().upper()}"),
+            hiza="L", border="B", baz_boyut=12.5, min_boyut=8.5, stil="B"
+        )
 
     antet_ciz()
 
@@ -1057,7 +1083,7 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
     kayitlar, toplam_top = ceki_kayitlari_olustur(kalemler_df)
     toplam_satir_adedi = len(kayitlar)
     sayfa_basi_kapasite = blok_satir_kapasitesi * 4
-    tablo_ust_y = 29.5
+    tablo_ust_y = 30.5
     son_y = tablo_ust_y + baslik_yuksekligi
 
     for sayfa_baslangic in range(0, max(toplam_satir_adedi, 1), sayfa_basi_kapasite):
@@ -1105,7 +1131,7 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
     if son_y + 15 + (len(grup) * 5.0) > 290:
         pdf.add_page()
         antet_ciz()
-        son_y = 30
+        son_y = 31
 
     pdf.set_draw_color(140, 140, 140)
     pdf.set_xy(6, son_y)
@@ -1127,6 +1153,134 @@ def pdf_olustur(kalemler_df, fis_no, firma, tarih, format_tipi="A5"):
     if format_tipi == "A4":
         return pdf_olustur_a4(kalemler_df, fis_no, firma, tarih)
     return pdf_olustur_a5(kalemler_df, fis_no, firma, tarih)
+
+def stok_katalog_gorseli_olustur(hazir_stok_df):
+    """Müşteriye WhatsApp'tan tek görselde gönderilebilecek Kumaş + Renk bazlı hazır stok listesi PNG üretir."""
+    font_reg_path = font_hazirla()
+    font_bold_path = font_bold_hazirla()
+
+    def yukle_font(yol, boyut):
+        try:
+            if yol and os.path.exists(yol):
+                return ImageFont.truetype(yol, boyut)
+        except Exception:
+            pass
+        return ImageFont.load_default()
+
+    f_baslik = yukle_font(font_bold_path, 34)
+    f_alt = yukle_font(font_reg_path, 21)
+    f_grup = yukle_font(font_bold_path, 26)
+    f_satir_bold = yukle_font(font_bold_path, 23)
+    f_satir = yukle_font(font_reg_path, 22)
+    f_ozet = yukle_font(font_bold_path, 24)
+
+    genislik = 1080
+    kenar_bosluk = 48
+    ust_alan_h = 155
+    alt_alan_h = 110
+
+    gruplar = list(hazir_stok_df.groupby("kalite_ad", sort=True))
+    toplam_satir = sum(len(g) for _, g in gruplar)
+    toplam_grup = len(gruplar)
+
+    yukseklik = max(480, ust_alan_h + (toplam_grup * 68) + (toplam_satir * 54) + alt_alan_h + 40)
+    img = Image.new("RGB", (genislik, yukseklik), (248, 250, 252))
+    draw = ImageDraw.Draw(img)
+
+    # Üst kurumsal banner
+    draw.rectangle([(0, 0), (genislik, 130)], fill=(18, 38, 68))
+
+    logo_yol = sabit_logo_yol_getir()
+    metin_x = kenar_bosluk
+    if logo_yol and os.path.exists(logo_yol):
+        try:
+            logo_img = Image.open(logo_yol).convert("RGB")
+            oran = 78 / float(logo_img.height)
+            yeni_w = int(logo_img.width * oran)
+            logo_img = logo_img.resize((yeni_w, 78), Image.Resampling.LANCZOS)
+            img.paste(logo_img, (kenar_bosluk, 26))
+            metin_x = kenar_bosluk + yeni_w + 24
+        except Exception:
+            pass
+
+    tarih_bugun = datetime.now().strftime("%d.%m.%Y")
+    draw.text((metin_x, 28), "HACCAR TEKSTİL — HAZIR STOK LİSTESİ", fill=(255, 255, 255), font=f_baslik)
+    draw.text((metin_x, 76), f"Güncel Depo Durumu  |  Tarih: {tarih_bugun}", fill=(203, 213, 225), font=f_alt)
+
+    y = ust_alan_h
+    genel_top = 0
+    genel_mt = 0.0
+
+    for kalite_adi, grp in gruplar:
+        kalite_mt = float(grp["Metre"].sum())
+        kalite_top = int(grp["Top"].sum())
+        genel_top += kalite_top
+        genel_mt += kalite_mt
+
+        # Kumaş kalitesi grup başlığı
+        draw.rounded_rectangle([(kenar_bosluk, y), (genislik - kenar_bosluk, y + 52)], radius=10, fill=(29, 78, 216))
+        draw.text((kenar_bosluk + 20, y + 11), str(kalite_adi).upper(), fill=(255, 255, 255), font=f_grup)
+        grup_ozet_txt = f"{kalite_mt:,.2f} mt  ({kalite_top} Top)".replace(",", "X").replace(".", ",").replace("X", ".")
+        bbox_g = draw.textbbox((0, 0), grup_ozet_txt, font=f_satir_bold)
+        gw = bbox_g[2] - bbox_g[0]
+        draw.text((genislik - kenar_bosluk - 20 - gw, y + 13), grup_ozet_txt, fill=(219, 234, 254), font=f_satir_bold)
+        y += 60
+
+        for idx, (_, row) in enumerate(grp.iterrows()):
+            bg_renk = (255, 255, 255) if idx % 2 == 0 else (241, 245, 249)
+            draw.rectangle([(kenar_bosluk, y), (genislik - kenar_bosluk, y + 48)], fill=bg_renk, outline=(226, 232, 240))
+
+            r_no = str(row["renk_no"]).strip()
+            r_ad = str(row["renk_adi"]).strip()
+            renk_etiket = f"{r_ad}  ({r_no})" if r_ad else f"Renk No: {r_no}"
+            draw.text((kenar_bosluk + 22, y + 11), f"•  {renk_etiket}", fill=(15, 23, 42), font=f_satir)
+
+            mt_val = float(row["Metre"])
+            top_val = int(row["Top"])
+            sag_metin = f"{mt_val:,.2f} mt".replace(",", "X").replace(".", ",").replace("X", ".") + f"  ({top_val} Top)"
+            bbox_r = draw.textbbox((0, 0), sag_metin, font=f_satir_bold)
+            rw = bbox_r[2] - bbox_r[0]
+            draw.text((genislik - kenar_bosluk - 22 - rw, y + 11), sag_metin, fill=(15, 118, 110), font=f_satir_bold)
+            y += 50
+
+        y += 14
+
+    # Alt genel toplam bandı
+    draw.rounded_rectangle([(kenar_bosluk, y + 6), (genislik - kenar_bosluk, y + 72)], radius=12, fill=(15, 23, 42))
+    genel_mt_str = f"{genel_mt:,.2f} mt".replace(",", "X").replace(".", ",").replace("X", ".")
+    alt_metin = f"TOPLAM HAZIR STOK:   {genel_top} Top   |   {genel_mt_str}"
+    draw.text((kenar_bosluk + 24, y + 23), alt_metin, fill=(255, 255, 255), font=f_ozet)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+def whatsapp_gorsel_gonder_butonu_ciz(png_bytes, dosya_adi, buton_etiketi="📲 WhatsApp'tan Görsel Gönder", key_suffix="wa_img"):
+    b64_img = base64.b64encode(png_bytes).decode("utf-8")
+    guvenli_dosya = json.dumps(dosya_adi)
+    html_kod = f"""
+    <!DOCTYPE html><html><head><meta charset="utf-8"><style>
+        html, body {{ margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:transparent; font-family:-apple-system,sans-serif; }}
+        button {{ width:100%; height:44px; background:#25D366; color:#fff; border:none; border-radius:8px; font-size:14px; font-weight:600; cursor:pointer; white-space:nowrap; }}
+        button:hover {{ background:#20bd5a; }}
+    </style></head><body>
+    <button id="waImgBtn_{key_suffix}">{buton_etiketi}</button>
+    <script>
+    document.getElementById('waImgBtn_{key_suffix}').addEventListener('click', async () => {{
+        const bc = atob('{b64_img}'); const bn = new Array(bc.length);
+        for (let i = 0; i < bc.length; i++) bn[i] = bc.charCodeAt(i);
+        const file = new File([new Uint8Array(bn)], {guvenli_dosya}, {{ type: 'image/png' }});
+        if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+            try {{ await navigator.share({{ title: 'Haccar Tekstil Hazır Stok Listesi', files: [file] }}); return; }}
+            catch (err) {{ if (err.name === 'AbortError') return; }}
+        }}
+        const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = {guvenli_dosya};
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        window.open('https://web.whatsapp.com/', '_blank');
+    }});
+    </script></body></html>
+    """
+    components.html(html_kod, height=44)
 
 def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, key_suffix="prev"):
     b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
@@ -1864,7 +2018,7 @@ elif aktif_sekme == SEKMELER[1]:
             st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
             st.rerun()
 
-# === SEKME 3: SEVKİYAT YAP (KAMERA BARKOD + MANUEL HİBRİT SEPET) ===
+# === SEKME 3: SEVKİYAT YAP (KAMERA BARKOD + MOBİL TEK BAKIŞTA TOP SEÇİMİ) ===
 elif aktif_sekme == SEKMELER[2]:
     st.subheader("🚚 Müşteriye Sevkiyat Çıkışı")
     if df_toplar.empty:
@@ -1898,7 +2052,7 @@ elif aktif_sekme == SEKMELER[2]:
             with c3:
                 svk_ambar_adi = st.text_input("Ambar / Nakliyeci (C6 Zarf)", placeholder="Örn: Bursa Ambar...", key="svk_ambar_adi")
 
-            with st.expander("📷 Barkod Okutarak Top Ekle (Kamera / El Terminali)", expanded=True):
+            with st.expander("📷 Barkod Okutarak Top Ekle (Kamera / El Terminali)", expanded=False):
                 kamera_barkod_tarayici_ciz()
 
                 def barkod_giris_islendi():
@@ -1934,85 +2088,95 @@ elif aktif_sekme == SEKMELER[2]:
                     else: st.error(mesaj)
                     del st.session_state["barkod_uyari"]
 
-            with st.expander("📋 Manuel Listeden Top Seç / Ekle (Barkodu Okunmayan Toplar)", expanded=True):
-                sc1, sc2 = st.columns(2)
-                with sc1:
-                    sec_svk_kalite = st.selectbox("Kalite Adı Seçin", sorted(depoda["kalite_ad"].unique().tolist()))
-                with sc2:
-                    kalite_stok = depoda[depoda["kalite_ad"] == sec_svk_kalite].copy()
-                    kalite_stok["renk_secenek"] = kalite_stok["renk_no"] + (" (" + kalite_stok["renk_adi"] + ")").where(kalite_stok["renk_adi"] != "", "")
-                    sec_svk_renk = st.selectbox("Renk No Seçin", ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist()))
+            st.markdown("#### 📋 Tek Bakışta Top Seçimi (Metre Öncelikli)")
+            sc1, sc2 = st.columns(2)
+            with sc1:
+                sec_svk_kalite = st.selectbox("Kumaş Kalitesi", sorted(depoda["kalite_ad"].unique().tolist()))
+            with sc2:
+                kalite_stok = depoda[depoda["kalite_ad"] == sec_svk_kalite].copy()
+                kalite_stok["renk_secenek"] = kalite_stok["renk_no"] + (" (" + kalite_stok["renk_adi"] + ")").where(kalite_stok["renk_adi"] != "", "")
+                sec_svk_renk = st.selectbox("Renk", ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist()))
 
-                filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_svk_renk.split(" (")[0].strip()].copy() if sec_svk_renk != "Tümü" else kalite_stok.copy()
-                filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}"
-                mevcut_idler_listesi = pd.to_numeric(filtrelenmis_stok["id"]).astype(int).tolist()
-                sepet_int_set = {int(x) for x in st.session_state["svk_sepet_idler"] if str(x).isdigit()}
+            filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_svk_renk.split(" (")[0].strip()].copy() if sec_svk_renk != "Tümü" else kalite_stok.copy()
+            filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}"
+            mevcut_idler_listesi = pd.to_numeric(filtrelenmis_stok["id"]).astype(int).tolist()
+            sepet_int_set = {int(x) for x in st.session_state["svk_sepet_idler"] if str(x).isdigit()}
 
-                if st.session_state.get("svk_aktif_filtre") != filtre_anahtari or set(st.session_state.get("svk_tablo_df", pd.DataFrame()).get("Top ID", [])) != set(mevcut_idler_listesi):
-                    st.session_state["svk_aktif_filtre"] = filtre_anahtari
-                    st.session_state["svk_tumunu_sec_chk"] = all(tid in sepet_int_set for tid in mevcut_idler_listesi) and len(mevcut_idler_listesi) > 0
-                    st.session_state["svk_tablo_df"] = pd.DataFrame({
-                        "Seç": [tid in sepet_int_set for tid in mevcut_idler_listesi],
-                        "Top ID": mevcut_idler_listesi,
-                        "Barkod": filtrelenmis_stok["barkod_temiz"].values,
-                        "Renk No": filtrelenmis_stok["renk_no"].values,
-                        "Metre (mt)": filtrelenmis_stok["metre"].values,
-                        "Kilo (kg)": filtrelenmis_stok["kg"].values,
-                    })
+            if st.session_state.get("svk_aktif_filtre") != filtre_anahtari or set(st.session_state.get("svk_aktif_idler_map", [])) != set(mevcut_idler_listesi):
+                st.session_state["svk_aktif_filtre"] = filtre_anahtari
+                st.session_state["svk_aktif_idler_map"] = mevcut_idler_listesi
+                st.session_state["svk_tumunu_sec_chk"] = all(tid in sepet_int_set for tid in mevcut_idler_listesi) and len(mevcut_idler_listesi) > 0
 
-                def tumunu_sec_degisti():
-                    durum = st.session_state["svk_tumunu_sec_chk"]
-                    df_tmp = st.session_state["svk_tablo_df"].copy()
-                    df_tmp["Seç"] = durum
-                    st.session_state["svk_tablo_df"] = df_tmp
-                    guncel_sepet = set(st.session_state["svk_sepet_idler"])
-                    for tid in df_tmp["Top ID"].tolist():
-                        if durum: guncel_sepet.add(str(tid))
-                        else: guncel_sepet.discard(str(tid))
-                    st.session_state["svk_sepet_idler"] = list(guncel_sepet)
-                    if "svk_editor_widget" in st.session_state:
-                        del st.session_state["svk_editor_widget"]
+                renk_kisa_etiket = [
+                    f"{r_no} {r_ad}".strip() if r_ad else str(r_no)
+                    for r_no, r_ad in zip(filtrelenmis_stok["renk_no"].values, filtrelenmis_stok["renk_adi"].values)
+                ]
+                barkod_kisa_etiket = [
+                    b if b else f"#{tid}"
+                    for b, tid in zip(filtrelenmis_stok["barkod_temiz"].values, mevcut_idler_listesi)
+                ]
+                st.session_state["svk_tablo_df"] = pd.DataFrame({
+                    "Seç": [tid in sepet_int_set for tid in mevcut_idler_listesi],
+                    "Metre": filtrelenmis_stok["metre"].values,
+                    "Renk": renk_kisa_etiket,
+                    "Barkod / Top": barkod_kisa_etiket,
+                })
 
-                st.checkbox(f"Listelenen tüm topları seç ({len(mevcut_idler_listesi)} top)", key="svk_tumunu_sec_chk", on_change=tumunu_sec_degisti)
-                kompakt_yukseklik = min(240, max(110, 38 + len(st.session_state["svk_tablo_df"]) * 34))
+            def tumunu_sec_degisti():
+                durum = st.session_state["svk_tumunu_sec_chk"]
+                df_tmp = st.session_state["svk_tablo_df"].copy()
+                df_tmp["Seç"] = durum
+                st.session_state["svk_tablo_df"] = df_tmp
+                guncel_sepet = set(st.session_state["svk_sepet_idler"])
+                for tid in st.session_state.get("svk_aktif_idler_map", []):
+                    if durum: guncel_sepet.add(str(tid))
+                    else: guncel_sepet.discard(str(tid))
+                st.session_state["svk_sepet_idler"] = list(guncel_sepet)
+                if "svk_editor_widget" in st.session_state:
+                    del st.session_state["svk_editor_widget"]
 
-                duzenlenen_secim = st.data_editor(
-                    st.session_state["svk_tablo_df"], use_container_width=True, hide_index=True, height=kompakt_yukseklik,
-                    disabled=["Top ID", "Barkod", "Renk No", "Metre (mt)", "Kilo (kg)"],
-                    column_config={
-                        "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
-                        "Top ID": st.column_config.NumberColumn("ID", format="%d", width="small"),
-                        "Barkod": st.column_config.TextColumn("Barkod", width="medium"),
-                        "Renk No": st.column_config.TextColumn("Renk", width="small"),
-                        "Metre (mt)": st.column_config.NumberColumn("Metre", format="%.2f", width="small"),
-                        "Kilo (kg)": st.column_config.NumberColumn("Kilo", format="%.2f", width="small"),
-                    },
-                    key="svk_editor_widget"
-                )
+            toplam_filt_mt = float(filtrelenmis_stok["metre"].sum())
+            st.checkbox(f"Tümünü Seç ({len(mevcut_idler_listesi)} Top — {toplam_filt_mt:.2f} mt)", key="svk_tumunu_sec_chk", on_change=tumunu_sec_degisti)
+            kompakt_yukseklik = min(320, max(125, 38 + len(st.session_state["svk_tablo_df"]) * 35))
 
-                tablo_idler_str = [str(x) for x in duzenlenen_secim["Top ID"].tolist()]
-                tablo_secililer_str = {str(x) for x in duzenlenen_secim[duzenlenen_secim["Seç"] == True]["Top ID"].tolist()}
-                yeni_sepet = [tid for tid in st.session_state["svk_sepet_idler"] if tid not in tablo_idler_str]
-                for tid in tablo_idler_str:
-                    if tid in tablo_secililer_str:
-                        yeni_sepet.append(tid)
-                st.session_state["svk_sepet_idler"] = yeni_sepet
+            duzenlenen_secim = st.data_editor(
+                st.session_state["svk_tablo_df"], use_container_width=True, hide_index=True, height=kompakt_yukseklik,
+                disabled=["Metre", "Renk", "Barkod / Top"],
+                column_config={
+                    "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
+                    "Metre": st.column_config.NumberColumn("Metre (mt)", format="%.2f", width="small"),
+                    "Renk": st.column_config.TextColumn("Renk", width="medium"),
+                    "Barkod / Top": st.column_config.TextColumn("Barkod / Top", width="small"),
+                },
+                key="svk_editor_widget"
+            )
+
+            aktif_idler_sirali = [str(x) for x in st.session_state.get("svk_aktif_idler_map", [])]
+            secili_bayraklar = duzenlenen_secim["Seç"].tolist()
+            tablo_secililer_str = {
+                aktif_idler_sirali[i]
+                for i in range(min(len(aktif_idler_sirali), len(secili_bayraklar)))
+                if secili_bayraklar[i]
+            }
+            yeni_sepet = [tid for tid in st.session_state["svk_sepet_idler"] if tid not in aktif_idler_sirali]
+            for tid in aktif_idler_sirali:
+                if tid in tablo_secililer_str:
+                    yeni_sepet.append(tid)
+            st.session_state["svk_sepet_idler"] = yeni_sepet
 
             secili_idler = st.session_state["svk_sepet_idler"]
             sepet_df = depoda[depoda["id_str"].isin(secili_idler)].copy()
 
             st.markdown("---")
-            st.markdown("#### 🛒 Sevk Sepeti (Kamera + Manuel Seçimler)")
+            st.markdown("#### 🛒 Sevk Sepeti")
 
             if not sepet_df.empty:
-                st.success(f"🛒 **Toplam Sepet:** {len(sepet_df)} Top  |  **{float(sepet_df['metre'].sum()):.2f} mt**  |  **{float(sepet_df['kg'].sum()):.2f} kg**  |  👤 **Sevk Eden:** {AKTIF_KULLANICI}")
+                st.success(f"🛒 **Seçilen:** {len(sepet_df)} Top  |  **{float(sepet_df['metre'].sum()):.2f} mt**  |  **{float(sepet_df['kg'].sum()):.2f} kg**")
                 st.dataframe(pd.DataFrame({
-                    "ID": pd.to_numeric(sepet_df["id"]).astype(int),
-                    "Barkod": sepet_df["barkod_temiz"].replace("", "-"),
-                    "Kalite": sepet_df["kalite_ad"],
-                    "Renk No": sepet_df["renk_no"],
                     "Metre (mt)": sepet_df["metre"],
-                    "Kilo (kg)": sepet_df["kg"],
+                    "Kalite": sepet_df["kalite_ad"],
+                    "Renk": sepet_df["renk_no"] + (" " + sepet_df["renk_adi"]).where(sepet_df["renk_adi"] != "", ""),
+                    "Barkod": sepet_df["barkod_temiz"].replace("", "-"),
                 }), use_container_width=True, hide_index=True)
 
                 if st.button("🧹 Sepeti Temizle", use_container_width=True, key="btn_sepet_temizle"):
@@ -2021,7 +2185,7 @@ elif aktif_sekme == SEKMELER[2]:
                         del st.session_state["svk_aktif_filtre"]
                     st.rerun()
             else:
-                st.info("Sepet şu an boş. Yukarıdan kamera ile barkod okutabilir veya listeden top seçebilirsiniz.")
+                st.info("Sepet boş. Yukarıdaki listeden kutucuklara dokunarak topları seçin.")
 
             parca_kesim = st.checkbox("Tek toptan parça kesilecek")
             kesilecek_mt = 0.0
@@ -2190,7 +2354,7 @@ elif aktif_sekme == SEKMELER[3]:
                 musteri_adres_secili, musteri_tel_secili = musteri_tam_adres_bul(df_musteriler, firma_adi_secili)
 
                 st.markdown("---")
-                st.markdown(f"#### 📋 Fiş #{sec_fis_no} — {firma_adi_secili} ({tarih_secili})")
+                st.markdown(f"#### 📋 Fiş #{sec_fis_no} — **{firma_adi_secili}** ({tarih_secili})")
                 st.caption(f"👤 **Sevk Eden:** {sevk_eden_secili}  |  🕒 **İşlem Zamanı:** {zaman_secili}")
 
                 y_col1, y_col2 = st.columns(2)
@@ -2348,6 +2512,59 @@ elif aktif_sekme == SEKMELER[4]:
 
 # === SEKME 6: ÖZET, KARTELA, MÜŞTERİLER & KULLANICI YÖNETİMİ ===
 elif aktif_sekme == SEKMELER[5]:
+    # --- MÜŞTERİYE GÖNDERİLEBİLİR ÜRÜN & RENK BAZLI HAZIR STOK LİSTESİ ---
+    st.subheader("🖼️ Müşteriye Gönderilecek Hazır Stok Listesi (Ürün & Renk Bazlı)")
+    if not df_toplar.empty:
+        dep_stok = df_toplar[df_toplar["durum"] == "Depoda"].copy()
+        dep_stok["renk_no"] = dep_stok["renk_no"].astype(str).str.strip()
+        dep_stok["metre_num"] = dep_stok["metre"].apply(sayi_temizle)
+        dep_stok["kg_num"] = dep_stok["kg"].apply(sayi_temizle)
+
+        k_map_ozet = df_kartela.copy()
+        k_map_ozet["renk_no"] = k_map_ozet["renk_no"].astype(str).str.strip()
+        dep_stok = dep_stok.merge(k_map_ozet[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
+        dep_stok["kalite_ad"] = dep_stok["kalite_ad"].fillna("Diğer Kumaşlar")
+        dep_stok["renk_adi"] = dep_stok["renk_adi"].fillna("")
+
+        hazir_stok_ozet = (
+            dep_stok.groupby(["kalite_ad", "renk_no", "renk_adi"], as_index=False)
+            .agg(Top=("id", "count"), Metre=("metre_num", "sum"), Kg=("kg_num", "sum"))
+            .sort_values(["kalite_ad", "Metre"], ascending=[True, False])
+            .reset_index(drop=True)
+        )
+
+        if hazir_stok_ozet.empty:
+            st.info("Depoda şu an hazır stok bulunmuyor.")
+        else:
+            kalite_secenekleri_katalog = sorted(hazir_stok_ozet["kalite_ad"].unique().tolist())
+            secilen_katalog_kaliteler = st.multiselect(
+                "Görsele dahil edilecek kumaş kaliteleri (Tümü seçili gelir)",
+                options=kalite_secenekleri_katalog,
+                default=kalite_secenekleri_katalog,
+                key="katalog_kalite_filtre"
+            )
+            filtreli_katalog_df = hazir_stok_ozet[hazir_stok_ozet["kalite_ad"].isin(secilen_katalog_kaliteler)].copy()
+
+            if filtreli_katalog_df.empty:
+                st.warning("En az bir kumaş kalitesi seçin.")
+            else:
+                stok_png_bytes = stok_katalog_gorseli_olustur(filtreli_katalog_df)
+                tarih_dosya = datetime.now().strftime("%Y%m%d")
+                stok_png_adi = f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png"
+
+                kg_c1, kg_c2 = st.columns([1.2, 1])
+                with kg_c1:
+                    st.image(stok_png_bytes, caption="Müşteriye gönderilecek tek görsel stok kartelası", use_container_width=True)
+                with kg_c2:
+                    st.markdown("**Hızlı Paylaşım**")
+                    st.write("Bu görsel depodaki güncel metreleri kumaş ve renk bazında özetler; tek dokunuşla müşteriye WhatsApp'tan atabilirsiniz.")
+                    st.download_button("📥 Stok Görselini İndir (PNG)", stok_png_bytes, stok_png_adi, "image/png", type="primary", use_container_width=True, key="btn_stok_png_indir")
+                    st.markdown("")
+                    whatsapp_gorsel_gonder_butonu_ciz(stok_png_bytes, stok_png_adi, "📲 WhatsApp'tan Görsel Gönder", "stok_katalog_wa")
+    else:
+        st.info("Henüz stok kaydı bulunmuyor.")
+
+    st.markdown("---")
     c1, c2 = st.columns([1, 2])
     with c1:
         st.subheader("Yeni Kartela Kartı")
