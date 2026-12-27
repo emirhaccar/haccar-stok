@@ -1,11 +1,15 @@
 import streamlit as st
 import pandas as pd
 from datetime import datetime
+import hashlib
 
 from config_db import (
     ws_toplar,
+    ws_musteriler,
     TOPLAR_KOLONLARI,
+    MUSTERI_KOLONLARI,
     KATALOG_GIRIS_KOLONLARI,
+    kolonlari_tamamla,
     toplar_baslik_kontrol,
     onbellegi_temizle,
 )
@@ -16,6 +20,7 @@ from utils import (
     tr_kucuk,
     metin_hucre_temizle,
     barkod_temizle,
+    telefon_sadece_rakam,
 )
 from pdf_service import (
     stok_katalog_gorseli_olustur,
@@ -24,13 +29,128 @@ from pdf_service import (
 )
 
 
-def render_stok_yonetimi(df_kartela, df_toplar, df_katalog_giris, aktif_kullanici, admin_mi):
+def admin_sifre_hashle(sifre_ham):
+    temiz = metin_hucre_temizle(sifre_ham)
+    return "sha256:" + hashlib.sha256(("HCR_SALT_2026_" + temiz).encode("utf-8")).hexdigest()
+
+
+def musteri_portal_yetki_guncelle(firma_adi, telefon, yeni_durum, yeni_sifre_ham=None):
+    kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+    tum_m = ws_musteriler.get_all_values()
+    if len(tum_m) <= 1:
+        return False
+
+    baslik = tum_m[0]
+    f_idx = baslik.index("firma_adi")
+    t_idx = baslik.index("telefon")
+    s_idx = baslik.index("portal_sifre")
+    d_idx = baslik.index("portal_durum")
+
+    hedef_f = tr_kucuk(metin_hucre_temizle(firma_adi))
+    hedef_t = telefon_sadece_rakam(telefon)
+
+    for r_i, row in enumerate(tum_m[1:], start=2):
+        r_f = tr_kucuk(metin_hucre_temizle(row[f_idx])) if len(row) > f_idx else ""
+        r_t = telefon_sadece_rakam(row[t_idx]) if len(row) > t_idx else ""
+        if r_f == hedef_f and (not hedef_t or r_t == hedef_t):
+            ws_musteriler.update_cell(r_i, d_idx + 1, metin_hucre_temizle(yeni_durum))
+            if yeni_sifre_ham is not None:
+                deger = admin_sifre_hashle(yeni_sifre_ham) if metin_hucre_temizle(yeni_sifre_ham) else ""
+                ws_musteriler.update_cell(r_i, s_idx + 1, deger)
+            return True
+    return False
+
+
+def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
-    with st.expander("🔗 Müşteri Canlı Stok Kataloğu Linki & Giriş Raporu", expanded=False):
-        st.markdown("**Müşteriye Gönderilecek Canlı Stok Kataloğu Linki**")
-        st.caption("Kataloğa yalnızca kayıtlı müşterileriniz (telefon + şirket adı + kendi oluşturdukları şifre) girebilir.")
+    with st.expander("🔐 Müşteri Canlı Stok Kataloğu Onay & Erişim Yönetimi", expanded=False):
+        st.markdown("**1. Müşteriye Gönderilecek Katalog Linki**")
+        st.caption("Müşteriler bu linkten şifre ile başvuru yapar; yalnızca Admin onayladığı firmalar stokları görebilir.")
         musteri_katalog_link_paylas_ciz()
+
+        if admin_mi and not df_musteriler.empty:
+            st.markdown("---")
+            st.markdown("**2. Müşteri Erişim Onayları & Yetki Kontrolü**")
+            mus_df = df_musteriler.copy()
+            if "portal_durum" not in mus_df.columns:
+                mus_df["portal_durum"] = ""
+            if "portal_sifre" not in mus_df.columns:
+                mus_df["portal_sifre"] = ""
+
+            mus_df["firma_temiz"] = mus_df["firma_adi"].fillna("").astype(str).str.strip()
+            mus_df["tel_temiz"] = mus_df["telefon"].fillna("").astype(str).str.strip()
+            mus_df["durum_temiz"] = mus_df["portal_durum"].fillna("").astype(str).str.strip()
+            mus_df = mus_df[mus_df["firma_temiz"] != ""].reset_index(drop=True)
+
+            bekleyenler = mus_df[mus_df["durum_temiz"] == "Onay Bekliyor"].reset_index(drop=True)
+            onaylilar = mus_df[mus_df["durum_temiz"] == "Onaylı"].reset_index(drop=True)
+
+            if not bekleyenler.empty:
+                st.warning(f"⏳ **Onay Bekleyen {len(bekleyenler)} Müşteri Talebi Var!**")
+                for b_i, b_row in bekleyenler.iterrows():
+                    bc1, bc2, bc3 = st.columns([2.5, 1, 1])
+                    with bc1:
+                        st.write(f"🏢 **{b_row['firma_temiz']}**  |  📞 {b_row['tel_temiz']}")
+                    with bc2:
+                        if st.button("✅ Onayla", type="primary", use_container_width=True, key=f"btn_mus_onayla_{b_i}"):
+                            musteri_portal_yetki_guncelle(b_row["firma_temiz"], b_row["tel_temiz"], "Onaylı")
+                            onbellegi_temizle()
+                            st.session_state["basari_mesaji"] = f"✅ **{b_row['firma_temiz']}** katalog erişimi onaylandı!"
+                            st.rerun()
+                    with bc3:
+                        if st.button("❌ Reddet", use_container_width=True, key=f"btn_mus_reddet_{b_i}"):
+                            musteri_portal_yetki_guncelle(b_row["firma_temiz"], b_row["tel_temiz"], "Engelli", "")
+                            onbellegi_temizle()
+                            st.session_state["basari_mesaji"] = f"❌ **{b_row['firma_temiz']}** talebi reddedildi."
+                            st.rerun()
+                st.markdown("")
+
+            # Herhangi bir müşteriye manuel yetki / şifre tanımlama veya erişimi kesme
+            secenek_listesi = [
+                f"{r['firma_temiz']} ({r['tel_temiz']}) — [{r['durum_temiz'] if r['durum_temiz'] else 'Yetkisiz'}]"
+                for _, r in mus_df.iterrows()
+            ]
+            sec_m_idx = st.selectbox(
+                "Müşteri Seçerek Erişim Durumunu / Şifresini Yönetin",
+                options=range(len(secenek_listesi)),
+                format_func=lambda i: secenek_listesi[i],
+                key="admin_portal_mus_sec"
+            )
+            sec_m = mus_df.iloc[sec_m_idx]
+            mc_s1, mc_s2, mc_s3 = st.columns([1.6, 1, 1])
+            with mc_s1:
+                manuel_yeni_sifre = st.text_input(
+                    "Yeni Şifre Tanımla / Sıfırla (Opsiyonel)",
+                    placeholder="Boş bırakırsanız mevcut şifre korunur...",
+                    key="admin_portal_yeni_sifre"
+                )
+            with mc_s2:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("✅ Onaylı Yap / Kaydet", type="primary", use_container_width=True, key="btn_admin_mus_onayli_yap"):
+                    yeni_s = manuel_yeni_sifre.strip() if manuel_yeni_sifre.strip() else None
+                    musteri_portal_yetki_guncelle(sec_m["firma_temiz"], sec_m["tel_temiz"], "Onaylı", yeni_s)
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = f"✅ **{sec_m['firma_temiz']}** onaylı müşteri olarak güncellendi!"
+                    st.rerun()
+            with mc_s3:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("⛔ Erişimi Kapat", use_container_width=True, key="btn_admin_mus_kapat"):
+                    musteri_portal_yetki_guncelle(sec_m["firma_temiz"], sec_m["tel_temiz"], "Engelli", "")
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = f"⛔ **{sec_m['firma_temiz']}** katalog erişimi kapatıldı!"
+                    st.rerun()
+
+            if not onaylilar.empty:
+                with st.expander(f"🟢 Onaylı Katalog Müşterileri ({len(onaylilar)} Firma)", expanded=False):
+                    st.dataframe(
+                        onaylilar[["firma_temiz", "tel_temiz"]].rename(columns={
+                            "firma_temiz": "Firma Adı",
+                            "tel_temiz": "Telefon"
+                        }),
+                        use_container_width=True,
+                        hide_index=True
+                    )
 
         st.markdown("---")
         st.markdown("**📊 Müşteri Katalog Giriş Raporu**")
@@ -183,7 +303,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_katalog_giris, aktif_kullanic
                     st.session_state["basari_mesaji"] = f"✅ **{m_kartela}** ({m_mt:.2f} mt) **{aktif_kullanici}** tarafından stoğa eklendi!"
                     st.rerun()
 
-    # Depodaki topları ortak hazırlama (Kartela/Numune Düşümü ve Toplu Silme için)
+    # Depodaki topları ortak hazırlama
     depoda_hazir_df = pd.DataFrame()
     if not df_toplar.empty:
         tmp_dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
