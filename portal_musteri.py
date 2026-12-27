@@ -3,6 +3,7 @@ import streamlit.components.v1 as components
 import pandas as pd
 import hashlib
 import json
+import re
 import urllib.parse
 
 from config_db import (
@@ -20,10 +21,23 @@ from utils import (
     sayi_temizle,
     tr_kucuk,
     metin_hucre_temizle,
-    telefon_sadece_rakam,
-    telefon_whatsapp_formatla,
 )
 from pdf_service import sabit_logo_yol_getir
+
+
+def _tel_sadece_rakam(tel_raw):
+    return re.sub(r"\D", "", str(tel_raw or ""))
+
+
+def _tel_whatsapp_format(tel_raw):
+    rakamlar = _tel_sadece_rakam(tel_raw)
+    if not rakamlar:
+        return ""
+    if rakamlar.startswith("0") and len(rakamlar) == 11:
+        return "9" + rakamlar
+    if len(rakamlar) == 10 and rakamlar.startswith("5"):
+        return "90" + rakamlar
+    return rakamlar
 
 
 def sifre_ozetle(sifre_ham):
@@ -62,14 +76,13 @@ def katalog_giris_kaydet(firma_girilen, tel_girilen, durum_metni):
 def musteri_kayit_bul(df_musteriler, girilen_firma, girilen_tel):
     if df_musteriler.empty:
         return None
-    tel_hedef = telefon_sadece_rakam(girilen_tel)
+    tel_hedef = _tel_sadece_rakam(girilen_tel)
     firma_hedef = tr_kucuk(metin_hucre_temizle(girilen_firma))
     if len(tel_hedef) < 10:
         return None
 
-    # 1. Öncelik: Hem telefon hem firma eşleşmesi
     for idx, row in df_musteriler.iterrows():
-        kayitli_tel = telefon_sadece_rakam(row.get("telefon", ""))
+        kayitli_tel = _tel_sadece_rakam(row.get("telefon", ""))
         kayitli_firma = tr_kucuk(metin_hucre_temizle(row.get("firma_adi", "")))
         if not kayitli_tel:
             continue
@@ -84,9 +97,8 @@ def musteri_kayit_bul(df_musteriler, girilen_firma, girilen_tel):
                 "portal_durum": metin_hucre_temizle(row.get("portal_durum", "")),
             }
 
-    # 2. Öncelik: Sadece telefon eşleşmesi
     for idx, row in df_musteriler.iterrows():
-        kayitli_tel = telefon_sadece_rakam(row.get("telefon", ""))
+        kayitli_tel = _tel_sadece_rakam(row.get("telefon", ""))
         if not kayitli_tel:
             continue
         tel_uyumlu = (kayitli_tel == tel_hedef) or (kayitli_tel.endswith(tel_hedef) and len(tel_hedef) >= 10) or (tel_hedef.endswith(kayitli_tel) and len(kayitli_tel) >= 10)
@@ -122,7 +134,7 @@ def musteri_onay_basvurusu_kaydet(mevcut_kayit, firma_girilen, tel_girilen, sifr
 
 
 def whatsapp_iletisim_butonu_ciz(mesaj_metni, hedef_tel_raw="", buton_etiketi="📲 WhatsApp ile İletişime Geç", key_suffix="wa_iletisim"):
-    wa_numara = telefon_whatsapp_formatla(hedef_tel_raw)
+    wa_numara = _tel_whatsapp_format(hedef_tel_raw)
     encoded_text = urllib.parse.quote(mesaj_metni)
     if wa_numara:
         wa_url = f"https://wa.me/{wa_numara}?text={encoded_text}"
@@ -187,7 +199,7 @@ def musteri_katalog_portali_ciz():
                     t_temiz = metin_hucre_temizle(m_tel)
                     s_temiz = metin_hucre_temizle(m_sifre)
 
-                    if len(f_temiz) < 2 or len(telefon_sadece_rakam(t_temiz)) < 10 or len(s_temiz) < 4:
+                    if len(f_temiz) < 2 or len(_tel_sadece_rakam(t_temiz)) < 10 or len(s_temiz) < 4:
                         st.error("Lütfen geçerli bir Şirket Adı, 10 haneli Telefon Numarası ve en az 4 karakterli bir Şifre girin.")
                     else:
                         kayit = musteri_kayit_bul(df_musteriler, f_temiz, t_temiz)
@@ -219,7 +231,6 @@ def musteri_katalog_portali_ciz():
                             st.warning(f"⏳ **{kayit['firma_adi']}** için erişim talebiniz alınmış durumda ve **Haccar Tekstil onayı bekliyor**. Onaylandığında aynı şifrenizle giriş yapabilirsiniz.")
 
                         else:
-                            # İlk kez başvuran veya henüz şifre/onay süreci başlamamış müşteri
                             musteri_onay_basvurusu_kaydet(kayit, f_temiz, t_temiz, s_temiz)
                             onbellegi_temizle()
                             etiket_ad = kayit["firma_adi"] if kayit else f_temiz
