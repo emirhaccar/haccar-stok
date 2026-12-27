@@ -410,10 +410,6 @@ def akilli_firma_benzerlik_skoru(girilen_firma, kayit_firma):
     return max(skorlar)
 
 def akilli_cari_dogrula(df_musteriler, girilen_firma, girilen_tel):
-    """
-    ZORUNLU ÇİFT DOĞRULAMA + ŞİFRE KONTROLÜ:
-    Dönüş: (dogrulandi_mi, eslesen_cari_adi, kayitli_portal_sifre, mesaj)
-    """
     if df_musteriler.empty:
         return False, "", "", "Sistemde kayıtlı müşteri listesi bulunamadı."
 
@@ -494,12 +490,10 @@ def musteri_katalog_portali_ciz():
     </div>
     """, unsafe_allow_html=True)
 
-    # Zorunlu Kayıtlı Müşteri + Telefon + Şifre Doğrulaması
     if not st.session_state.get("portal_giris_tamam"):
         c_sol, c_orta, c_sag = st.columns([0.5, 2, 0.5])
         with c_orta:
             with st.container(border=True):
-                # ADIM 2: Cari doğrulandı, ilk kez şifre oluşturma ekranı
                 if st.session_state.get("portal_sifre_olustur_bekliyor"):
                     bekleyen_cari = st.session_state.get("portal_bekleyen_cari", "")
                     bekleyen_tel = st.session_state.get("portal_bekleyen_tel", "")
@@ -535,7 +529,6 @@ def musteri_katalog_portali_ciz():
                             st.rerun()
                     return
 
-                # ADIM 1: Telefon + Şirket Adı + Şifre Giriş Ekranı
                 st.markdown("#### 🔐 Kayıtlı Müşteri Girişi")
                 st.caption("Kataloğa girmek için kayıtlı **Cep Telefonu Numaranız**, **Şirket İsminiz** ve **Şifreniz** gereklidir. İlk girişinizde şifre alanını boş bırakıp devam edebilirsiniz.")
 
@@ -575,7 +568,6 @@ def musteri_katalog_portali_ciz():
                                     katalog_giris_log_yaz(firma_temiz, tel_temiz, f"⛔ Reddedildi ({sonuc_mesaji[:45]})")
                                     st.error(f"🚫 **Giriş Engellendi:** {sonuc_mesaji}")
                                 else:
-                                    # Cari doğrulandı! Şifresi yoksa şifre oluşturma ekranına yönlendir
                                     if not kayitli_sifre:
                                         st.session_state["portal_sifre_olustur_bekliyor"] = True
                                         st.session_state["portal_bekleyen_cari"] = eslesen_cari_adi
@@ -593,7 +585,6 @@ def musteri_katalog_portali_ciz():
                                         st.error("🚫 **Hatalı Şifre!** Bu firma için daha önce oluşturulmuş şifre uyuşmuyor.")
         return
 
-    # Giriş yapan müşteri üst bilgi barı
     u1, u2, u3 = st.columns([3.2, 1.1, 1.1])
     with u1:
         st.caption(f"👤 Hoş geldiniz, **{st.session_state.get('portal_aktif_firma', '')}** ({st.session_state.get('portal_aktif_tel', '')}) `✓ Doğrulanmış Müşteri`")
@@ -613,7 +604,6 @@ def musteri_katalog_portali_ciz():
             st.session_state.pop("portal_sifre_olustur_bekliyor", None)
             st.rerun()
 
-    # Depodaki hazır stokları kalite + renk bazında hesapla
     if not df_t.empty:
         dep_m = df_t[df_t["durum"].astype(str).str.strip() == "Depoda"].copy()
         dep_m["renk_no"] = dep_m["renk_no"].astype(str).str.strip()
@@ -702,7 +692,6 @@ def musteri_katalog_portali_ciz():
 
     st.info("📞 Sipariş, numune veya termin bilgisi için satış ekibimizle telefon veya WhatsApp üzerinden iletişime geçebilirsiniz.")
 
-# URL'de ?musteri=1 varsa doğrudan Müşteri Kataloğu Portalını aç
 if str(st.query_params.get("musteri", "")).strip().lower() in ("1", "true", "evet", "katalog"):
     musteri_katalog_portali_ciz()
     st.stop()
@@ -2160,7 +2149,6 @@ if "basari_mesaji" in st.session_state:
     st.toast(st.session_state["basari_mesaji"], icon="✅")
     del st.session_state["basari_mesaji"]
 
-# Sadece sevkiyatın yapıldığı sekmede anlık evrak/zarf kutusunu göster; kapatılabilir olsun
 if "son_sevkiyat_wa" in st.session_state:
     wa_bilgi = st.session_state["son_sevkiyat_wa"]
     if wa_bilgi.get("sekme") == aktif_sekme:
@@ -2286,7 +2274,6 @@ if aktif_sekme == SEKMELER[0]:
             }
         )
 
-        # --- ANLIK MÜKERRER FİŞ / BARKOD KONTROLÜ ---
         sistemde_var_olanlar, tablo_tekrarlar, barkodsuz_ayni = mukerrer_fis_kontrol(df_toplar, toplar_edit, b_ad, b_kod)
 
         if sistemde_var_olanlar:
@@ -2537,8 +2524,14 @@ elif aktif_sekme == SEKMELER[1]:
         if df_kartela.empty:
             st.warning("Önce 'Özet, Kartela & Müşteriler' sekmesinden en az bir kartela kartı oluşturun.")
         else:
-            kartela_secenekleri = df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")"
-            m_kartela = st.selectbox("Kalite & Renk Seç", kartela_secenekleri, key="manuel_k")
+            kartela_secenekleri = (df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")").tolist()
+            m_kartela = st.selectbox(
+                "Kalite & Renk Seç *",
+                options=kartela_secenekleri,
+                index=None,
+                placeholder="Lütfen önce kumaş kalitesi ve rengi seçin...",
+                key="manuel_k"
+            )
             mc_b1, mc_b2 = st.columns(2)
             with mc_b1: m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş", key="manuel_b")
             with mc_b2: m_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...", key="manuel_barkod")
@@ -2552,7 +2545,9 @@ elif aktif_sekme == SEKMELER[1]:
             if st.button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True, key="btn_manuel_top_ekle"):
                 temiz_m_barkod = barkod_temizle(m_barkod)
                 mevcut_barkodlar = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
-                if m_mt <= 0:
+                if not m_kartela:
+                    st.error("⚠️ Lütfen önce 'Kalite & Renk Seç' kutusundan kumaş ve renk seçin!")
+                elif m_mt <= 0:
                     st.error("Metre 0'dan büyük olmalı.")
                 elif temiz_m_barkod and temiz_m_barkod in mevcut_barkodlar:
                     st.error(f"❌ **{temiz_m_barkod}** barkodlu top sistemde zaten kayıtlı! Mükerrer top eklenemez.")
@@ -2567,7 +2562,7 @@ elif aktif_sekme == SEKMELER[1]:
                         m_raf.strip(), m_konum_notu.strip()
                     ], value_input_option="USER_ENTERED")
                     onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) **{AKTIF_KULLANICI}** tarafından stoğa eklendi!"
+                    st.session_state["basari_mesaji"] = f"✅ **{m_kartela}** ({m_mt:.2f} mt) **{AKTIF_KULLANICI}** tarafından stoğa eklendi!"
                     st.rerun()
 
     if df_toplar.empty:
@@ -2609,30 +2604,34 @@ elif aktif_sekme == SEKMELER[1]:
                 df_tam["barkod"].apply(lambda x: rq in tr_kucuk(x)) |
                 df_tam["renk_no"].apply(lambda x: rq in tr_kucuk(x))
             )
-        gorunen_df = df_tam[maske].copy()
+        gorunen_df = df_tam[maske].reset_index(drop=True)
 
         m1, m2, m3 = st.columns(3)
         m1.metric("Listelenen Top", f"{len(gorunen_df)} Top")
         m2.metric("Toplam Metre", f"{float(gorunen_df['metre'].sum()):.2f} mt")
         m3.metric("Toplam Kilo", f"{float(gorunen_df['kg'].sum()):.2f} kg")
 
-        duzenlenecek_kolonlar = ["id", "raf_no", "konum_notu", "barkod", "kalite_ad", "renk_no", "renk_adi", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "ekleyen", "ekleme_tarihi"]
+        duzenlenecek_kolonlar = [
+            "kalite_ad", "renk_adi", "renk_no", "metre",
+            "boyahane", "boyahane_kodu", "raf_no", "konum_notu",
+            "kg", "barkod", "durum", "id", "ekleyen", "ekleme_tarihi"
+        ]
         duzenlenen = st.data_editor(
             gorunen_df[duzenlenecek_kolonlar], num_rows="dynamic" if ADMIN_MI else "fixed", use_container_width=True, hide_index=True,
             disabled=["id", "kalite_ad", "renk_adi", "ekleyen", "ekleme_tarihi"],
             column_config={
-                "id": st.column_config.NumberColumn("Top ID", format="%d"),
-                "raf_no": st.column_config.TextColumn("🗄️ Raf No"),
-                "konum_notu": st.column_config.TextColumn("🪵 Palet / Konum Notu"),
-                "barkod": st.column_config.TextColumn("Barkod No"),
                 "kalite_ad": st.column_config.TextColumn("Kalite Adı"),
-                "renk_no": st.column_config.SelectboxColumn("Renk No", options=df_k_map["renk_no"].tolist() if not df_k_map.empty else None),
                 "renk_adi": st.column_config.TextColumn("Renk Adı"),
+                "renk_no": st.column_config.SelectboxColumn("Renk No", options=df_k_map["renk_no"].tolist() if not df_k_map.empty else None),
+                "metre": st.column_config.NumberColumn("Metre (mt)", min_value=0.0, step=0.1, format="%.2f"),
                 "boyahane": st.column_config.TextColumn("Boyahane"),
                 "boyahane_kodu": st.column_config.TextColumn("Boyahane Kodu"),
-                "metre": st.column_config.NumberColumn("Metre (mt)", min_value=0.0, step=0.1, format="%.2f"),
+                "raf_no": st.column_config.TextColumn("🗄️ Raf No"),
+                "konum_notu": st.column_config.TextColumn("🪵 Palet / Konum Notu"),
                 "kg": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
+                "barkod": st.column_config.TextColumn("Barkod No"),
                 "durum": st.column_config.SelectboxColumn("Durum", options=["Depoda", "Sevk Edildi"], default="Depoda"),
+                "id": st.column_config.NumberColumn("Top ID", format="%d"),
                 "ekleyen": st.column_config.TextColumn("Giriş Yapan"),
                 "ekleme_tarihi": st.column_config.TextColumn("Giriş Zamanı"),
             },
