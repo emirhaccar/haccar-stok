@@ -270,7 +270,7 @@ if ADMIN_MI and aktif_sekme == "📈 Yönetim Özeti":
 elif aktif_sekme == "📸 Boyahane Fişi Yükle":
     render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI, aktif_sekme)
 elif aktif_sekme == "📦 Stok Yönetimi":
-    render_stok_yonetimi(df_kartela, df_toplar, df_katalog_giris, AKTIF_KULLANICI, ADMIN_MI)
+    render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, AKTIF_KULLANICI, ADMIN_MI)
 elif aktif_sekme == "🚚 Sevkiyat Yap":
     render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI, aktif_sekme)
 elif aktif_sekme == "📄 Çeki Listesi":
