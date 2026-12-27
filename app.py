@@ -641,7 +641,7 @@ def kamera_barkod_tarayici_ciz():
     """
     components.html(html_kod, height=285)
 
-# --- 3. PDF OLUŞTURUCULAR (A5, A4 & DL ZARF ŞABLONU) ---
+# --- 3. PDF OLUŞTURUCULAR (A5, A4 & C6 ZARF ŞABLONU) ---
 @st.cache_resource
 def font_hazirla():
     font_yolu = "DejaVuSans.ttf"
@@ -707,20 +707,20 @@ def sabit_logo_stream_getir():
     except Exception:
         return None
 
-def sigan_hucre_yaz(pdf, font_adi, genislik, yukseklik, metin, hiza="L", border=0, baz_boyut=6.8, min_boyut=3.5, stil="", fill=False):
+def sigan_hucre_yaz(pdf, font_adi, genislik, yukseklik, metin, hiza="L", border=0, baz_boyut=6.8, min_boyut=3.2, stil="", fill=False):
     s = str(metin)
     boyut = baz_boyut
     pdf.set_font(font_adi, stil, boyut)
-    hedef_genislik = genislik - 0.8
+    hedef_genislik = genislik - 0.6
     while boyut > min_boyut and pdf.get_string_width(s) > hedef_genislik:
         boyut -= 0.25
         pdf.set_font(font_adi, stil, boyut)
     pdf.cell(genislik, yukseklik, s, border=border, align=hiza, fill=fill)
 
 def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayisi, fis_no=""):
-    """Küçük mektup zarfı (DL: 220mm x 110mm, Yatay) nakliyeci / ambar zarf şablonu."""
+    """C6 standart mektup zarfı (162mm x 114mm, Yatay) nakliyeci / ambar zarf şablonu."""
     font_path = font_hazirla()
-    pdf = FPDF(orientation="L", unit="mm", format=(110, 220))
+    pdf = FPDF(orientation="L", unit="mm", format=(114, 162))
     pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
@@ -735,27 +735,27 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
         tr_temizle = lambda s: str(s).translate(tr_map)
 
     # 1. SOL ÜST: Ambar Adı (varsa Ambar Adı, yoksa HACCAR TEKSTİL)
-    pdf.set_xy(12, 10)
+    pdf.set_xy(9, 9)
     ambar_temiz = str(ambar_adi or "").strip()
     if ambar_temiz:
-        pdf.set_font(font_adi, "B", 13)
-        pdf.multi_cell(92, 6.2, tr_temizle(ambar_temiz.upper()), align="L")
+        pdf.set_font(font_adi, "B", 11.5)
+        pdf.multi_cell(72, 5.4, tr_temizle(ambar_temiz.upper()), align="L")
         if fis_no:
-            pdf.set_x(12)
-            pdf.set_font(font_adi, "", 8.5)
-            pdf.cell(92, 4.5, tr_temizle(f"Fiş No: {fis_no}"), align="L", ln=True)
+            pdf.set_x(9)
+            pdf.set_font(font_adi, "", 8.0)
+            pdf.cell(72, 4.2, tr_temizle(f"Fiş No: {fis_no}"), align="L", ln=True)
     else:
-        pdf.set_font(font_adi, "B", 11)
-        pdf.cell(92, 5.5, tr_temizle("HACCAR TEKSTİL"), align="L", ln=True)
+        pdf.set_font(font_adi, "B", 10.5)
+        pdf.cell(72, 5.0, tr_temizle("HACCAR TEKSTİL"), align="L", ln=True)
         if fis_no:
-            pdf.set_x(12)
-            pdf.set_font(font_adi, "", 8.5)
-            pdf.cell(92, 4.5, tr_temizle(f"Fiş No: {fis_no}"), align="L", ln=True)
+            pdf.set_x(9)
+            pdf.set_font(font_adi, "", 8.0)
+            pdf.cell(72, 4.2, tr_temizle(f"Fiş No: {fis_no}"), align="L", ln=True)
 
-    # 2. SAĞ ORTA: Alıcı Firma, Adres ve Telefon
-    pdf.set_xy(108, 36)
-    pdf.set_font(font_adi, "B", 10.5)
-    pdf.multi_cell(100, 5.2, tr_temizle(str(firma_adi or "").strip().upper()), align="L")
+    # 2. SAĞ ORTA: Alıcı Firma, Adres ve Telefon (162mm genişliğe göre sağ yarım)
+    pdf.set_xy(74, 38)
+    pdf.set_font(font_adi, "B", 9.8)
+    pdf.multi_cell(80, 4.8, tr_temizle(str(firma_adi or "").strip().upper()), align="L")
 
     detay_satirlari = []
     if str(adres_metni or "").strip():
@@ -764,22 +764,22 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
         detay_satirlari.append(f"Tel: {str(telefon_metni).strip()}")
 
     if detay_satirlari:
-        pdf.set_x(108)
-        pdf.set_font(font_adi, "", 9.2)
-        pdf.multi_cell(100, 4.8, tr_temizle("\n".join(detay_satirlari)), align="L")
+        pdf.set_x(74)
+        pdf.set_font(font_adi, "", 8.6)
+        pdf.multi_cell(80, 4.4, tr_temizle("\n".join(detay_satirlari)), align="L")
 
-    # 3. ORTA ALT: Top Sayısı
-    kutu_w = 76
-    kutu_x = (220 - kutu_w) / 2
+    # 3. ORTA ALT: Top Sayısı (162mm x 114mm alt orta)
+    kutu_w = 68
+    kutu_x = (162 - kutu_w) / 2
     pdf.set_draw_color(60, 60, 60)
     pdf.set_line_width(0.4)
-    pdf.set_xy(kutu_x, 90)
-    pdf.set_font(font_adi, "B", 13)
-    pdf.cell(kutu_w, 10, tr_temizle(f"TOPLAM: {int(top_sayisi)} TOP"), border=1, align="C")
+    pdf.set_xy(kutu_x, 94)
+    pdf.set_font(font_adi, "B", 12)
+    pdf.cell(kutu_w, 9.5, tr_temizle(f"TOPLAM: {int(top_sayisi)} TOP"), border=1, align="C")
 
     return bytes(pdf.output())
 
-def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, etiket="✉️ Zarf Yazdır", key_suffix="zarf"):
+def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, etiket="✉️ Zarf Yazdır (C6)", key_suffix="zarf"):
     b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
     guvenli_dosya = json.dumps(dosya_adi)
     html_kod = f"""
@@ -802,11 +802,12 @@ def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, etiket="✉️ Zarf Yazdır", k
     components.html(html_kod, height=44)
 
 def ceki_kayitlari_olustur(kalemler_df):
-    """Aynı kumaş + renk grubunu tek başlık altında toplar, altında sadece No | Mt | Kg satırları oluşturur."""
+    """Aynı kumaş + renk grubunu tek başlık altında toplar, altında No | Barkod | Mt | Kg satırları oluşturur."""
     calisma_df = kalemler_df.copy()
     calisma_df["_kalite"] = calisma_df["Kalite Adı"].astype(str).str.strip()
     calisma_df["_renk_no"] = calisma_df["Renk No"].astype(str).str.strip()
     calisma_df["_renk_adi"] = calisma_df["Renk Adı"].astype(str).str.strip() if "Renk Adı" in calisma_df.columns else ""
+    calisma_df["_barkod"] = calisma_df["Barkod"].apply(barkod_temizle) if "Barkod" in calisma_df.columns else ""
     calisma_df["_mt"] = pd.to_numeric(calisma_df["Metre (mt)"], errors="coerce").fillna(0.0)
     calisma_df["_kg"] = pd.to_numeric(calisma_df["Kilo (kg)"], errors="coerce").fillna(0.0)
 
@@ -822,9 +823,11 @@ def ceki_kayitlari_olustur(kalemler_df):
         })
         for _, row in grp.iterrows():
             global_top_sayaci += 1
+            b_kod = row["_barkod"] if row["_barkod"] else "-"
             kayitlar.append({
                 "tip": "top",
                 "no": str(global_top_sayaci),
+                "barkod": b_kod,
                 "mt": f"{row['_mt']:.2f}",
                 "kg": f"{row['_kg']:.2f}",
             })
@@ -838,7 +841,7 @@ def ceki_kayitlari_olustur(kalemler_df):
     return kayitlar, global_top_sayaci
 
 def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
-    """A5 (148 x 210 mm) maksimum yoğunluklu sadeleştirilmiş 4 sütun bloklu çeki listesi."""
+    """A5 (148 x 210 mm) maksimum yoğunluklu, barkodlu 3 sütun bloklu çeki listesi."""
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A5")
     pdf.set_auto_page_break(auto=False)
@@ -875,35 +878,35 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
         pdf.set_font(font_adi, "B", 7.8)
         pdf.cell(140, 4.8, tr_temizle(f"Müşteri / Firma: {firma}"), border="B", ln=True)
 
-        # Üst referans şeridi (Başlık alanları)
+        # Üst referans şeridi
         pdf.set_xy(4, 20.6)
-        pdf.set_font(font_adi, "I" if font_adi == "Helvetica" else "", 6.0)
+        pdf.set_font(font_adi, "I" if font_adi == "Helvetica" else "", 5.9)
         pdf.set_text_color(95, 95, 95)
-        pdf.cell(140, 3.6, tr_temizle("No  |  Kumaş Adı  |  Renk  |  Metre (mt)  |  Kilo (kg)"), ln=True, align="L")
+        pdf.cell(140, 3.6, tr_temizle("No  |  Barkod  |  Kumaş Adı  |  Renk  |  Metre (mt)  |  Kilo (kg)"), ln=True, align="L")
         pdf.set_text_color(0, 0, 0)
 
     antet_ciz()
 
-    # 4 paralel sütun bloğu: Her blok 33 mm genişliğinde (No: 6.5, Mt: 13.5, Kg: 13.0)
-    blok_x_koordinatlari = [4.0, 39.5, 75.0, 110.5]
-    kolon_genislikleri = [6.5, 13.5, 13.0]
+    # 3 paralel sütun bloğu: Her blok 45.5 mm genişliğinde (No: 5.5, Barkod: 17.0, Mt: 12.0, Kg: 11.0)
+    blok_x_koordinatlari = [4.0, 51.25, 98.5]
+    kolon_genislikleri = [5.5, 17.0, 12.0, 11.0]
     blok_toplam_w = sum(kolon_genislikleri)
-    kolon_basliklari = ["No", "Mt", "Kg"]
-    kolon_hizalari = ["C", "R", "R"]
+    kolon_basliklari = ["No", "Barkod", "Mt", "Kg"]
+    kolon_hizalari = ["C", "C", "R", "R"]
     satir_yuksekligi = 4.35
     baslik_yuksekligi = 4.6
-    blok_satir_kapasitesi = 33  # 4 blok x 33 satır = Tek A5 sayfasına 132 satır (~115+ top)!
+    blok_satir_kapasitesi = 33  # 3 blok x 33 satır = Tek A5 sayfasına 99 satır
 
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
         pdf.set_draw_color(110, 110, 110)
-        pdf.set_font(font_adi, "B", 6.2)
-        for i in range(3):
+        pdf.set_font(font_adi, "B", 6.0)
+        for i in range(4):
             pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border="TB", align=kolon_hizalari[i])
 
     kayitlar, toplam_top = ceki_kayitlari_olustur(kalemler_df)
     toplam_satir_adedi = len(kayitlar)
-    sayfa_basi_kapasite = blok_satir_kapasitesi * 4
+    sayfa_basi_kapasite = blok_satir_kapasitesi * 3
     tablo_ust_y = 24.8
     son_y = tablo_ust_y + baslik_yuksekligi
 
@@ -914,7 +917,7 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
 
         sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
         dilim_adedi = len(sayfa_dilimi)
-        gereken_blok = max(1, min(4, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
+        gereken_blok = max(1, min(3, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
         for b_idx in range(gereken_blok):
             blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
 
@@ -931,18 +934,20 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
             if item["tip"] == "grup_baslik":
                 pdf.set_fill_color(232, 236, 242)
                 pdf.set_draw_color(130, 130, 130)
-                sigan_hucre_yaz(pdf, font_adi, blok_toplam_w, satir_yuksekligi, tr_temizle(item["baslik"]), hiza="L", border="TB", baz_boyut=6.1, min_boyut=3.6, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, blok_toplam_w, satir_yuksekligi, tr_temizle(item["baslik"]), hiza="L", border="TB", baz_boyut=6.1, min_boyut=3.5, stil="B", fill=True)
             elif item["tip"] == "top":
                 pdf.set_draw_color(232, 232, 232)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["no"]), hiza="C", border="B", baz_boyut=6.1, min_boyut=3.6)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="B", baz_boyut=6.1, min_boyut=3.6)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="B", baz_boyut=6.1, min_boyut=3.6)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["no"]), hiza="C", border="B", baz_boyut=5.9, min_boyut=3.4)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["barkod"]), hiza="C", border="B", baz_boyut=5.7, min_boyut=3.0)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="B", baz_boyut=5.9, min_boyut=3.4)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[3], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="B", baz_boyut=5.9, min_boyut=3.4)
             else:
                 pdf.set_fill_color(244, 245, 247)
                 pdf.set_draw_color(145, 145, 145)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["etiket"]), hiza="C", border="TB", baz_boyut=5.4, min_boyut=3.3, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=5.8, min_boyut=3.5, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=5.8, min_boyut=3.5, stil="B", fill=True)
+                etiket_w = kolon_genislikleri[0] + kolon_genislikleri[1]
+                sigan_hucre_yaz(pdf, font_adi, etiket_w, satir_yuksekligi, tr_temizle(f"Ara Toplam ({item['etiket']})"), hiza="L", border="TB", baz_boyut=5.4, min_boyut=3.2, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=5.8, min_boyut=3.4, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[3], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=5.8, min_boyut=3.4, stil="B", fill=True)
 
         son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 2.5
 
@@ -969,7 +974,7 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
     return bytes(pdf.output())
 
 def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
-    """A4 (210 x 297 mm) sadeleştirilmiş 5 sütun bloklu yedek çeki listesi."""
+    """A4 (210 x 297 mm) barkodlu 4 sütun bloklu yedek çeki listesi."""
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=False)
@@ -1009,16 +1014,16 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
         pdf.set_xy(6, 28.2)
         pdf.set_font(font_adi, "", 7.2)
         pdf.set_text_color(95, 95, 95)
-        pdf.cell(198, 4.2, tr_temizle("No  |  Kumaş Adı  |  Renk  |  Metre (mt)  |  Kilo (kg)"), ln=True, align="L")
+        pdf.cell(198, 4.2, tr_temizle("No  |  Barkod  |  Kumaş Adı  |  Renk  |  Metre (mt)  |  Kilo (kg)"), ln=True, align="L")
         pdf.set_text_color(0, 0, 0)
 
     antet_ciz()
 
-    blok_x_koordinatlari = [6.0, 46.2, 86.4, 126.6, 166.8]
-    kolon_genislikleri = [7.2, 15.5, 14.5]
+    blok_x_koordinatlari = [6.0, 56.2, 106.4, 156.6]
+    kolon_genislikleri = [6.0, 18.4, 12.0, 11.0]
     blok_toplam_w = sum(kolon_genislikleri)
-    kolon_basliklari = ["No", "Mt", "Kg"]
-    kolon_hizalari = ["C", "R", "R"]
+    kolon_basliklari = ["No", "Barkod", "Mt", "Kg"]
+    kolon_hizalari = ["C", "C", "R", "R"]
     satir_yuksekligi = 5.0
     baslik_yuksekligi = 5.4
     blok_satir_kapasitesi = 42
@@ -1026,13 +1031,13 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
     def blok_basligi_ciz(x_pos, y_pos):
         pdf.set_xy(x_pos, y_pos)
         pdf.set_draw_color(110, 110, 110)
-        pdf.set_font(font_adi, "B", 6.8)
-        for i in range(3):
+        pdf.set_font(font_adi, "B", 6.6)
+        for i in range(4):
             pdf.cell(kolon_genislikleri[i], baslik_yuksekligi, tr_temizle(kolon_basliklari[i]), border="TB", align=kolon_hizalari[i])
 
     kayitlar, toplam_top = ceki_kayitlari_olustur(kalemler_df)
     toplam_satir_adedi = len(kayitlar)
-    sayfa_basi_kapasite = blok_satir_kapasitesi * 5
+    sayfa_basi_kapasite = blok_satir_kapasitesi * 4
     tablo_ust_y = 33.5
     son_y = tablo_ust_y + baslik_yuksekligi
 
@@ -1043,7 +1048,7 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
 
         sayfa_dilimi = kayitlar[sayfa_baslangic: sayfa_baslangic + sayfa_basi_kapasite]
         dilim_adedi = len(sayfa_dilimi)
-        gereken_blok = max(1, min(5, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
+        gereken_blok = max(1, min(4, (dilim_adedi + blok_satir_kapasitesi - 1) // blok_satir_kapasitesi))
         for b_idx in range(gereken_blok):
             blok_basligi_ciz(blok_x_koordinatlari[b_idx], tablo_ust_y)
 
@@ -1060,18 +1065,20 @@ def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
             if item["tip"] == "grup_baslik":
                 pdf.set_fill_color(232, 236, 242)
                 pdf.set_draw_color(130, 130, 130)
-                sigan_hucre_yaz(pdf, font_adi, blok_toplam_w, satir_yuksekligi, tr_temizle(item["baslik"]), hiza="L", border="TB", baz_boyut=6.7, min_boyut=4.0, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, blok_toplam_w, satir_yuksekligi, tr_temizle(item["baslik"]), hiza="L", border="TB", baz_boyut=6.7, min_boyut=3.8, stil="B", fill=True)
             elif item["tip"] == "top":
                 pdf.set_draw_color(232, 232, 232)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["no"]), hiza="C", border="B", baz_boyut=6.7, min_boyut=4.0)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="B", baz_boyut=6.7, min_boyut=4.0)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="B", baz_boyut=6.7, min_boyut=4.0)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["no"]), hiza="C", border="B", baz_boyut=6.5, min_boyut=3.8)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["barkod"]), hiza="C", border="B", baz_boyut=6.2, min_boyut=3.2)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="B", baz_boyut=6.5, min_boyut=3.8)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[3], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="B", baz_boyut=6.5, min_boyut=3.8)
             else:
                 pdf.set_fill_color(244, 245, 247)
                 pdf.set_draw_color(145, 145, 145)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[0], satir_yuksekligi, tr_temizle(item["etiket"]), hiza="C", border="TB", baz_boyut=6.0, min_boyut=3.6, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[1], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=6.5, min_boyut=4.0, stil="B", fill=True)
-                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=6.5, min_boyut=4.0, stil="B", fill=True)
+                etiket_w = kolon_genislikleri[0] + kolon_genislikleri[1]
+                sigan_hucre_yaz(pdf, font_adi, etiket_w, satir_yuksekligi, tr_temizle(f"Ara Toplam ({item['etiket']})"), hiza="L", border="TB", baz_boyut=6.0, min_boyut=3.5, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[2], satir_yuksekligi, tr_temizle(item["mt"]), hiza="R", border="TB", baz_boyut=6.4, min_boyut=3.8, stil="B", fill=True)
+                sigan_hucre_yaz(pdf, font_adi, kolon_genislikleri[3], satir_yuksekligi, tr_temizle(item["kg"]), hiza="R", border="TB", baz_boyut=6.4, min_boyut=3.8, stil="B", fill=True)
 
         son_y = tablo_ust_y + baslik_yuksekligi + (max_satir_bu_sayfada * satir_yuksekligi) + 4
 
@@ -1472,20 +1479,20 @@ if "basari_mesaji" in st.session_state:
 if "son_sevkiyat_wa" in st.session_state:
     wa_bilgi = st.session_state["son_sevkiyat_wa"]
     with st.container(border=True):
-        st.markdown("#### 📲 Sevkiyat Evrakları (Çeki Listesi & Nakliyeci Zarfı)")
+        st.markdown("#### 📲 Sevkiyat Evrakları (Çeki Listesi & C6 Nakliyeci Zarfı)")
         st.write(f"**Fiş No:** {wa_bilgi['fis_no']}  |  **Müşteri:** {wa_bilgi['firma']}  |  **Toplam:** {wa_bilgi['top_sayisi']} Top / {wa_bilgi['toplam_mt']:.2f} mt")
 
         anlik_ambar = st.text_input("🚚 Ambar / Nakliyeci Adı (Zarf Sol Üst)", value=wa_bilgi.get("ambar", ""), placeholder="Örn: Bursa Anadolu Ambarı, Aras Kargo...", key="anlik_zarf_ambar")
         anlik_adres_db, anlik_tel_db = musteri_tam_adres_bul(df_musteriler, wa_bilgi["firma"])
         anlik_tel_son = anlik_tel_db or wa_bilgi.get("telefon", "")
         zarf_pdf_anlik = pdf_zarf_olustur(anlik_ambar, wa_bilgi["firma"], anlik_adres_db, anlik_tel_son, wa_bilgi["top_sayisi"], wa_bilgi["fis_no"])
-        zarf_dosya_anlik = f"Zarf_{wa_bilgi['fis_no']}.pdf"
+        zarf_dosya_anlik = f"Zarf_C6_{wa_bilgi['fis_no']}.pdf"
 
         zc1, zc2 = st.columns(2)
         with zc1:
             whatsapp_pdf_gonder_butonu_ciz(wa_bilgi["pdf_bytes"], wa_bilgi["dosya_adi"], wa_bilgi["firma"], wa_bilgi["telefon"], "📲 WhatsApp PDF", "yeni_svk")
         with zc2:
-            zarf_yazdir_butonu_ciz(zarf_pdf_anlik, zarf_dosya_anlik, "✉️ Zarf Yazdır", "yeni_svk_zarf")
+            zarf_yazdir_butonu_ciz(zarf_pdf_anlik, zarf_dosya_anlik, "✉️ Zarf Yazdır (C6)", "yeni_svk_zarf")
 
 # === SEKME 1: BOYAHANE FİŞİ YÜKLE ===
 if aktif_sekme == SEKMELER[0]:
@@ -1607,7 +1614,7 @@ if aktif_sekme == SEKMELER[0]:
             with dc2:
                 direkt_fis_no = st.text_input("Sevkiyat Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="direkt_fis")
             with dc3:
-                direkt_ambar = st.text_input("Ambar / Nakliyeci Adı (Zarf)", placeholder="Opsiyonel...", key="direkt_ambar")
+                direkt_ambar = st.text_input("Ambar / Nakliyeci Adı (C6 Zarf)", placeholder="Opsiyonel...", key="direkt_ambar")
 
         buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
         if st.button(buton_etiketi, type="primary", use_container_width=True):
@@ -1662,7 +1669,7 @@ if aktif_sekme == SEKMELER[0]:
                             if islem_yonu.startswith("🚚"):
                                 son_svk_id += 1
                                 yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma, secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), son_id, AKTIF_KULLANICI, zaman_damgasi])
-                                pdf_satirlari.append({"Kalite Adı": kalite_adi_pdf, "Renk No": str(secili_renk_no), "Renk Adı": renk_adi_pdf, "Metre (mt)": mt_val, "Kilo (kg)": kg_val})
+                                pdf_satirlari.append({"Barkod": barkod_val, "Kalite Adı": kalite_adi_pdf, "Renk No": str(secili_renk_no), "Renk Adı": renk_adi_pdf, "Metre (mt)": mt_val, "Kilo (kg)": kg_val})
 
                     ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
                     if yeni_svk_satirlari:
@@ -1841,7 +1848,7 @@ elif aktif_sekme == SEKMELER[2]:
             with c2:
                 fis_no = st.text_input("Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="svk_fis_no")
             with c3:
-                svk_ambar_adi = st.text_input("Ambar / Nakliyeci (Zarf İçin)", placeholder="Örn: Bursa Ambar...", key="svk_ambar_adi")
+                svk_ambar_adi = st.text_input("Ambar / Nakliyeci (C6 Zarf)", placeholder="Örn: Bursa Ambar...", key="svk_ambar_adi")
 
             with st.expander("📷 Barkod Okutarak Top Ekle (Kamera / El Terminali)", expanded=True):
                 kamera_barkod_tarayici_ciz()
@@ -2010,7 +2017,7 @@ elif aktif_sekme == SEKMELER[2]:
 
                             son_svk_id += 1
                             svk_rows.append([son_svk_id, fis_no.strip(), tarih, firma, satir["renk_no"], tr_sayi_yaz(svk_mt), tr_sayi_yaz(svk_kg), int(hedef_id), AKTIF_KULLANICI, zaman_damgasi])
-                            pdf_satirlari.append({"Kalite Adı": str(satir["kalite_ad"]), "Renk No": str(satir["renk_no"]), "Renk Adı": str(satir["renk_adi"]), "Metre (mt)": svk_mt, "Kilo (kg)": svk_kg})
+                            pdf_satirlari.append({"Barkod": str(satir["barkod_temiz"]), "Kalite Adı": str(satir["kalite_ad"]), "Renk No": str(satir["renk_no"]), "Renk Adı": str(satir["renk_adi"]), "Metre (mt)": svk_mt, "Kilo (kg)": svk_kg})
 
                         if guncellenecek_hucreler:
                             ws_toplar.update_cells(guncellenecek_hucreler, value_input_option="USER_ENTERED")
@@ -2042,6 +2049,16 @@ elif aktif_sekme == SEKMELER[3]:
         svk_tam["kg_num"] = svk_tam["kg"].apply(sayi_temizle)
         svk_tam["sevk_eden"] = svk_tam["sevk_eden"].fillna("").astype(str) if "sevk_eden" in svk_tam.columns else ""
         svk_tam["islem_zamani"] = svk_tam["islem_zamani"].fillna("").astype(str) if "islem_zamani" in svk_tam.columns else ""
+        svk_tam["top_id_str"] = svk_tam["top_id"].fillna("").astype(str).str.strip() if "top_id" in svk_tam.columns else ""
+
+        # Top ID üzerinden barkod bilgisini eşleştir
+        top_barkod_map = {}
+        if not df_toplar.empty and "id" in df_toplar.columns and "barkod" in df_toplar.columns:
+            for _, tr in df_toplar.iterrows():
+                tid_k = metin_hucre_temizle(tr.get("id", ""))
+                if tid_k:
+                    top_barkod_map[tid_k] = barkod_temizle(tr.get("barkod", ""))
+        svk_tam["barkod_str"] = svk_tam["top_id_str"].map(top_barkod_map).fillna("")
 
         k_map = df_kartela.copy()
         k_map["renk_no"] = k_map["renk_no"].astype(str)
@@ -2157,6 +2174,7 @@ elif aktif_sekme == SEKMELER[3]:
                     duz_tablo_ham = pd.DataFrame({
                         "svk_id": detay["id"].values,
                         "top_id": detay["top_id"].values if "top_id" in detay.columns else [""] * len(detay),
+                        "Barkod": detay["barkod_str"].values,
                         "Kalite Adı": detay["kalite_ad"].values,
                         "Renk No": detay["renk_no"].values,
                         "Metre (mt)": detay["metre_num"].values,
@@ -2164,7 +2182,7 @@ elif aktif_sekme == SEKMELER[3]:
                     })
                     duzenlenen_kalemler = st.data_editor(
                         duz_tablo_ham, num_rows="dynamic", use_container_width=True, hide_index=True,
-                        disabled=["svk_id", "top_id", "Kalite Adı"],
+                        disabled=["svk_id", "top_id", "Barkod", "Kalite Adı"],
                         column_config={
                             "Renk No": st.column_config.SelectboxColumn("Renk No", options=k_map["renk_no"].tolist() if not k_map.empty else None),
                             "Metre (mt)": st.column_config.NumberColumn("Metre (mt)", min_value=0.1, step=0.1, format="%.2f"),
@@ -2203,7 +2221,14 @@ elif aktif_sekme == SEKMELER[3]:
                             del st.session_state["duzenleme_modu_fis"]
                             st.rerun()
 
-            ceki_df = pd.DataFrame({"Kalite Adı": detay["kalite_ad"], "Renk No": detay["renk_no"], "Renk Adı": detay["renk_adi"], "Metre (mt)": detay["metre_num"], "Kilo (kg)": detay["kg_num"]})
+            ceki_df = pd.DataFrame({
+                "Barkod": detay["barkod_str"].replace("", "-"),
+                "Kalite Adı": detay["kalite_ad"],
+                "Renk No": detay["renk_no"],
+                "Renk Adı": detay["renk_adi"],
+                "Metre (mt)": detay["metre_num"],
+                "Kilo (kg)": detay["kg_num"]
+            })
             st.dataframe(ceki_df, use_container_width=True, hide_index=True)
 
             st.markdown("#### Kumaş Toplamı")
@@ -2233,8 +2258,8 @@ elif aktif_sekme == SEKMELER[3]:
             with r2c1: st.download_button("📥 PDF İndir", pdf_bytes, dosya_adi_pdf, "application/pdf", type="primary", use_container_width=True, key="btn_indir")
             with r2c2: whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}_{secili_format}")
 
-            # --- NAKLİYECİ / AMBAR ZARF ŞABLONU ---
-            st.markdown("#### ✉️ Nakliyeci / Ambar Zarfı (Küçük Mektup Zarfı - 220x110mm)")
+            # --- NAKLİYECİ / AMBAR ZARF ŞABLONU (C6: 162 x 114 mm) ---
+            st.markdown("#### ✉️ Nakliyeci / Ambar Zarfı (C6 Zarf - 162x114mm)")
             zc1, zc2 = st.columns([2, 1])
             with zc1:
                 ceki_ambar_adi = st.text_input("Ambar / Nakliyeci Adı (Sol Üst)", placeholder="Örn: Bursa Anadolu Ambarı...", key=f"ceki_ambar_{sec_fis_no}")
@@ -2243,8 +2268,8 @@ elif aktif_sekme == SEKMELER[3]:
 
             ceki_zarf_adres = st.text_area("Zarf Alıcı Adresi (Sağ Orta)", value=musteri_adres_secili, height=68, placeholder="Müşteri açık adresi...", key=f"ceki_zarf_adres_{sec_fis_no}")
             zarf_pdf_ceki = pdf_zarf_olustur(ceki_ambar_adi, firma_adi_secili, ceki_zarf_adres, musteri_tel_secili, ceki_zarf_top, sec_fis_no)
-            zarf_dosya_ceki = f"Zarf_{sec_fis_no}_{guvenli_firma}.pdf"
-            zarf_yazdir_butonu_ciz(zarf_pdf_ceki, zarf_dosya_ceki, "✉️ Zarf Yazdır (DL Küçük Zarf)", f"ceki_zarf_{sec_fis_no}")
+            zarf_dosya_ceki = f"Zarf_C6_{sec_fis_no}_{guvenli_firma}.pdf"
+            zarf_yazdir_butonu_ciz(zarf_pdf_ceki, zarf_dosya_ceki, "✉️ Zarf Yazdır (C6 Zarf)", f"ceki_zarf_{sec_fis_no}")
 
             if musteri_tel_secili:
                 st.caption(f"📞 Müşteri WhatsApp No: **{musteri_tel_secili}**")
