@@ -57,12 +57,11 @@ def render_admin_dashboard(df_kartela, df_toplar, df_sevkiyat, df_musteriler):
     aylik_top = int(len(aylik_svk))
     aylik_fis = int(aylik_svk["fis_no"].nunique()) if not aylik_svk.empty else 0
 
-    # --- 2. ÜST KPI METRİK KARTLARI ---
-    m1, m2, m3, m4 = st.columns(4)
+    # --- 2. ÜST KPI METRİK KARTLARI (3 KART) ---
+    m1, m2, m3 = st.columns(3)
     m1.metric("📦 Anlık Hazır Stok", f"{toplam_depo_mt:,.2f} mt", f"{toplam_depo_top} Top  |  {toplam_depo_kg:,.1f} kg")
     m2.metric("📅 Bu Hafta Sevk Edilen", f"{haftalik_mt:,.2f} mt", f"{haftalik_top} Top (Pzt'den beri)")
     m3.metric("🗓️ Bu Ay Sevk Edilen", f"{aylik_mt:,.2f} mt", f"{aylik_top} Top  |  {aylik_fis} Çeki Listesi")
-    m4.metric("👥 Kayıtlı Müşteri", f"{len(df_musteriler)} Firma", f"{len(k_map)} Kartela Rengi")
 
     st.markdown("---")
 
