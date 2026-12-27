@@ -4,7 +4,7 @@ import pandas as pd
 import time
 
 st.set_page_config(
-    page_title="Haccar Tekstil | Stok & Sevkiyat",
+    page_title="Haccar Tekstil | Stok & Sevkiyat Programı",
     layout="wide",
     initial_sidebar_state="auto"
 )
@@ -68,8 +68,14 @@ st.markdown("""
 
 from config_db import tum_verileri_yukle, kullanicilari_getir_cached
 from utils import sayi_temizle, musteri_tam_adres_bul
-from pdf_service import pdf_zarf_olustur, zarf_yazdir_butonu_ciz, whatsapp_pdf_gonder_butonu_ciz
+from pdf_service import (
+    pdf_zarf_olustur,
+    zarf_yazdir_butonu_ciz,
+    whatsapp_pdf_gonder_butonu_ciz,
+    sabit_logo_yol_getir,
+)
 from portal_musteri import musteri_katalog_portali_ciz
+from sekmeler.dashboard import render_admin_dashboard
 from sekmeler.fis_yukle import render_fis_yukle
 from sekmeler.stok_yonetimi import render_stok_yonetimi
 from sekmeler.sevkiyat import render_sevkiyat
@@ -86,7 +92,6 @@ def sifre_kontrol():
     if st.session_state.get("giris_yapildi") is True:
         return
 
-    st.title("🔒 Haccar Tekstil | Kullanıcı Girişi")
     df_kul = kullanicilari_getir_cached()
     aktif_kul = df_kul[df_kul["durum"].astype(str).str.strip().str.lower() != "pasif"].copy()
     if aktif_kul.empty:
@@ -94,8 +99,16 @@ def sifre_kontrol():
         aktif_kul = pd.DataFrame([{"kullanici_adi": "Emir", "sifre": varsayilan_sifre, "rol": "Admin", "durum": "Aktif"}])
 
     kullanici_listesi = aktif_kul["kullanici_adi"].astype(str).str.strip().tolist()
-    c1, _ = st.columns([1, 2])
-    with c1:
+    _, c_orta, _ = st.columns([1, 1.3, 1])
+    with c_orta:
+        logo_yolu = sabit_logo_yol_getir()
+        if logo_yolu:
+            st.image(logo_yolu, width=230)
+        else:
+            st.markdown("## 🧵 HACCAR TEKSTİL")
+        st.markdown("### Stok & Sevkiyat Programı")
+        st.markdown("---")
+
         secilen_kul = st.selectbox("Kullanıcı Seçin", kullanici_listesi, key="login_user_select")
         sifre = st.text_input("Erişim Şifresi", type="password", key="login_pass_input")
         if st.button("Giriş Yap", type="primary", use_container_width=True, key="btn_login_submit"):
@@ -106,6 +119,7 @@ def sifre_kontrol():
                 st.session_state["giris_yapildi"] = True
                 st.session_state["aktif_kullanici"] = secilen_kul
                 st.session_state["aktif_rol"] = rol_bilgisi if rol_bilgisi else "Personel"
+                st.session_state.pop("aktif_sekme", None)
                 st.rerun()
             else:
                 st.error("Hatalı şifre!")
@@ -127,7 +141,7 @@ df_musteriler = veriler["musteriler"].copy()
 df_kullanicilar = veriler["kullanicilar"].copy()
 df_katalog_giris = veriler["katalog_giris"].copy()
 
-SEKMELER = [
+OPERASYON_SEKMELERI = [
     "📸 Boyahane Fişi Yükle",
     "📦 Stok Yönetimi",
     "🚚 Sevkiyat Yap",
@@ -136,7 +150,9 @@ SEKMELER = [
     "📊 Özet, Kartela & Müşteriler"
 ]
 
-if "aktif_sekme" not in st.session_state:
+SEKMELER = (["📈 Yönetim Özeti"] + OPERASYON_SEKMELERI) if ADMIN_MI else OPERASYON_SEKMELERI
+
+if "aktif_sekme" not in st.session_state or st.session_state["aktif_sekme"] not in SEKMELER:
     st.session_state["aktif_sekme"] = SEKMELER[0]
 
 
@@ -164,6 +180,7 @@ with st.sidebar:
         st.session_state["giris_yapildi"] = False
         st.session_state.pop("aktif_kullanici", None)
         st.session_state.pop("aktif_rol", None)
+        st.session_state.pop("aktif_sekme", None)
         st.session_state.pop("son_sevkiyat_wa", None)
         st.rerun()
 
@@ -229,15 +246,17 @@ if "son_sevkiyat_wa" in st.session_state:
         del st.session_state["son_sevkiyat_wa"]
 
 # --- SEKME YÖNLENDİRİCİ ---
-if aktif_sekme == SEKMELER[0]:
+if ADMIN_MI and aktif_sekme == "📈 Yönetim Özeti":
+    render_admin_dashboard(df_kartela, df_toplar, df_sevkiyat, df_musteriler)
+elif aktif_sekme == "📸 Boyahane Fişi Yükle":
     render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI, aktif_sekme)
-elif aktif_sekme == SEKMELER[1]:
+elif aktif_sekme == "📦 Stok Yönetimi":
     render_stok_yonetimi(df_kartela, df_toplar, df_katalog_giris, AKTIF_KULLANICI, ADMIN_MI)
-elif aktif_sekme == SEKMELER[2]:
+elif aktif_sekme == "🚚 Sevkiyat Yap":
     render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI, aktif_sekme)
-elif aktif_sekme == SEKMELER[3]:
+elif aktif_sekme == "📄 Çeki Listesi":
     render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI)
-elif aktif_sekme == SEKMELER[4]:
+elif aktif_sekme == "🔗 Renk Eşleştirme":
     render_renk_eslestirme(df_eslestirme)
-elif aktif_sekme == SEKMELER[5]:
+elif aktif_sekme == "📊 Özet, Kartela & Müşteriler":
     render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, ADMIN_MI)
