@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime
 import hashlib
+import re
 
 from config_db import (
     ws_toplar,
@@ -20,13 +21,16 @@ from utils import (
     tr_kucuk,
     metin_hucre_temizle,
     barkod_temizle,
-    telefon_sadece_rakam,
 )
 from pdf_service import (
     stok_katalog_gorseli_olustur,
     whatsapp_gorsel_gonder_butonu_ciz,
     musteri_katalog_link_paylas_ciz,
 )
+
+
+def _tel_sadece_rakam(tel_raw):
+    return re.sub(r"\D", "", str(tel_raw or ""))
 
 
 def admin_sifre_hashle(sifre_ham):
@@ -47,11 +51,11 @@ def musteri_portal_yetki_guncelle(firma_adi, telefon, yeni_durum, yeni_sifre_ham
     d_idx = baslik.index("portal_durum")
 
     hedef_f = tr_kucuk(metin_hucre_temizle(firma_adi))
-    hedef_t = telefon_sadece_rakam(telefon)
+    hedef_t = _tel_sadece_rakam(telefon)
 
     for r_i, row in enumerate(tum_m[1:], start=2):
         r_f = tr_kucuk(metin_hucre_temizle(row[f_idx])) if len(row) > f_idx else ""
-        r_t = telefon_sadece_rakam(row[t_idx]) if len(row) > t_idx else ""
+        r_t = _tel_sadece_rakam(row[t_idx]) if len(row) > t_idx else ""
         if r_f == hedef_f and (not hedef_t or r_t == hedef_t):
             ws_musteriler.update_cell(r_i, d_idx + 1, metin_hucre_temizle(yeni_durum))
             if yeni_sifre_ham is not None:
@@ -64,7 +68,6 @@ def musteri_portal_yetki_guncelle(firma_adi, telefon, yeni_durum, yeni_sifre_ham
 def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
-    # Onay bekleyen müşteri varsa kutu otomatik açık gelsin
     onay_bekleyen_var = False
     if admin_mi and not df_musteriler.empty and "portal_durum" in df_musteriler.columns:
         onay_bekleyen_var = any(
