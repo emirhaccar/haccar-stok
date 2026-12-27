@@ -82,29 +82,24 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- 1. ŞİFRELİ GİRİŞ ---
-def sifre_kontrol():
-    if "giris_yapildi" not in st.session_state:
-        st.session_state["giris_yapildi"] = False
-    if not st.session_state["giris_yapildi"]:
-        st.title("🔒 Stok & Sevkiyat Sistemi")
-        c1, _ = st.columns([1, 2])
-        with c1:
-            sifre = st.text_input("Erişim Şifresi", type="password")
-            if st.button("Giriş Yap", type="primary"):
-                if sifre == st.secrets["APP_PASSWORD"]:
-                    st.session_state["giris_yapildi"] = True
-                    st.rerun()
-                else:
-                    st.error("Hatalı şifre!")
-        st.stop()
-
-sifre_kontrol()
-
 MUSTERI_KOLONLARI = ["firma_adi", "telefon", "eposta", "adres", "il", "ilce", "vergi_dairesi", "vergi_no", "not"]
-TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod"]
+TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod", "ekleyen", "ekleme_tarihi"]
+SEVKIYAT_KOLONLARI = ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id", "sevk_eden", "islem_zamani"]
+KULLANICI_KOLONLARI = ["kullanici_adi", "sifre", "rol", "durum"]
 
-# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI ---
+# --- 1. GOOGLE SHEETS & DRIVE BAĞLANTISI ---
+def kolonlari_tamamla(ws, beklenen_kolonlar):
+    basliklar = ws.row_values(1)
+    if not basliklar:
+        ws.append_row(beklenen_kolonlar, value_input_option="USER_ENTERED")
+    else:
+        eksikler = [k for k in beklenen_kolonlar if k not in basliklar]
+        if eksikler:
+            if ws.col_count < len(basliklar) + len(eksikler):
+                ws.resize(cols=len(basliklar) + len(eksikler))
+            for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
+                ws.update_cell(1, idx, k)
+
 def baglan_google():
     try:
         scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
@@ -129,48 +124,93 @@ def baglan_google():
 
         if "musteriler" in mevcut_sayfalar:
             ws_musteriler = mevcut_sayfalar["musteriler"]
-            basliklar = ws_musteriler.row_values(1)
-            if not basliklar:
-                ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
-            else:
-                eksikler = [k for k in MUSTERI_KOLONLARI if k not in basliklar]
-                if eksikler:
-                    if ws_musteriler.col_count < len(basliklar) + len(eksikler):
-                        ws_musteriler.resize(cols=len(basliklar) + len(eksikler))
-                    for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
-                        ws_musteriler.update_cell(1, idx, k)
+            kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
         else:
             ws_musteriler = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
             ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
 
-        return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler
+        if "kullanicilar" in mevcut_sayfalar:
+            ws_kullanicilar = mevcut_sayfalar["kullanicilar"]
+            kolonlari_tamamla(ws_kullanicilar, KULLANICI_KOLONLARI)
+        else:
+            ws_kullanicilar = sh.add_worksheet(title="kullanicilar", rows=200, cols=len(KULLANICI_KOLONLARI))
+            ws_kullanicilar.append_row(KULLANICI_KOLONLARI, value_input_option="USER_ENTERED")
+            varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
+            ws_kullanicilar.append_row(["Emir", varsayilan_sifre, "Admin", "Aktif"], value_input_option="USER_ENTERED")
+
+        return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar
     except Exception as e:
         st.error(f"Google Bağlantı Hatası: {type(e).__name__} — {str(e)}")
         if getattr(e, "__cause__", None):
             st.code(f"Alt Sebep: {repr(e.__cause__)}")
         st.stop()
 
-sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler = baglan_google()
+sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar = baglan_google()
 
 def toplar_baslik_kontrol():
     if st.session_state.get("toplar_baslik_ok"):
         return
-    basliklar = ws_toplar.row_values(1)
-    if not basliklar:
-        ws_toplar.append_row(TOPLAR_KOLONLARI, value_input_option="USER_ENTERED")
-    elif "barkod" not in basliklar:
-        if ws_toplar.col_count < len(basliklar) + 1:
-            ws_toplar.resize(cols=len(basliklar) + 1)
-        ws_toplar.update_cell(1, len(basliklar) + 1, "barkod")
+    kolonlari_tamamla(ws_toplar, TOPLAR_KOLONLARI)
     st.session_state["toplar_baslik_ok"] = True
 
 def sevkiyat_baslik_kontrol():
     if st.session_state.get("svk_baslik_ok"):
         return
-    basliklar = ws_sevkiyat.row_values(1)
-    if basliklar and "top_id" not in basliklar:
-        ws_sevkiyat.update_cell(1, len(basliklar) + 1, "top_id")
+    kolonlari_tamamla(ws_sevkiyat, SEVKIYAT_KOLONLARI)
     st.session_state["svk_baslik_ok"] = True
+
+def kullanicilari_getir():
+    satirlar = ws_kullanicilar.get_all_values()
+    if len(satirlar) <= 1:
+        varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
+        ws_kullanicilar.append_row(["Emir", varsayilan_sifre, "Admin", "Aktif"], value_input_option="USER_ENTERED")
+        return pd.DataFrame([{"kullanici_adi": "Emir", "sifre": varsayilan_sifre, "rol": "Admin", "durum": "Aktif"}])
+    baslik = satirlar[0]
+    veri = [r + [""] * (len(baslik) - len(r)) if len(r) < len(baslik) else r[:len(baslik)] for r in satirlar[1:]]
+    df = pd.DataFrame(veri, columns=baslik)
+    for k in KULLANICI_KOLONLARI:
+        if k not in df.columns:
+            df[k] = ""
+    return df
+
+# --- 2. ÇOKLU KULLANICI & ADMİN GİRİŞ KONTROLÜ ---
+def sifre_kontrol():
+    if "giris_yapildi" not in st.session_state:
+        st.session_state["giris_yapildi"] = False
+    if not st.session_state["giris_yapildi"]:
+        st.title("🔒 Haccar Tekstil | Kullanıcı Girişi")
+        df_kul = kullanicilari_getir()
+        aktif_kul = df_kul[df_kul["durum"].astype(str).str.strip().str.lower() != "pasif"].copy()
+        if aktif_kul.empty:
+            varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
+            aktif_kul = pd.DataFrame([{"kullanici_adi": "Emir", "sifre": varsayilan_sifre, "rol": "Admin", "durum": "Aktif"}])
+
+        kullanici_listesi = aktif_kul["kullanici_adi"].astype(str).str.strip().tolist()
+        c1, _ = st.columns([1, 2])
+        with c1:
+            secilen_kul = st.selectbox("Kullanıcı Seçin", kullanici_listesi, key="login_user_select")
+            sifre = st.text_input("Erişim Şifresi", type="password", key="login_pass_input")
+            if st.button("Giriş Yap", type="primary", use_container_width=True):
+                eslesen = aktif_kul[aktif_kul["kullanici_adi"].astype(str).str.strip() == secilen_kul]
+                kayitli_sifre = str(eslesen.iloc[0]["sifre"]).strip() if not eslesen.empty else ""
+                rol_bilgisi = str(eslesen.iloc[0]["rol"]).strip() if not eslesen.empty else "Personel"
+                if sifre == kayitli_sifre or (rol_bilgisi == "Admin" and sifre == str(st.secrets.get("APP_PASSWORD", ""))):
+                    st.session_state["giris_yapildi"] = True
+                    st.session_state["aktif_kullanici"] = secilen_kul
+                    st.session_state["aktif_rol"] = rol_bilgisi if rol_bilgisi else "Personel"
+                    st.rerun()
+                else:
+                    st.error("Hatalı şifre!")
+        st.stop()
+
+sifre_kontrol()
+
+AKTIF_KULLANICI = st.session_state.get("aktif_kullanici", "Emir")
+AKTIF_ROL = st.session_state.get("aktif_rol", "Admin")
+ADMIN_MI = (AKTIF_ROL.strip().lower() == "admin")
+
+def simdi_damga():
+    return datetime.now().strftime("%d.%m.%Y %H:%M")
 
 def pdf_drive_kaydet(pdf_bytes, dosya_adi):
     klasor_adi = "Haccar_Ceki_Listeleri"
@@ -204,8 +244,9 @@ def tum_verileri_yukle():
         "kartela": (ws_kartela, ["renk_no", "kalite_ad", "renk_adi"]),
         "eslestirme": (ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"]),
         "toplar": (ws_toplar, TOPLAR_KOLONLARI),
-        "sevkiyat": (ws_sevkiyat, ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id"]),
+        "sevkiyat": (ws_sevkiyat, SEVKIYAT_KOLONLARI),
         "musteriler": (ws_musteriler, MUSTERI_KOLONLARI),
+        "kullanicilar": (ws_kullanicilar, KULLANICI_KOLONLARI),
     }
     sonuc = {}
     for ad, (ws, kolonlar) in sayfalar.items():
@@ -260,10 +301,6 @@ def barkod_temizle(val):
     return metin_hucre_temizle(val).replace(" ", "").upper()
 
 def mukerrer_fis_kontrol(df_toplar_mevcut, kontrol_edilecek_df, boyahane_adi="", boyahane_kodu=""):
-    """
-    Sistemde kayıtlı barkodları ve aynı fişin tekrar girişini kontrol eder.
-    Dönüş: (sistemde_var_olan_barkodlar, tablo_ici_tekrar_barkodlar, barkodsuz_eslesme_var_mi)
-    """
     kayitli_barkod_bilgi = {}
     if not df_toplar_mevcut.empty and "barkod" in df_toplar_mevcut.columns:
         for _, r in df_toplar_mevcut.iterrows():
@@ -272,6 +309,7 @@ def mukerrer_fis_kontrol(df_toplar_mevcut, kontrol_edilecek_df, boyahane_adi="",
                 kayitli_barkod_bilgi[b] = {
                     "id": metin_hucre_temizle(r.get("id", "")),
                     "durum": metin_hucre_temizle(r.get("durum", "Depoda")),
+                    "ekleyen": metin_hucre_temizle(r.get("ekleyen", "")),
                     "metre": sayi_temizle(r.get("metre", 0)),
                 }
 
@@ -296,10 +334,10 @@ def mukerrer_fis_kontrol(df_toplar_mevcut, kontrol_edilecek_df, boyahane_adi="",
                 "barkod": b,
                 "id": bilgi["id"],
                 "durum": bilgi["durum"],
+                "ekleyen": bilgi["ekleyen"],
                 "metre": bilgi["metre"],
             })
 
-    # Barkodsuz fişler için aynı boyahane + renk kodu + metre dizilimi kontrolü
     barkodsuz_ayni_fis = False
     yeni_mt_listesi = sorted([
         round(sayi_temizle(r.get("metre", 0)), 2)
@@ -662,7 +700,6 @@ def sigan_hucre_yaz(pdf, font_adi, genislik, yukseklik, metin, hiza="L", border=
         pdf.set_font(font_adi, stil, boyut)
     pdf.cell(genislik, yukseklik, s, border=border, align=hiza, fill=fill)
 
-# --- YENİ A5 ÇEKİ LİSTESİ FORMATI (148 mm x 210 mm, 2 Yan Yana Blok) ---
 def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A5")
@@ -804,7 +841,6 @@ def pdf_olustur_a5(kalemler_df, fis_no, firma, tarih):
 
     return bytes(pdf.output())
 
-# --- YEDEK A4 ÇEKİ LİSTESİ FORMATI (210 mm x 297 mm, 3 Yan Yana Blok) ---
 def pdf_olustur_a4(kalemler_df, fis_no, firma, tarih):
     font_path = font_hazirla()
     pdf = FPDF(orientation="P", unit="mm", format="A4")
@@ -1056,9 +1092,8 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
             if not eslesti and s_mt > 0:
                 idler = [int(r[0]) for r in top_satirlar if str(r[0]).strip().isdigit()]
                 y_id = (max(idler) + 1) if idler else 1
-                yeni_s = [str(y_id), s_renk, "İade / İptal", "-", tr_sayi_yaz(s_mt), tr_sayi_yaz(s_kg), "Depoda"]
-                if len(top_baslik) >= 8:
-                    yeni_s.append("")
+                yeni_s = [str(y_id), s_renk, "İade / İptal", "-", tr_sayi_yaz(s_mt), tr_sayi_yaz(s_kg), "Depoda", "", AKTIF_KULLANICI, simdi_damga()]
+                yeni_s = yeni_s[:len(top_baslik)] + [""] * max(0, len(top_baslik) - len(yeni_s))
                 top_satirlar.append(yeni_s)
                 iade_say += 1
         ws_toplar.clear()
@@ -1071,11 +1106,19 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no):
 def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, guncel_satirlar_df, eklenecek_yeni_top_idler):
     sevkiyat_baslik_kontrol()
     tum_svk = ws_sevkiyat.get_all_values()
-    svk_baslik = tum_svk[0] if tum_svk else ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id"]
-    if "top_id" not in svk_baslik:
-        svk_baslik.append("top_id")
+    svk_baslik = tum_svk[0] if tum_svk else SEVKIYAT_KOLONLARI.copy()
+    for k in SEVKIYAT_KOLONLARI:
+        if k not in svk_baslik:
+            svk_baslik.append(k)
 
-    fis_idx, renk_idx, mt_idx, kg_idx, top_id_idx = svk_baslik.index("fis_no"), svk_baslik.index("renk_no"), svk_baslik.index("metre"), svk_baslik.index("kg"), svk_baslik.index("top_id")
+    fis_idx = svk_baslik.index("fis_no")
+    renk_idx = svk_baslik.index("renk_no")
+    mt_idx = svk_baslik.index("metre")
+    kg_idx = svk_baslik.index("kg")
+    top_id_idx = svk_baslik.index("top_id")
+    sevk_eden_idx = svk_baslik.index("sevk_eden")
+    zaman_idx = svk_baslik.index("islem_zamani")
+
     eski_svk, diger_svk, max_svk_id = {}, [], 0
 
     for r in tum_svk[1:]:
@@ -1092,6 +1135,7 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
     top_satirlar = [r + [""] * (len(top_baslik) - len(r)) if len(r) < len(top_baslik) else r[:len(top_baslik)] for r in tum_toplar[1:]]
 
     korunan, yeni_bu_fis = set(), []
+    guncel_zaman = simdi_damga()
     for _, row in guncel_satirlar_df.iterrows():
         sid = str(row["svk_id"]).strip()
         r_val = str(row["Renk No"]).strip()
@@ -1101,7 +1145,10 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
         if m_val <= 0:
             continue
         korunan.add(sid)
-        yeni_bu_fis.append([sid, yeni_fis_no.strip(), yeni_tarih.strip(), yeni_firma.strip(), r_val, tr_sayi_yaz(m_val), tr_sayi_yaz(k_val), tid])
+        onceki_sevk_eden = eski_svk[sid][sevk_eden_idx] if sid in eski_svk and eski_svk[sid][sevk_eden_idx] else AKTIF_KULLANICI
+        if AKTIF_KULLANICI not in onceki_sevk_eden:
+            onceki_sevk_eden = f"{onceki_sevk_eden} (Düz: {AKTIF_KULLANICI})"
+        yeni_bu_fis.append([sid, yeni_fis_no.strip(), yeni_tarih.strip(), yeni_firma.strip(), r_val, tr_sayi_yaz(m_val), tr_sayi_yaz(k_val), tid, onceki_sevk_eden, guncel_zaman])
         if tid:
             for t_r in top_satirlar:
                 if str(t_r[0]).strip() == tid and str(t_r[6]).strip() == "Sevk Edildi":
@@ -1137,7 +1184,7 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
                 t_r[6] = "Sevk Edildi"
                 max_svk_id += 1
                 eklenen_say += 1
-                yeni_bu_fis.append([str(max_svk_id), yeni_fis_no.strip(), yeni_tarih.strip(), yeni_firma.strip(), str(t_r[1]).strip(), tr_sayi_yaz(sayi_temizle(t_r[4])), tr_sayi_yaz(sayi_temizle(t_r[5])), tid_s])
+                yeni_bu_fis.append([str(max_svk_id), yeni_fis_no.strip(), yeni_tarih.strip(), yeni_firma.strip(), str(t_r[1]).strip(), tr_sayi_yaz(sayi_temizle(t_r[4])), tr_sayi_yaz(sayi_temizle(t_r[5])), tid_s, AKTIF_KULLANICI, guncel_zaman])
 
     ws_toplar.clear()
     ws_toplar.update("A1", [top_baslik] + top_satirlar, value_input_option="USER_ENTERED")
@@ -1246,6 +1293,7 @@ df_eslestirme = veriler["eslestirme"].copy()
 df_toplar = veriler["toplar"].copy()
 df_sevkiyat = veriler["sevkiyat"].copy()
 df_musteriler = veriler["musteriler"].copy()
+df_kullanicilar = veriler["kullanicilar"].copy()
 
 SEKMELER = [
     "📸 Boyahane Fişi Yükle",
@@ -1264,7 +1312,8 @@ def sekme_degisti_otomatik_kapat():
 
 with st.sidebar:
     st.markdown("### 🧵 HACCAR TEKSTİL")
-    st.caption("Stok & Sevkiyat Yönetimi")
+    rol_rozeti = "👑 Admin" if ADMIN_MI else "👤 Personel"
+    st.caption(f"**{AKTIF_KULLANICI}** ({rol_rozeti})")
     st.markdown("---")
     aktif_sekme = st.radio("Sayfalar", SEKMELER, label_visibility="collapsed", key="aktif_sekme", on_change=sekme_degisti_otomatik_kapat)
     st.markdown("---")
@@ -1272,6 +1321,11 @@ with st.sidebar:
         dep_sayac = df_toplar[df_toplar["durum"] == "Depoda"]
         dep_mt_ozet = float(dep_sayac["metre"].apply(sayi_temizle).sum()) if not dep_sayac.empty else 0.0
         st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
+    if st.button("🚪 Çıkış Yap", use_container_width=True, key="btn_cikis_yap"):
+        st.session_state["giris_yapildi"] = False
+        st.session_state.pop("aktif_kullanici", None)
+        st.session_state.pop("aktif_rol", None)
+        st.rerun()
 
 if st.session_state.get("sidebar_kapat_tetik", 0) > 0:
     st.session_state["sidebar_kapat_tetik"] = 0
@@ -1406,7 +1460,10 @@ if aktif_sekme == SEKMELER[0]:
         sistemde_var_olanlar, tablo_tekrarlar, barkodsuz_ayni = mukerrer_fis_kontrol(df_toplar, toplar_edit, b_ad, b_kod)
 
         if sistemde_var_olanlar:
-            cakisan_ozet = ", ".join([f"{x['barkod']} (Top #{x['id']} - {x['durum']})" for x in sistemde_var_olanlar[:8]])
+            cakisan_ozet = ", ".join([
+                f"{x['barkod']} (Top #{x['id']} - {x['durum']}" + (f" / Ekleyen: {x['ekleyen']}" if x['ekleyen'] else "") + ")"
+                for x in sistemde_var_olanlar[:8]
+            ])
             ek_not = f" ve {len(sistemde_var_olanlar) - 8} top daha" if len(sistemde_var_olanlar) > 8 else ""
             st.error(f"🚫 **MÜKERRER FİŞ / TOP UYARISI:** Bu fişteki **{len(sistemde_var_olanlar)} top** sisteme daha önce girilmiş! ({cakisan_ozet}{ek_not}). Mükerrer kayıt engellendi; yeni bir fiş yükleyin veya çakışan satırları tablodan silin.")
         elif tablo_tekrarlar:
@@ -1417,7 +1474,7 @@ if aktif_sekme == SEKMELER[0]:
         toplam_mt = float(pd.to_numeric(toplar_edit["metre"], errors="coerce").fillna(0).sum())
         toplam_kg = float(pd.to_numeric(toplar_edit["kg"], errors="coerce").fillna(0).sum())
         barkodlu_sayisi = sum(1 for b in toplar_edit["barkod"] if barkod_temizle(b) != "")
-        st.write(f"**Toplam:** {len(toplar_edit)} Top ({barkodlu_sayisi} Barkodlu)  |  **{toplam_mt:.2f} mt**  |  **{toplam_kg:.2f} kg**")
+        st.write(f"**Toplam:** {len(toplar_edit)} Top ({barkodlu_sayisi} Barkodlu)  |  **{toplam_mt:.2f} mt**  |  **{toplam_kg:.2f} kg**  |  👤 **İşlemi Yapan:** {AKTIF_KULLANICI}")
 
         st.markdown("---")
         islem_yonu = st.radio("Bu mallar nereye gidecek?", ["📦 Depoya Al", "🚚 Doğrudan Müşteriye Sevk Et (Depoya Girmeden)"], horizontal=True)
@@ -1431,7 +1488,6 @@ if aktif_sekme == SEKMELER[0]:
 
         buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
         if st.button(buton_etiketi, type="primary", use_container_width=True):
-            # Kayıt anında güncel veritabanından tekrar mükerrer kontrolü yap
             onbellegi_temizle()
             guncel_toplar_db = tum_verileri_yukle()["toplar"]
             son_sistemde_var, son_tablo_tekrar, son_barkodsuz_ayni = mukerrer_fis_kontrol(guncel_toplar_db, toplar_edit, b_ad, b_kod)
@@ -1468,6 +1524,7 @@ if aktif_sekme == SEKMELER[0]:
                     son_id = int(pd.to_numeric(guncel_toplar_db["id"]).max()) if not guncel_toplar_db.empty else 0
                     son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
                     tarih = datetime.now().strftime("%d.%m.%Y")
+                    zaman_damgasi = simdi_damga()
 
                     yeni_top_satirlari, yeni_svk_satirlari, pdf_satirlari = [], [], []
                     eklenen_sayisi = 0
@@ -1478,10 +1535,10 @@ if aktif_sekme == SEKMELER[0]:
                         if mt_val > 0:
                             son_id += 1
                             eklenen_sayisi += 1
-                            yeni_top_satirlari.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), durum_metni, barkod_val])
+                            yeni_top_satirlari.append([son_id, secili_renk_no, b_ad, b_kod, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), durum_metni, barkod_val, AKTIF_KULLANICI, zaman_damgasi])
                             if islem_yonu.startswith("🚚"):
                                 son_svk_id += 1
-                                yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma, secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), son_id])
+                                yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma, secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), son_id, AKTIF_KULLANICI, zaman_damgasi])
                                 pdf_satirlari.append({"Kalite Adı": kalite_adi_pdf, "Renk No": str(secili_renk_no), "Renk Adı": renk_adi_pdf, "Metre (mt)": mt_val, "Kilo (kg)": kg_val})
 
                     ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
@@ -1498,9 +1555,9 @@ if aktif_sekme == SEKMELER[0]:
                     guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in direkt_firma]).strip()
                     dosya_adi_anlik = f"Ceki_Listesi_{direkt_fis_no.strip()}_{guvenli_f}.pdf"
                     st.session_state["son_sevkiyat_wa"] = {"fis_no": direkt_fis_no.strip(), "firma": direkt_firma, "telefon": direkt_tel, "top_sayisi": eklenen_sayisi, "toplam_mt": toplam_mt, "pdf_bytes": pdf_bytes_anlik, "dosya_adi": dosya_adi_anlik}
-                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) doğrudan '{direkt_firma}' firmasına (Fiş No: {direkt_fis_no.strip()}) sevk edildi!"
+                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) **{AKTIF_KULLANICI}** tarafından doğrudan '{direkt_firma}' firmasına (Fiş No: {direkt_fis_no.strip()}) sevk edildi!"
                 else:
-                    st.session_state["basari_mesaji"] = f"✅ Başarıyla stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
+                    st.session_state["basari_mesaji"] = f"✅ **{AKTIF_KULLANICI}** tarafından stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg)"
                 st.rerun()
 
 # === SEKME 2: STOK YÖNETİMİ ===
@@ -1529,9 +1586,9 @@ elif aktif_sekme == SEKMELER[1]:
                     toplar_baslik_kontrol()
                     sec_r = m_kartela.split(" | ")[0].strip()
                     yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
-                    ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda", temiz_m_barkod], value_input_option="USER_ENTERED")
+                    ws_toplar.append_row([yeni_id, sec_r, m_boyahane.strip(), "-", tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda", temiz_m_barkod, AKTIF_KULLANICI, simdi_damga()], value_input_option="USER_ENTERED")
                     onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) başarıyla stoğa eklendi!"
+                    st.session_state["basari_mesaji"] = f"✅ ID#{yeni_id} ({m_mt:.2f} mt) **{AKTIF_KULLANICI}** tarafından stoğa eklendi!"
                     st.rerun()
 
     if df_toplar.empty:
@@ -1543,6 +1600,8 @@ elif aktif_sekme == SEKMELER[1]:
         df_tam["metre"] = df_tam["metre"].apply(sayi_temizle)
         df_tam["kg"] = df_tam["kg"].apply(sayi_temizle)
         df_tam["barkod"] = df_tam["barkod"].apply(barkod_temizle) if "barkod" in df_tam.columns else ""
+        df_tam["ekleyen"] = df_tam["ekleyen"].fillna("").astype(str) if "ekleyen" in df_tam.columns else ""
+        df_tam["ekleme_tarihi"] = df_tam["ekleme_tarihi"].fillna("").astype(str) if "ekleme_tarihi" in df_tam.columns else ""
 
         df_k_map = df_kartela.copy()
         df_k_map["renk_no"] = df_k_map["renk_no"].astype(str)
@@ -1566,10 +1625,10 @@ elif aktif_sekme == SEKMELER[1]:
         m2.metric("Toplam Metre", f"{float(gorunen_df['metre'].sum()):.2f} mt")
         m3.metric("Toplam Kilo", f"{float(gorunen_df['kg'].sum()):.2f} kg")
 
-        duzenlenecek_kolonlar = ["id", "barkod", "kalite_ad", "renk_no", "renk_adi", "boyahane", "boyahane_kodu", "metre", "kg", "durum"]
+        duzenlenecek_kolonlar = ["id", "barkod", "kalite_ad", "renk_no", "renk_adi", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "ekleyen", "ekleme_tarihi"]
         duzenlenen = st.data_editor(
-            gorunen_df[duzenlenecek_kolonlar], num_rows="dynamic", use_container_width=True, hide_index=True,
-            disabled=["id", "kalite_ad", "renk_adi"],
+            gorunen_df[duzenlenecek_kolonlar], num_rows="dynamic" if ADMIN_MI else "fixed", use_container_width=True, hide_index=True,
+            disabled=["id", "kalite_ad", "renk_adi", "ekleyen", "ekleme_tarihi"],
             column_config={
                 "id": st.column_config.NumberColumn("Top ID", format="%d"),
                 "barkod": st.column_config.TextColumn("Barkod No"),
@@ -1581,6 +1640,8 @@ elif aktif_sekme == SEKMELER[1]:
                 "metre": st.column_config.NumberColumn("Metre (mt)", min_value=0.0, step=0.1, format="%.2f"),
                 "kg": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
                 "durum": st.column_config.SelectboxColumn("Durum", options=["Depoda", "Sevk Edildi"], default="Depoda"),
+                "ekleyen": st.column_config.TextColumn("Giriş Yapan"),
+                "ekleme_tarihi": st.column_config.TextColumn("Giriş Zamanı"),
             },
             key="stok_editor"
         )
@@ -1599,6 +1660,10 @@ elif aktif_sekme == SEKMELER[1]:
                         guncel_parca.at[idx, "id"] = mevcut_max_id
                     if pd.isna(row["durum"]) or str(row["durum"]).strip() == "":
                         guncel_parca.at[idx, "durum"] = "Depoda"
+                    if pd.isna(row["ekleyen"]) or str(row["ekleyen"]).strip() == "":
+                        guncel_parca.at[idx, "ekleyen"] = AKTIF_KULLANICI
+                    if pd.isna(row["ekleme_tarihi"]) or str(row["ekleme_tarihi"]).strip() == "":
+                        guncel_parca.at[idx, "ekleme_tarihi"] = simdi_damga()
 
                 birlesik = pd.concat([diger_satirlar, guncel_parca], ignore_index=True)
                 birlesik["id"] = pd.to_numeric(birlesik["id"]).astype(int)
@@ -1611,7 +1676,9 @@ elif aktif_sekme == SEKMELER[1]:
                         str(r["boyahane"] if pd.notna(r["boyahane"]) else "").strip(),
                         str(r["boyahane_kodu"] if pd.notna(r["boyahane_kodu"]) else "").strip(),
                         tr_sayi_yaz(r["metre"]), tr_sayi_yaz(r["kg"]), str(r["durum"]).strip(),
-                        barkod_temizle(r.get("barkod", ""))
+                        barkod_temizle(r.get("barkod", "")),
+                        metin_hucre_temizle(r.get("ekleyen", "")),
+                        metin_hucre_temizle(r.get("ekleme_tarihi", ""))
                     ])
                 ws_toplar.clear()
                 ws_toplar.update("A1", satirlar_listesi, value_input_option="USER_ENTERED")
@@ -1758,7 +1825,7 @@ elif aktif_sekme == SEKMELER[2]:
             st.markdown("#### 🛒 Sevk Sepeti (Kamera + Manuel Seçimler)")
 
             if not sepet_df.empty:
-                st.success(f"🛒 **Toplam Sepet:** {len(sepet_df)} Top  |  **{float(sepet_df['metre'].sum()):.2f} mt**  |  **{float(sepet_df['kg'].sum()):.2f} kg**")
+                st.success(f"🛒 **Toplam Sepet:** {len(sepet_df)} Top  |  **{float(sepet_df['metre'].sum()):.2f} mt**  |  **{float(sepet_df['kg'].sum()):.2f} kg**  |  👤 **Sevk Eden:** {AKTIF_KULLANICI}")
                 st.dataframe(pd.DataFrame({
                     "ID": pd.to_numeric(sepet_df["id"]).astype(int),
                     "Barkod": sepet_df["barkod_temiz"].replace("", "-"),
@@ -1794,6 +1861,7 @@ elif aktif_sekme == SEKMELER[2]:
                                 ws_musteriler.append_row([firma, svk_musteri_tel, "", "", "", "", "", "", ""], value_input_option="USER_ENTERED")
 
                         tarih = datetime.now().strftime("%d.%m.%Y")
+                        zaman_damgasi = simdi_damga()
                         son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
                         svk_rows, pdf_satirlari, guncellenecek_hucreler = [], [], []
                         tum_idler = ws_toplar.col_values(1)
@@ -1816,7 +1884,7 @@ elif aktif_sekme == SEKMELER[2]:
                                 guncellenecek_hucreler.append(gspread.Cell(satir_no, 7, "Sevk Edildi"))
 
                             son_svk_id += 1
-                            svk_rows.append([son_svk_id, fis_no.strip(), tarih, firma, satir["renk_no"], tr_sayi_yaz(svk_mt), tr_sayi_yaz(svk_kg), int(hedef_id)])
+                            svk_rows.append([son_svk_id, fis_no.strip(), tarih, firma, satir["renk_no"], tr_sayi_yaz(svk_mt), tr_sayi_yaz(svk_kg), int(hedef_id), AKTIF_KULLANICI, zaman_damgasi])
                             pdf_satirlari.append({"Kalite Adı": str(satir["kalite_ad"]), "Renk No": str(satir["renk_no"]), "Renk Adı": str(satir["renk_adi"]), "Metre (mt)": svk_mt, "Kilo (kg)": svk_kg})
 
                         if guncellenecek_hucreler:
@@ -1834,7 +1902,7 @@ elif aktif_sekme == SEKMELER[2]:
                     dosya_adi_anlik = f"Ceki_Listesi_{fis_no.strip()}_{guvenli_f}.pdf"
 
                     st.session_state["son_sevkiyat_wa"] = {"fis_no": fis_no.strip(), "firma": firma, "telefon": svk_musteri_tel, "top_sayisi": len(ceki_df_anlik), "toplam_mt": float(ceki_df_anlik["Metre (mt)"].sum()), "pdf_bytes": pdf_bytes_anlik, "dosya_adi": dosya_adi_anlik}
-                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) tamamlandı! Aşağıdan PDF dosyasını doğrudan WhatsApp ile gönderebilirsiniz."
+                    st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) **{AKTIF_KULLANICI}** tarafından tamamlandı!"
                     st.rerun()
 
 # === SEKME 4: ÇEKİ LİSTESİ ===
@@ -1847,6 +1915,8 @@ elif aktif_sekme == SEKMELER[3]:
         svk_tam["renk_no"] = svk_tam["renk_no"].astype(str)
         svk_tam["metre_num"] = svk_tam["metre"].apply(sayi_temizle)
         svk_tam["kg_num"] = svk_tam["kg"].apply(sayi_temizle)
+        svk_tam["sevk_eden"] = svk_tam["sevk_eden"].fillna("").astype(str) if "sevk_eden" in svk_tam.columns else ""
+        svk_tam["islem_zamani"] = svk_tam["islem_zamani"].fillna("").astype(str) if "islem_zamani" in svk_tam.columns else ""
 
         k_map = df_kartela.copy()
         k_map["renk_no"] = k_map["renk_no"].astype(str)
@@ -1858,6 +1928,8 @@ elif aktif_sekme == SEKMELER[3]:
         for fis_no_grp, grp in svk_tam.groupby("fis_no", sort=False):
             tarih_str = str(grp["tarih"].iloc[0])
             tarih_dt = pd.to_datetime(tarih_str, format="%d.%m.%Y", errors="coerce")
+            yapanlar = sorted({x.strip() for x in grp["sevk_eden"].tolist() if x.strip()})
+            zamanlar = [x.strip() for x in grp["islem_zamani"].tolist() if x.strip()]
             ozet_liste.append({
                 "Tarih": tarih_dt if pd.notna(tarih_dt) else pd.NaT,
                 "Tarih_Metin": tarih_str,
@@ -1868,10 +1940,12 @@ elif aktif_sekme == SEKMELER[3]:
                 "Top": len(grp),
                 "Metre (mt)": round(float(grp["metre_num"].sum()), 2),
                 "Kilo (kg)": round(float(grp["kg_num"].sum()), 2),
+                "Sevk Eden": ", ".join(yapanlar) if yapanlar else "-",
+                "İşlem Zamanı": zamanlar[-1] if zamanlar else tarih_str,
             })
 
         fis_ozet_df = pd.DataFrame(ozet_liste).iloc[::-1].reset_index(drop=True)
-        arama_metni = st.text_input("🔍 Çeki Listesi Ara (Müşteri, kumaş, renk veya fiş no)", placeholder="Örn: İpekyol, Tafta, 5321, 1001...", key="ceki_arama")
+        arama_metni = st.text_input("🔍 Çeki Listesi Ara (Müşteri, kumaş, renk, fiş no veya personel)", placeholder="Örn: İpekyol, Tafta, 5321, Emir...", key="ceki_arama")
 
         if arama_metni.strip():
             q = tr_kucuk(arama_metni.strip())
@@ -1879,7 +1953,8 @@ elif aktif_sekme == SEKMELER[3]:
                 fis_ozet_df["Müşteri / Firma"].apply(lambda x: q in tr_kucuk(x)) |
                 fis_ozet_df["Kumaşlar"].apply(lambda x: q in tr_kucuk(x)) |
                 fis_ozet_df["Renkler"].apply(lambda x: q in tr_kucuk(x)) |
-                fis_ozet_df["Fiş No"].apply(lambda x: q in tr_kucuk(x))
+                fis_ozet_df["Fiş No"].apply(lambda x: q in tr_kucuk(x)) |
+                fis_ozet_df["Sevk Eden"].apply(lambda x: q in tr_kucuk(x))
             )
             gosterilen_fisler = fis_ozet_df[maske_arama].reset_index(drop=True)
         else:
@@ -1889,7 +1964,7 @@ elif aktif_sekme == SEKMELER[3]:
             st.warning("Aramanızla eşleşen çeki listesi bulunamadı.")
         else:
             secim_olayi = st.dataframe(
-                gosterilen_fisler[["Tarih", "Fiş No", "Müşteri / Firma", "Kumaşlar", "Top", "Metre (mt)", "Kilo (kg)"]],
+                gosterilen_fisler[["Tarih", "Fiş No", "Müşteri / Firma", "Kumaşlar", "Top", "Metre (mt)", "Sevk Eden"]],
                 use_container_width=True, hide_index=True, on_select="rerun", selection_mode="single-row",
                 column_config={
                     "Tarih": st.column_config.DateColumn("Tarih", format="DD.MM.YYYY", width="small"),
@@ -1898,7 +1973,7 @@ elif aktif_sekme == SEKMELER[3]:
                     "Kumaşlar": st.column_config.TextColumn("Kumaşlar", width="large"),
                     "Top": st.column_config.NumberColumn("Top", format="%d", width="small"),
                     "Metre (mt)": st.column_config.NumberColumn("Metre (mt)", format="%.2f", width="small"),
-                    "Kilo (kg)": st.column_config.NumberColumn("Kilo (kg)", format="%.2f", width="small"),
+                    "Sevk Eden": st.column_config.TextColumn("Sevk Eden", width="small"),
                 },
                 key="ceki_tablosu_secim"
             )
@@ -1906,11 +1981,16 @@ elif aktif_sekme == SEKMELER[3]:
             secili_indeksler = secim_olayi.selection.rows if secim_olayi and secim_olayi.selection else []
             secili_idx = secili_indeksler[0] if (secili_indeksler and secili_indeksler[0] < len(gosterilen_fisler)) else 0
             secili_fis_satiri = gosterilen_fisler.iloc[secili_idx]
-            sec_fis_no, firma_adi_secili, tarih_secili = secili_fis_satiri["Fiş No"], secili_fis_satiri["Müşteri / Firma"], secili_fis_satiri["Tarih_Metin"]
+            sec_fis_no = secili_fis_satiri["Fiş No"]
+            firma_adi_secili = secili_fis_satiri["Müşteri / Firma"]
+            tarih_secili = secili_fis_satiri["Tarih_Metin"]
+            sevk_eden_secili = secili_fis_satiri["Sevk Eden"]
+            zaman_secili = secili_fis_satiri["İşlem Zamanı"]
             musteri_tel_secili = musteri_telefon_bul(df_musteriler, firma_adi_secili)
 
             st.markdown("---")
             st.markdown(f"#### 📋 Fiş #{sec_fis_no} — {firma_adi_secili} ({tarih_secili})")
+            st.caption(f"👤 **Sevk Eden:** {sevk_eden_secili}  |  🕒 **İşlem Zamanı:** {zaman_secili}")
 
             y_col1, y_col2 = st.columns(2)
             with y_col1:
@@ -1932,7 +2012,7 @@ elif aktif_sekme == SEKMELER[3]:
                         iade_adedi = ceki_listesi_iptal_ve_stoga_iade(sec_fis_no)
                         onbellegi_temizle()
                         del st.session_state["iptal_onay_fis"]
-                        st.session_state["basari_mesaji"] = f"♻️ Fiş No **{sec_fis_no}** iptal edildi ve **{iade_adedi} top** stoğa geri eklendi!"
+                        st.session_state["basari_mesaji"] = f"♻️ Fiş No **{sec_fis_no}** ({AKTIF_KULLANICI} tarafından) iptal edildi ve **{iade_adedi} top** stoğa geri eklendi!"
                         st.rerun()
                 with oc2:
                     if st.button("❌ Vazgeç", use_container_width=True, key="btn_iptal_vazgec"):
@@ -1991,7 +2071,7 @@ elif aktif_sekme == SEKMELER[3]:
                                 iade_ed, eklenen = ceki_listesi_guncelle(sec_fis_no, duz_fis_no, duz_firma, duz_tarih, duzenlenen_kalemler, eklenecek_top_idler)
                                 onbellegi_temizle()
                                 del st.session_state["duzenleme_modu_fis"]
-                                st.session_state["basari_mesaji"] = f"✅ Çeki listesi (**{duz_fis_no.strip()}**) güncellendi!"
+                                st.session_state["basari_mesaji"] = f"✅ Çeki listesi (**{duz_fis_no.strip()}**) **{AKTIF_KULLANICI}** tarafından güncellendi!"
                                 st.rerun()
                     with kb2:
                         if st.button("❌ İptal", use_container_width=True, key=f"btn_duz_iptal_{sec_fis_no}"):
@@ -2039,7 +2119,7 @@ elif aktif_sekme == SEKMELER[4]:
     st.subheader("🔗 Boyahane → Kartela Renk Eşleştirme Havuzu")
     st.dataframe(df_eslestirme, use_container_width=True, hide_index=True)
 
-# === SEKME 6: ÖZET, KARTELA & MÜŞTERİLER ===
+# === SEKME 6: ÖZET, KARTELA, MÜŞTERİLER & KULLANICI YÖNETİMİ ===
 elif aktif_sekme == SEKMELER[5]:
     c1, c2 = st.columns([1, 2])
     with c1:
@@ -2071,6 +2151,71 @@ elif aktif_sekme == SEKMELER[5]:
                 stok_ozet = df_kartela.copy()
                 stok_ozet["Top"], stok_ozet["Metre"], stok_ozet["Kg"] = 0, 0.0, 0.0
             st.dataframe(stok_ozet, use_container_width=True, hide_index=True)
+
+    # --- SADECE ADMİN İÇİN KULLANICI YÖNETİMİ ---
+    if ADMIN_MI:
+        st.markdown("---")
+        st.subheader("🔐 Kullanıcı & Yetki Yönetimi (Admin Paneli)")
+        uk1, uk2 = st.columns([1, 1.5])
+        with uk1:
+            st.markdown("**Yeni Kullanıcı Ekle**")
+            yeni_kul_ad = st.text_input("Kullanıcı Adı (Örn: Ahmet, Depo1)", key="yeni_kul_ad")
+            yeni_kul_sifre = st.text_input("Şifre", key="yeni_kul_sifre")
+            yeni_kul_rol = st.selectbox("Rol / Yetki", ["Personel", "Admin"], key="yeni_kul_rol")
+            if st.button("➕ Kullanıcıyı Oluştur", type="primary", use_container_width=True, key="btn_yeni_kul_ekle"):
+                ad_temiz = yeni_kul_ad.strip()
+                sifre_temiz = yeni_kul_sifre.strip()
+                if not ad_temiz or not sifre_temiz:
+                    st.error("Kullanıcı adı ve şifre boş bırakılamaz.")
+                else:
+                    mevcut_kul_adlari = [tr_kucuk(x.strip()) for x in df_kullanicilar["kullanici_adi"].astype(str).tolist()]
+                    if tr_kucuk(ad_temiz) in mevcut_kul_adlari:
+                        st.error("Bu kullanıcı adı zaten kayıtlı!")
+                    else:
+                        kolonlari_tamamla(ws_kullanicilar, KULLANICI_KOLONLARI)
+                        ws_kullanicilar.append_row([ad_temiz, sifre_temiz, yeni_kul_rol, "Aktif"], value_input_option="USER_ENTERED")
+                        onbellegi_temizle()
+                        st.session_state["basari_mesaji"] = f"✅ '{ad_temiz}' ({yeni_kul_rol}) kullanıcısı oluşturuldu!"
+                        st.rerun()
+
+        with uk2:
+            st.markdown("**Kayıtlı Kullanıcılar & Şifre / Durum Düzenleme**")
+            duz_kul = st.data_editor(
+                df_kullanicilar[KULLANICI_KOLONLARI].copy(),
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "kullanici_adi": st.column_config.TextColumn("Kullanıcı Adı"),
+                    "sifre": st.column_config.TextColumn("Şifre"),
+                    "rol": st.column_config.SelectboxColumn("Rol", options=["Admin", "Personel"], default="Personel"),
+                    "durum": st.column_config.SelectboxColumn("Durum", options=["Aktif", "Pasif"], default="Aktif"),
+                },
+                key="kullanici_editor"
+            )
+            if st.button("💾 Kullanıcı Değişikliklerini Kaydet", use_container_width=True, key="btn_kul_guncelle"):
+                temiz_k = duz_kul[duz_kul["kullanici_adi"].notna() & (duz_kul["kullanici_adi"].astype(str).str.strip() != "")]
+                aktif_admin_var = any(
+                    (str(r.get("rol", "")).strip() == "Admin") and (str(r.get("durum", "Aktif")).strip() != "Pasif")
+                    for _, r in temiz_k.iterrows()
+                )
+                if not aktif_admin_var:
+                    st.error("❌ Sistemde en az 1 aktif Admin kalmalıdır!")
+                else:
+                    satirlar = [KULLANICI_KOLONLARI] + [
+                        [
+                            metin_hucre_temizle(r.get("kullanici_adi", "")),
+                            metin_hucre_temizle(r.get("sifre", "")),
+                            metin_hucre_temizle(r.get("rol", "Personel")) or "Personel",
+                            metin_hucre_temizle(r.get("durum", "Aktif")) or "Aktif",
+                        ]
+                        for _, r in temiz_k.iterrows()
+                    ]
+                    ws_kullanicilar.clear()
+                    ws_kullanicilar.update("A1", satirlar, value_input_option="USER_ENTERED")
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = "✅ Kullanıcı ve yetki ayarları güncellendi!"
+                    st.rerun()
 
     st.markdown("---")
     st.subheader("👥 Müşteri Listesi & Cari Bilgileri")
