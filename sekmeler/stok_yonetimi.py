@@ -64,7 +64,15 @@ def musteri_portal_yetki_guncelle(firma_adi, telefon, yeni_durum, yeni_sifre_ham
 def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
-    with st.expander("🔐 Müşteri Canlı Stok Kataloğu Onay & Erişim Yönetimi", expanded=False):
+    # Onay bekleyen müşteri varsa kutu otomatik açık gelsin
+    onay_bekleyen_var = False
+    if admin_mi and not df_musteriler.empty and "portal_durum" in df_musteriler.columns:
+        onay_bekleyen_var = any(
+            str(x).strip() == "Onay Bekliyor"
+            for x in df_musteriler["portal_durum"].fillna("")
+        )
+
+    with st.expander("🔐 Müşteri Canlı Stok Kataloğu Onay & Erişim Yönetimi", expanded=onay_bekleyen_var):
         st.markdown("**1. Müşteriye Gönderilecek Katalog Linki**")
         st.caption("Müşteriler bu linkten şifre ile başvuru yapar; yalnızca Admin onayladığı firmalar stokları görebilir.")
         musteri_katalog_link_paylas_ciz()
@@ -106,7 +114,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                             st.rerun()
                 st.markdown("")
 
-            # Herhangi bir müşteriye manuel yetki / şifre tanımlama veya erişimi kesme
             secenek_listesi = [
                 f"{r['firma_temiz']} ({r['tel_temiz']}) — [{r['durum_temiz'] if r['durum_temiz'] else 'Yetkisiz'}]"
                 for _, r in mus_df.iterrows()
