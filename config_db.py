@@ -14,7 +14,8 @@ from googleapiclient.http import MediaIoBaseUpload
 from utils import simdi_damga, tr_kucuk, musteri_telefon_bul
 
 KARTELA_KOLONLARI = ["renk_no", "kalite_ad", "renk_adi", "gorsel_url"]
-MUSTERI_KOLONLARI = ["firma_adi", "telefon", "eposta", "adres", "il", "ilce", "vergi_dairesi", "vergi_no", "not", "portal_sifre"]
+MUSTERI_KOLONLARI = [    "firma_adi", "telefon", "eposta", "adres", "il", "ilce",
+    "vergi_dairesi", "vergi_no", "not", "portal_sifre", "portal_durum"]
 TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod", "ekleyen", "ekleme_tarihi", "raf_no", "konum_notu"]
 SEVKIYAT_KOLONLARI = ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id", "sevk_eden", "islem_zamani"]
 KULLANICI_KOLONLARI = ["kullanici_adi", "sifre", "rol", "durum"]
