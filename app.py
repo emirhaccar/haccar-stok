@@ -1,6 +1,8 @@
 import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
+import base64
+import os
 import time
 
 st.set_page_config(
@@ -88,6 +90,23 @@ if str(st.query_params.get("musteri", "")).strip().lower() in ("1", "true", "eve
     st.stop()
 
 
+def giris_logosu_html_getir():
+    adaylar = ["logo_hd.png", "logo_hd.jpg", "logo_hd.jpeg", "LOGO_HD.png", "LOGO_HD.jpg"]
+    secilen_yol = next((p for p in adaylar if os.path.exists(p)), None) or sabit_logo_yol_getir()
+    if not secilen_yol or not os.path.exists(secilen_yol):
+        return None
+    ext = os.path.splitext(secilen_yol)[1].lower()
+    mime = "image/png" if ext == ".png" else "image/jpeg"
+    with open(secilen_yol, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("utf-8")
+    return f"""
+        <div style="text-align:center; margin-bottom: 10px;">
+            <img src="data:{mime};base64,{b64}"
+                 style="width: 210px; max-width: 72%; height: auto; border-radius: 6px; object-fit: contain;" />
+        </div>
+    """
+
+
 def sifre_kontrol():
     if st.session_state.get("giris_yapildi") is True:
         return
@@ -101,12 +120,12 @@ def sifre_kontrol():
     kullanici_listesi = aktif_kul["kullanici_adi"].astype(str).str.strip().tolist()
     _, c_orta, _ = st.columns([1, 1.3, 1])
     with c_orta:
-        logo_yolu = sabit_logo_yol_getir()
-        if logo_yolu:
-            st.image(logo_yolu, width=230)
+        logo_html = giris_logosu_html_getir()
+        if logo_html:
+            st.markdown(logo_html, unsafe_allow_html=True)
         else:
-            st.markdown("## 🧵 HACCAR TEKSTİL")
-        st.markdown("### Stok & Sevkiyat Programı")
+            st.markdown("<h2 style='text-align:center;'>🧵 HACCAR TEKSTİL</h2>", unsafe_allow_html=True)
+        st.markdown("<h3 style='text-align:center; margin-top:0;'>Stok & Sevkiyat Programı</h3>", unsafe_allow_html=True)
         st.markdown("---")
 
         secilen_kul = st.selectbox("Kullanıcı Seçin", kullanici_listesi, key="login_user_select")
