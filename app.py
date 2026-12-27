@@ -104,45 +104,48 @@ sifre_kontrol()
 MUSTERI_KOLONLARI = ["firma_adi", "telefon", "eposta", "adres", "il", "ilce", "vergi_dairesi", "vergi_no", "not"]
 TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod"]
 
-# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI (TAM ÖNBELLEKLİ & KOTA KORUMALI) ---
-@st.cache_resource
+# --- 2. GOOGLE SHEETS & DRIVE BAĞLANTISI (GERÇEK HATA GÖSTERİMLİ) ---
 def baglan_google():
-    scopes = ["[https://www.googleapis.com/auth/spreadsheets](https://www.googleapis.com/auth/spreadsheets)", "[https://www.googleapis.com/auth/drive](https://www.googleapis.com/auth/drive)"]
-    creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
-    client = gspread.authorize(creds)
-    drive_service = build("drive", "v3", credentials=creds)
+    try:
+        scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+        bilgi = dict(st.secrets["gcp_service_account"])
+        if "private_key" in bilgi:
+            bilgi["private_key"] = str(bilgi["private_key"]).replace("\\n", "\n")
+        creds = Credentials.from_service_account_info(bilgi, scopes=scopes)
+        client = gspread.authorize(creds)
+        drive_service = build("drive", "v3", credentials=creds)
 
-    for deneme in range(4):
-        try:
-            sh = client.open("Isletme_Stok_DB")
-            mevcut_sayfalar = {ws.title: ws for ws in sh.worksheets()}
+        sh = client.open("Isletme_Stok_DB")
+        mevcut_sayfalar = {ws.title: ws for ws in sh.worksheets()}
 
-            ws_kartela = mevcut_sayfalar["kartela"]
-            ws_eslestirme = mevcut_sayfalar["eslestirme"]
-            ws_toplar = mevcut_sayfalar["toplar"]
-            ws_sevkiyat = mevcut_sayfalar["sevkiyatlar"]
+        ws_kartela = mevcut_sayfalar["kartela"]
+        ws_eslestirme = mevcut_sayfalar["eslestirme"]
+        ws_toplar = mevcut_sayfalar["toplar"]
+        ws_sevkiyat = mevcut_sayfalar["sevkiyatlar"]
 
-            if "musteriler" in mevcut_sayfalar:
-                ws_musteriler = mevcut_sayfalar["musteriler"]
-                basliklar = ws_musteriler.row_values(1)
-                if not basliklar:
-                    ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
-                else:
-                    eksikler = [k for k in MUSTERI_KOLONLARI if k not in basliklar]
-                    if eksikler:
-                        if ws_musteriler.col_count < len(basliklar) + len(eksikler):
-                            ws_musteriler.resize(cols=len(basliklar) + len(eksikler))
-                        for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
-                            ws_musteriler.update_cell(1, idx, k)
-            else:
-                ws_musteriler = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
+        if "musteriler" in mevcut_sayfalar:
+            ws_musteriler = mevcut_sayfalar["musteriler"]
+            basliklar = ws_musteriler.row_values(1)
+            if not basliklar:
                 ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
+            else:
+                eksikler = [k for k in MUSTERI_KOLONLARI if k not in basliklar]
+                if eksikler:
+                    if ws_musteriler.col_count < len(basliklar) + len(eksikler):
+                        ws_musteriler.resize(cols=len(basliklar) + len(eksikler))
+                    for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
+                        ws_musteriler.update_cell(1, idx, k)
+        else:
+            ws_musteriler = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
+            ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
 
-            return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler
-        except Exception as e:
-            if deneme == 3:
-                raise e
-            time.sleep(3 * (deneme + 1))
+        return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler
+    except Exception as e:
+        st.error(f"Google Bağlantı Hatası: {type(e).__name__} — {str(e)}")
+        if getattr(e, "__cause__", None):
+            st.code(f"Alt Sebep: {repr(e.__cause__)}")
+        st.info(f"Kullanılan Servis Hesabı: {st.secrets.get('gcp_service_account', {}).get('client_email', 'Bulunamadı')}")
+        st.stop()
 
 sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler = baglan_google()
 
@@ -525,9 +528,9 @@ def font_hazirla():
     if os.path.exists(font_yolu) and os.path.getsize(font_yolu) > 10000:
         return font_yolu
     kaynaklar = [
-        "[https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf](https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf)",
-        "[https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf](https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf)",
-        "[https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf](https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf)",
+        "https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf",
+        "https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf",
+        "https://raw.githubusercontent.com/matplotlib/matplotlib/main/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf",
     ]
     for url in kaynaklar:
         try:
@@ -910,7 +913,7 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon_raw,
     b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
     guvenli_dosya = json.dumps(dosya_adi)
     guvenli_baslik = json.dumps(f"Çeki Listesi - {firma_adi}")
-    wa_chat_url = f"[https://wa.me/](https://wa.me/){wa_numara}" if wa_numara else "[https://web.whatsapp.com/](https://web.whatsapp.com/)"
+    wa_chat_url = f"https://wa.me/{wa_numara}" if wa_numara else "https://web.whatsapp.com/"
 
     html_kod = f"""
     <!DOCTYPE html><html><head><meta charset="utf-8"><style>
