@@ -84,7 +84,11 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         else:
             st.info("Henüz stok kaydı bulunmuyor.")
 
-    with st.expander("➕ Manuel Yeni Top Ekle"):
+    # --- MANUEL YENİ TOP EKLE (ST.FORM İLE ASLA KENDİ KENDİNE KAPANMAZ) ---
+    if "manuel_ekle_acik" not in st.session_state:
+        st.session_state["manuel_ekle_acik"] = False
+
+    with st.expander("➕ Manuel Yeni Top Ekle", expanded=st.session_state["manuel_ekle_acik"]):
         if df_kartela.empty:
             st.warning("Önce '🎨 Kartela & Renk Tanımlama' sekmesinden en az bir kartela kartı oluşturun.")
         else:
@@ -95,44 +99,48 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 (df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")").tolist(),
                 key=_tr_alfabetik_anahtar
             )
-            m_kartela = st.selectbox(
-                "Kalite & Renk Seç *",
-                options=kartela_secenekleri,
-                index=None,
-                placeholder="Kumaş kalitesi veya renk numarası yazarak arayın...",
-                key=f"manuel_k_{st.session_state['manuel_k_sayac']}"
-            )
-            mc_b1, mc_b2 = st.columns(2)
-            with mc_b1:
-                m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş", key="manuel_b")
-            with mc_b2:
-                m_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...", key="manuel_barkod")
-            mc_mt, mc_kg = st.columns(2)
-            with mc_mt:
-                m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f", key="manuel_mt")
-            with mc_kg:
-                m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f", key="manuel_kg")
-            mc_raf, mc_not = st.columns([1, 2])
-            with mc_raf:
-                m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...", key="manuel_raf")
-            with mc_not:
-                m_konum_notu = st.text_input("🪵 Palet / Konum Notu (Rafta değilse)", placeholder="Örn: Palet 2 üzeri, Giriş sağ palet...", key="manuel_konum_notu")
 
-            temiz_m_barkod_on = barkod_temizle(m_barkod)
-            mevcut_barkodlar_on = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
-            manuel_mukerrer_var = bool(temiz_m_barkod_on and temiz_m_barkod_on in mevcut_barkodlar_on)
-            manuel_mukerrer_onay = True
-            if manuel_mukerrer_var:
-                st.warning(f"⚠️ **{temiz_m_barkod_on}** barkodlu top sistemde zaten kayıtlı görünüyor.")
-                manuel_mukerrer_onay = st.checkbox("⚠️ Bu barkodu yine de yeni top olarak eklemek istediğime eminim", value=False, key="manuel_mukerrer_onay_chk")
+            with st.form(key=f"form_manuel_top_ekle_{st.session_state['manuel_k_sayac']}", clear_on_submit=False):
+                m_kartela = st.selectbox(
+                    "Kalite & Renk Seç *",
+                    options=kartela_secenekleri,
+                    index=None,
+                    placeholder="Kumaş kalitesi veya renk numarası yazarak arayın...",
+                )
+                mc_b1, mc_b2 = st.columns(2)
+                with mc_b1:
+                    m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş")
+                with mc_b2:
+                    m_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...")
+                mc_mt, mc_kg = st.columns(2)
+                with mc_mt:
+                    m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f")
+                with mc_kg:
+                    m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f")
+                mc_raf, mc_not = st.columns([1, 2])
+                with mc_raf:
+                    m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...")
+                with mc_not:
+                    m_konum_notu = st.text_input("🪵 Palet / Konum Notu (Rafta değilse)", placeholder="Örn: Palet 2 üzeri, Giriş sağ palet...")
 
-            if st.button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True, key="btn_manuel_top_ekle"):
+                manuel_mukerrer_onay = st.checkbox(
+                    "Aynı barkod sistemde varsa bile yeni top olarak ekle",
+                    value=False,
+                )
+                form_gonderildi = st.form_submit_button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True)
+
+            if form_gonderildi:
+                st.session_state["manuel_ekle_acik"] = True
+                temiz_m_barkod_on = barkod_temizle(m_barkod)
+                mevcut_barkodlar_on = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
+                manuel_mukerrer_var = bool(temiz_m_barkod_on and temiz_m_barkod_on in mevcut_barkodlar_on)
+
                 if not m_kartela:
                     st.error("⚠️ Lütfen önce 'Kalite & Renk Seç' kutusundan kumaş ve renk seçin!")
                 elif m_mt <= 0:
-                    st.error("Metre 0'dan büyük olmalı.")
+                    st.error("⚠️ Metre 0'dan büyük olmalı.")
                 elif manuel_mukerrer_var and not manuel_mukerrer_onay:
-                    st.warning("⚠️ Devam etmek için yukarıdaki 'eminim' onay kutucuğunu işaretleyin.")
+                    st.warning(f"⚠️ **{temiz_m_barkod_on}** barkodlu top sistemde zaten kayıtlı. Eklemek için onay kutusunu işaretleyip tekrar basın.")
                 else:
                     toplar_baslik_kontrol()
                     sec_r = m_kartela.split(" | ")[0].strip()
@@ -144,6 +152,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                         m_raf.strip(), m_konum_notu.strip()
                     ], value_input_option="USER_ENTERED")
                     st.session_state["manuel_k_sayac"] += 1
+                    st.session_state["manuel_ekle_acik"] = True
                     onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ **{m_kartela}** ({m_mt:.2f} mt) **{aktif_kullanici}** tarafından stoğa eklendi!"
                     st.rerun()
