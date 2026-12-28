@@ -35,21 +35,13 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
     if "fis_uploader_key" not in st.session_state:
         st.session_state["fis_uploader_key"] = 0
 
-    col_up1, col_up2 = st.columns([1.4, 1])
-    with col_up1:
-        js_foto = mobil_foto_al(
-            etiket="📸 Kamerayla Çek veya Galeriden Seç (Otomatik Sıkıştırmalı)",
-            max_dim=1600,
-            quality=0.82,
-            max_b64_len=260000,
-            key=f"fis_js_{st.session_state['fis_uploader_key']}",
-        )
-    with col_up2:
-        yuklenen_foto = st.file_uploader(
-            "Alternatif Klasik Yükleyici (Bilgisayar / Küçük Dosya)",
-            type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
-            key=f"fis_uploader_{st.session_state['fis_uploader_key']}",
-        )
+    js_foto = mobil_foto_al(
+        etiket="🖼️ Galeriden / Dosyadan Seç",
+        max_dim=1600,
+        quality=0.82,
+        max_b64_len=260000,
+        key=f"fis_js_{st.session_state['fis_uploader_key']}",
+    )
 
     if js_foto is not None:
         ts_id = js_foto.get("ts")
@@ -62,32 +54,23 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             }
             st.rerun()
 
-    if yuklenen_foto is not None:
-        foto_bytes = yuklenen_foto.getvalue()
-        if foto_bytes:
-            st.session_state["secili_fis_foto"] = {
-                "bytes": foto_bytes,
-                "ad": yuklenen_foto.name,
-                "boyut_kb": round(len(foto_bytes) / 1024, 1),
-            }
-
     if "secili_fis_foto" in st.session_state:
         foto_bilgi = st.session_state["secili_fis_foto"]
         fc_prev, fc_act = st.columns([1, 2])
         with fc_prev:
             try:
-                st.image(foto_bilgi["bytes"], caption=f"{foto_bilgi['ad']} ({foto_bilgi['boyut_kb']} KB)", use_container_width=True)
+                st.image(foto_bilgi["bytes"], caption=f"{foto_bilgi['ad']} ({foto_bilgi['boyut_kb']} KB)", width="stretch")
             except Exception:
                 st.info(f"📎 Seçili dosya: **{foto_bilgi['ad']}** ({foto_bilgi['boyut_kb']} KB)")
         with fc_act:
-            if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary", use_container_width=True, key="btn_fisi_oku"):
+            if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary", width="stretch", key="btn_fisi_oku"):
                 try:
                     with st.spinner("Yapay zeka fişteki barkod, metre ve kiloları okuyor..."):
                         st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(foto_bilgi["bytes"])
                 except Exception as e:
                     st.error(f"⚠️ Fotoğraf okunurken hata oluştu, tekrar deneyin: {e}")
 
-            if st.button("❌ Seçili Fotoğrafı Kaldır", use_container_width=True, key="btn_foto_temizle"):
+            if st.button("❌ Seçili Fotoğrafı Kaldır", width="stretch", key="btn_foto_temizle"):
                 st.session_state.pop("secili_fis_foto", None)
                 st.session_state.pop("okunan_fis", None)
                 st.session_state["fis_uploader_key"] += 1
@@ -131,7 +114,7 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
         ham_df = ham_df[["barkod", "metre", "kg"]]
 
         toplar_edit = st.data_editor(
-            ham_df, num_rows="dynamic", use_container_width=True,
+            ham_df, num_rows="dynamic", width="stretch",
             column_config={
                 "barkod": st.column_config.TextColumn("Barkod No"),
                 "metre": st.column_config.NumberColumn("Metre (mt)", format="%.2f", step=0.1),
@@ -190,7 +173,7 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                 direkt_ambar = st.text_input("Ambar / Nakliyeci Adı", placeholder="Örn: Bursa Anadolu Ambarı...", key="direkt_ambar")
 
         buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
-        if st.button(buton_etiketi, type="primary", use_container_width=True):
+        if st.button(buton_etiketi, type="primary", width="stretch"):
             if mukerrer_durumu_var and not mukerrer_onay_verildi:
                 st.warning("⚠️ Bu fişte mükerrer kayıt uyarısı var. Devam etmek için tablonun hemen altındaki **'eminim'** onay kutucuğunu işaretleyin.")
             elif not secili_renk_no:
