@@ -1,5 +1,8 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
+import base64
+import json
 
 from config_db import (
     ws_kartela,
@@ -22,6 +25,106 @@ from utils import (
 )
 
 
+def _kartela_foto_js_yukleyici(etiket="📷 Kumaş Fotoğrafı Çek / Seç", uid="k1"):
+    """
+    Kartela fotoğrafını sunucuya göndermeden önce tarayıcıda ~32 KB JPEG'e küçültür.
+    Böylece hem telefonda takılmaz hem de Drive/Sheets sınırlarına takılmadan anında kaydedilir.
+    """
+    bilesen_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <style>
+      * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+      body {{ margin: 0; padding: 2px; background: transparent; }}
+      .box {{
+        border: 1.8px dashed #94a3b8;
+        border-radius: 8px;
+        padding: 10px;
+        text-align: center;
+        background: #f8fafc;
+        cursor: pointer;
+        display: block;
+      }}
+      .box:hover {{ border-color: #2563eb; background: #eff6ff; }}
+      .btn-lbl {{
+        display: inline-block;
+        background: #334155;
+        color: #fff;
+        padding: 7px 14px;
+        border-radius: 6px;
+        font-size: 13px;
+        font-weight: 600;
+      }}
+      .status {{ margin-top: 6px; font-size: 12px; color: #475569; }}
+    </style>
+    </head>
+    <body>
+      <label class="box" for="in_{uid}">
+        <div class="btn-lbl">{etiket}</div>
+        <div class="status" id="st_{uid}">Telefondan çekilen fotoğraflar otomatik küçültülür</div>
+      </label>
+      <input type="file" id="in_{uid}" accept="image/*" style="display:none" />
+      <script>
+        const fileIn = document.getElementById("in_{uid}");
+        const stTxt = document.getElementById("st_{uid}");
+        function sendMsg(type, data) {{
+          window.parent.postMessage(Object.assign({{ isStreamlitMessage: true, type: type }}, data), "*");
+        }}
+        window.addEventListener("message", function(event) {{
+          if (event.data && event.data.type === "streamlit:render") {{
+            sendMsg("streamlit:setFrameHeight", {{ height: 80 }});
+          }}
+        }});
+        sendMsg("streamlit:componentReady", {{ apiVersion: 1 }});
+        sendMsg("streamlit:setFrameHeight", {{ height: 80 }});
+
+        fileIn.addEventListener("change", function(e) {{
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          stTxt.innerText = "⏳ Fotoğraf küçültülüyor...";
+          const reader = new FileReader();
+          reader.onload = function(ev) {{
+            const img = new Image();
+            img.onload = function() {{
+              let w = img.width, h = img.height;
+              const maxDim = 900;
+              if (w > maxDim || h > maxDim) {{
+                if (w > h) {{ h = Math.round((h * maxDim) / w); w = maxDim; }}
+                else {{ w = Math.round((w * maxDim) / h); h = maxDim; }}
+              }}
+              const canvas = document.createElement("canvas");
+              canvas.width = w; canvas.height = h;
+              const ctx = canvas.getContext("2d");
+              ctx.fillStyle = "#FFFFFF";
+              ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+
+              let q = 0.78;
+              let dataUrl = canvas.toDataURL("image/jpeg", q);
+              while (dataUrl.length > 44000 && q > 0.35) {{
+                q -= 0.08;
+                dataUrl = canvas.toDataURL("image/jpeg", q);
+              }}
+              const b64 = dataUrl.split(",")[1];
+              const kb = Math.round((b64.length * 3 / 4) / 1024);
+              stTxt.innerText = "✅ Hazır (" + kb + " KB) — Kaydet butonuna basabilirsiniz";
+              sendMsg("streamlit:setComponentValue", {{
+                value: JSON.stringify({{ b64: b64, kb: kb, ts: Date.now() }})
+              }});
+            }};
+            img.src = ev.target.result;
+          }};
+          reader.readAsDataURL(file);
+        }});
+      </script>
+    </body>
+    </html>
+    """
+    return components.html(bilesen_html, height=84)
+
+
 def render_renk_eslestirme(df_eslestirme):
     st.subheader("🔗 Boyahane → Kartela Renk Eşleştirme Havuzu")
     st.dataframe(df_eslestirme, use_container_width=True, hide_index=True)
@@ -34,7 +137,20 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
         r_no = st.text_input("Renk No (Benzersiz)")
         k_ad = st.text_input("Kalite Adı")
         r_ad = st.text_input("Renk Açıklaması")
-        k_foto = st.file_uploader("Kartela Fotoğrafı (Müşteri Kataloğu için - Opsiyonel)", type=["jpg", "jpeg", "png", "webp"], key="yeni_kartela_foto")
+
+        js_yeni_k = _kartela_foto_js_yukleyici("📷 Kartela Fotoğrafı Çek / Seç (Opsiyonel)", uid="yeni_k")
+        if isinstance(js_yeni_k, str) and js_yeni_k.startswith("{"):
+            try:
+                v = json.loads(js_yeni_k)
+                if v.get("ts") and st.session_state.get("yeni_k_ts") != v["ts"]:
+                    st.session_state["yeni_k_ts"] = v["ts"]
+                    st.session_state["yeni_k_bytes"] = base64.b64decode(v["b64"])
+            except Exception:
+                pass
+
+        if st.session_state.get("yeni_k_bytes"):
+            st.image(st.session_state["yeni_k_bytes"], width=140, caption="Seçili kartela görseli")
+
         if st.button("Kartı Kaydet", type="primary", use_container_width=True):
             if r_no and k_ad:
                 if not df_kartela.empty and r_no.strip() in df_kartela["renk_no"].astype(str).values:
@@ -43,9 +159,11 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     with st.spinner("Kartela kaydediliyor..."):
                         kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
                         g_ref = ""
-                        if k_foto is not None:
-                            g_ref = kartela_gorseli_drive_yukle(k_foto.getvalue(), r_no.strip())
+                        sec_bytes = st.session_state.get("yeni_k_bytes")
+                        if sec_bytes:
+                            g_ref = kartela_gorseli_drive_yukle(sec_bytes, r_no.strip())
                         ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip(), g_ref], value_input_option="USER_ENTERED")
+                    st.session_state.pop("yeni_k_bytes", None)
                     onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ {r_no.strip()} - {k_ad.strip()} kartelaya eklendi!"
                     st.rerun()
@@ -58,15 +176,30 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                 for _, r in df_kartela.iterrows()
             ]
             secili_k_foto_hedef = st.selectbox("Renk Seçin", k_secenek_listesi, key="mevcut_kartela_foto_sec")
-            guncel_k_foto = st.file_uploader("Kartela Fotoğrafı Seç", type=["jpg", "jpeg", "png", "webp"], key="mevcut_kartela_foto_dosya")
+
+            js_gunc_k = _kartela_foto_js_yukleyici("📷 Kartela Fotoğrafı Çek / Seç", uid="gunc_k")
+            if isinstance(js_gunc_k, str) and js_gunc_k.startswith("{"):
+                try:
+                    v2 = json.loads(js_gunc_k)
+                    if v2.get("ts") and st.session_state.get("gunc_k_ts") != v2["ts"]:
+                        st.session_state["gunc_k_ts"] = v2["ts"]
+                        st.session_state["gunc_k_bytes"] = base64.b64decode(v2["b64"])
+                except Exception:
+                    pass
+
+            if st.session_state.get("gunc_k_bytes"):
+                st.image(st.session_state["gunc_k_bytes"], width=140, caption="Yüklenecek görsel")
+
             if st.button("📤 Fotoğrafı Kartelaya Kaydet", use_container_width=True, key="btn_kartela_foto_guncelle"):
-                if guncel_k_foto is None:
-                    st.warning("Lütfen önce bir fotoğraf seçin.")
+                gunc_bytes = st.session_state.get("gunc_k_bytes")
+                if not gunc_bytes:
+                    st.warning("Lütfen önce yukarıdan bir fotoğraf çekin veya seçin.")
                 else:
                     hedef_r_no = secili_k_foto_hedef.split(" | ")[0].strip()
-                    with st.spinner("Kartela fotoğrafı Google Drive'a yükleniyor..."):
-                        g_ref = kartela_gorseli_drive_yukle(guncel_k_foto.getvalue(), hedef_r_no)
+                    with st.spinner("Kartela fotoğrafı kaydediliyor..."):
+                        g_ref = kartela_gorseli_drive_yukle(gunc_bytes, hedef_r_no)
                         kartela_gorsel_kolonu_guncelle(hedef_r_no, g_ref)
+                    st.session_state.pop("gunc_k_bytes", None)
                     drive_gorsel_bytes_getir.clear()
                     onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ **{hedef_r_no}** kartela fotoğrafı güncellendi!"
