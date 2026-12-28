@@ -80,13 +80,16 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         if df_kartela.empty:
             st.warning("Önce '🎨 Kartela & Renk Tanımlama' sekmesinden en az bir kartela kartı oluşturun.")
         else:
+            if "manuel_k_sayac" not in st.session_state:
+                st.session_state["manuel_k_sayac"] = 0
+
             kartela_secenekleri = (df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")").tolist()
             m_kartela = st.selectbox(
                 "Kalite & Renk Seç *",
                 options=kartela_secenekleri,
                 index=None,
-                placeholder="Lütfen önce kumaş kalitesi ve rengi seçin...",
-                key="manuel_k"
+                placeholder="Kumaş kalitesi veya renk numarası yazarak arayın...",
+                key=f"manuel_k_{st.session_state['manuel_k_sayac']}"
             )
             mc_b1, mc_b2 = st.columns(2)
             with mc_b1:
@@ -129,6 +132,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                         temiz_m_barkod_on, aktif_kullanici, simdi_damga(),
                         m_raf.strip(), m_konum_notu.strip()
                     ], value_input_option="USER_ENTERED")
+                    st.session_state["manuel_k_sayac"] += 1
                     onbellegi_temizle()
                     st.session_state["basari_mesaji"] = f"✅ **{m_kartela}** ({m_mt:.2f} mt) **{aktif_kullanici}** tarafından stoğa eklendi!"
                     st.rerun()
