@@ -5,7 +5,7 @@ import json
 import streamlit as st
 import streamlit.components.v1 as components
 
-_BILESEN_DIZINI = os.path.join(tempfile.gettempdir(), "haccar_foto_comp_v3")
+_BILESEN_DIZINI = os.path.join(tempfile.gettempdir(), "haccar_foto_comp_v4")
 os.makedirs(_BILESEN_DIZINI, exist_ok=True)
 
 _INDEX_HTML = """<!DOCTYPE html>
@@ -65,9 +65,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     <div class="status" id="stTxt">Fotoğraf telefonda otomatik küçültülüp sunucuya aktarılır</div>
   </div>
 
-  <!-- Doğrudan arka kamerayı açan input -->
   <input type="file" id="camIn" accept="image/*" capture="environment" style="display:none" />
-  <!-- Hem galeri hem kamera/dosya menüsü sunan standart input -->
   <input type="file" id="galIn" accept="image/*" style="display:none" />
 
   <script>
@@ -75,21 +73,45 @@ _INDEX_HTML = """<!DOCTYPE html>
     const galIn = document.getElementById("galIn");
     const stTxt = document.getElementById("stTxt");
     const btnLbl = document.getElementById("btnLbl");
-    let maxDim = 1600;
-    let initQuality = 0.82;
-    let maxBase64Len = 260000;
+    let maxDim = 1280;
+    let initQuality = 0.78;
+    let maxBase64Len = 135000;
+    let sonPayloadStr = null;
 
     function sendMsg(type, data) {
       window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
     }
 
+    function payloadIlet(payloadStr) {
+      if (!payloadStr) return;
+      sonPayloadStr = payloadStr;
+      sendMsg("streamlit:setComponentValue", { value: payloadStr });
+      setTimeout(function() {
+        if (sonPayloadStr === payloadStr) {
+          sendMsg("streamlit:setComponentValue", { value: payloadStr });
+        }
+      }, 650);
+    }
+
+    document.addEventListener("visibilitychange", function() {
+      if (!document.hidden && sonPayloadStr) {
+        sendMsg("streamlit:setComponentValue", { value: sonPayloadStr });
+      }
+    });
+
+    window.addEventListener("focus", function() {
+      if (sonPayloadStr) {
+        sendMsg("streamlit:setComponentValue", { value: sonPayloadStr });
+      }
+    });
+
     window.addEventListener("message", function(event) {
       if (event.data && event.data.type === "streamlit:render") {
         const args = event.data.args || {};
         if (args.etiket) btnLbl.innerText = args.etiket;
-        if (args.max_dim) maxDim = args.max_dim;
+        if (args.max_dim) maxDim = Math.min(args.max_dim, 1280);
         if (args.quality) initQuality = args.quality;
-        if (args.max_b64_len) maxBase64Len = args.max_b64_len;
+        if (args.max_b64_len) maxBase64Len = Math.min(args.max_b64_len, 135000);
         sendMsg("streamlit:setFrameHeight", { height: 102 });
       }
     });
@@ -100,16 +122,15 @@ _INDEX_HTML = """<!DOCTYPE html>
     function hamDosyaGonder(file, dataUrl) {
       const b64 = dataUrl.split(",")[1];
       const kb = Math.round((b64.length * 3 / 4) / 1024);
-      stTxt.innerText = "✅ Orijinal aktarıldı (" + kb + " KB)";
-      sendMsg("streamlit:setComponentValue", {
-        value: JSON.stringify({
-          name: file.name || "foto.jpg",
-          b64: b64,
-          kb: kb,
-          raw: true,
-          ts: Date.now()
-        })
+      stTxt.innerText = "✅ Aktarıldı (" + kb + " KB) - Yükleniyor...";
+      const payload = JSON.stringify({
+        name: file.name || "foto.jpg",
+        b64: b64,
+        kb: kb,
+        raw: true,
+        ts: Date.now()
       });
+      payloadIlet(payload);
     }
 
     function dosyaIsle(e) {
@@ -150,24 +171,35 @@ _INDEX_HTML = """<!DOCTYPE html>
 
             let q = initQuality;
             let dataUrl = canvas.toDataURL("image/jpeg", q);
-            while (dataUrl.length > maxBase64Len && q > 0.35) {
+            while (dataUrl.length > maxBase64Len && q > 0.30) {
               q -= 0.08;
               dataUrl = canvas.toDataURL("image/jpeg", q);
             }
 
+            // Hala büyükse çözünürlüğü bir kademe daha düşür (mobil WebSocket limiti için)
+            if (dataUrl.length > maxBase64Len) {
+              const w2 = Math.round(w * 0.72);
+              const h2 = Math.round(h * 0.72);
+              canvas.width = w2;
+              canvas.height = h2;
+              ctx.fillStyle = "#FFFFFF";
+              ctx.fillRect(0, 0, w2, h2);
+              ctx.drawImage(img, 0, 0, w2, h2);
+              dataUrl = canvas.toDataURL("image/jpeg", 0.65);
+            }
+
             const b64 = dataUrl.split(",")[1];
             const kb = Math.round((b64.length * 3 / 4) / 1024);
-            stTxt.innerText = "✅ Aktarıldı (" + kb + " KB)";
+            stTxt.innerText = "✅ Aktarıldı (" + kb + " KB) - Yükleniyor...";
 
-            sendMsg("streamlit:setComponentValue", {
-              value: JSON.stringify({
-                name: (file.name || "foto").replace(/\\.[^.]+$/, "") + ".jpg",
-                b64: b64,
-                kb: kb,
-                raw: false,
-                ts: Date.now()
-              })
+            const payload = JSON.stringify({
+              name: (file.name || "foto").replace(/\\.[^.]+$/, "") + ".jpg",
+              b64: b64,
+              kb: kb,
+              raw: false,
+              ts: Date.now()
             });
+            payloadIlet(payload);
           } catch (err) {
             hamDosyaGonder(file, rawDataUrl);
           }
@@ -193,10 +225,10 @@ _INDEX_HTML = """<!DOCTYPE html>
 with open(os.path.join(_BILESEN_DIZINI, "index.html"), "w", encoding="utf-8") as _f:
     _f.write(_INDEX_HTML)
 
-_foto_component = components.declare_component("haccar_foto_yukleyici_v3", path=_BILESEN_DIZINI)
+_foto_component = components.declare_component("haccar_foto_yukleyici_v4", path=_BILESEN_DIZINI)
 
 
-def _python_tarafi_normalize_et(ham_bytes, max_dim=1600, max_b64_len=260000):
+def _python_tarafi_normalize_et(ham_bytes, max_dim=1280, max_b64_len=135000):
     try:
         from PIL import Image
         import io
@@ -208,8 +240,8 @@ def _python_tarafi_normalize_et(ham_bytes, max_dim=1600, max_b64_len=260000):
         elif im.mode != "RGB":
             im = im.convert("RGB")
         im.thumbnail((max_dim, max_dim))
-        q = 82
-        while q >= 35:
+        q = 78
+        while q >= 30:
             buf = io.BytesIO()
             im.save(buf, format="JPEG", quality=q, optimize=True)
             out = buf.getvalue()
@@ -221,12 +253,12 @@ def _python_tarafi_normalize_et(ham_bytes, max_dim=1600, max_b64_len=260000):
         return ham_bytes
 
 
-def mobil_foto_al(etiket="🖼️ Galeriden / Dosyadan Seç", max_dim=1600, quality=0.82, max_b64_len=260000, key="foto_comp"):
+def mobil_foto_al(etiket="🖼️ Galeriden / Dosyadan Seç", max_dim=1280, quality=0.78, max_b64_len=135000, key="foto_comp"):
     ham_sonuc = _foto_component(
         etiket=etiket,
-        max_dim=max_dim,
+        max_dim=min(max_dim, 1280),
         quality=quality,
-        max_b64_len=max_b64_len,
+        max_b64_len=min(max_b64_len, 135000),
         key=key,
         default=None,
     )
@@ -236,7 +268,7 @@ def mobil_foto_al(etiket="🖼️ Galeriden / Dosyadan Seç", max_dim=1600, qual
             if veri.get("b64"):
                 ham_bytes = base64.b64decode(veri["b64"])
                 if veri.get("raw"):
-                    ham_bytes = _python_tarafi_normalize_et(ham_bytes, max_dim=max_dim, max_b64_len=max_b64_len)
+                    ham_bytes = _python_tarafi_normalize_et(ham_bytes, max_dim=min(max_dim, 1280), max_b64_len=min(max_b64_len, 135000))
                 return {
                     "bytes": ham_bytes,
                     "name": veri.get("name", "foto.jpg"),
