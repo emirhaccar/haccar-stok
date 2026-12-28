@@ -109,6 +109,7 @@ ws_sevkiyat = _sayfa_getir_veya_olustur("sevkiyat", SEVKIYAT_KOLONLARI)
 ws_musteriler = _sayfa_getir_veya_olustur("musteriler", MUSTERI_KOLONLARI)
 ws_kullanicilar = _sayfa_getir_veya_olustur("kullanicilar", KULLANICI_KOLONLARI)
 ws_katalog_giris = _sayfa_getir_veya_olustur("katalog_giris", KATALOG_GIRIS_KOLONLARI)
+ws_kartela_gorseller = _sayfa_getir_veya_olustur("kartela_gorseller", ["gorsel_key", "parca_no", "veri"])
 
 
 # ---------------------------------------------------------------------------
@@ -222,32 +223,22 @@ def pdf_drive_kaydet(pdf_bytes, dosya_adi, klasor_adi="Haccar_Ceki_Listeleri"):
     return yuklenen.get("id", "")
 
 
-def _gorsel_sheets_hucre_icin_sikistir(img_bytes, max_len=44000):
-    b64_str = base64.b64encode(img_bytes).decode("utf-8")
-    data_uri = f"data:image/jpeg;base64,{b64_str}"
-    if len(data_uri) <= max_len:
-        return data_uri
-
+def _gorsel_jpeg_optimize_et(img_bytes, max_kenar=900, kalite=75):
     try:
         im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        for max_kenar in (900, 750, 620, 500, 420):
-            kopya = im.copy()
-            kopya.thumbnail((max_kenar, max_kenar))
-            for kalite in (72, 60, 48, 38):
-                buf = io.BytesIO()
-                kopya.save(buf, format="JPEG", quality=kalite, optimize=True)
-                deneme_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-                deneme_uri = f"data:image/jpeg;base64,{deneme_b64}"
-                if len(deneme_uri) <= max_len:
-                    return deneme_uri
+        im.thumbnail((max_kenar, max_kenar))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=kalite, optimize=True)
+        return buf.getvalue()
     except Exception:
-        pass
-    return ""
+        return img_bytes
 
 
 def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
     if not img_bytes:
         return ""
+
+    # 1) Varsa Google Drive klasörüne dene
     drive_folder_id = _secrets_den_deger_bul([
         "GOOGLE_DRIVE_FOLDER_ID", "DRIVE_FOLDER_ID", "FOLDER_ID"
     ])
@@ -265,7 +256,27 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
         except Exception:
             pass
 
-    return _gorsel_sheets_hucre_icin_sikistir(img_bytes, max_len=44000)
+    # 2) Drive yoksa/kota hatası varsa JPEG sıkıştır ve Sheets'e yaz
+    opt_bytes = _gorsel_jpeg_optimize_et(img_bytes, max_kenar=900, kalite=72)
+    b64_str = base64.b64encode(opt_bytes).decode("utf-8")
+    data_uri = f"data:image/jpeg;base64,{b64_str}"
+    if len(data_uri) <= 45000:
+        return data_uri
+
+    # 3) 45.000 karakterden büyükse 'kartela_gorseller' sayfasına parça parça (chunk) kaydet
+    g_key = f"{etiket_adi}_{simdi_damga().replace(' ', '_').replace(':', '-')}"
+    parca_boyutu = 42000
+    parcalar = [b64_str[i:i + parca_boyutu] for i in range(0, len(b64_str), parca_boyutu)]
+    kolonlari_tamamla(ws_kartela_gorseller, ["gorsel_key", "parca_no", "veri"])
+    mevcut_satirlar = ws_kartela_gorseller.get_all_values()
+    yeni_satirlar = [r for r in mevcut_satirlar if not r or str(r[0]).strip() != g_key]
+    if not yeni_satirlar:
+        yeni_satirlar = [["gorsel_key", "parca_no", "veri"]]
+    for idx, p_veri in enumerate(parcalar):
+        yeni_satirlar.append([g_key, str(idx), p_veri])
+    ws_kartela_gorseller.clear()
+    ws_kartela_gorseller.update("A1", yeni_satirlar, value_input_option="RAW")
+    return f"sheet_img:{g_key}"
 
 
 def kartela_gorsel_kolonu_guncelle(renk_no, gorsel_ref):
@@ -316,6 +327,23 @@ def drive_gorsel_bytes_getir(gorsel_ref):
             return base64.b64decode(ref.split(",", 1)[1])
         except Exception:
             return None
+
+    if ref.startswith("sheet_img:"):
+        g_key = ref.split("sheet_img:", 1)[1].strip()
+        try:
+            kayitlar = ws_kartela_gorseller.get_all_values()
+            parcalar = []
+            for r in kayitlar[1:]:
+                if len(r) >= 3 and str(r[0]).strip() == g_key:
+                    p_no = int(str(r[1]).strip()) if str(r[1]).strip().isdigit() else 0
+                    parcalar.append((p_no, str(r[2])))
+            if parcalar:
+                parcalar.sort(key=lambda x: x[0])
+                tam_b64 = "".join([p[1] for p in parcalar])
+                return base64.b64decode(tam_b64)
+        except Exception:
+            return None
+        return None
 
     file_id = ""
     if ref.startswith("drive:"):
