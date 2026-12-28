@@ -1,8 +1,5 @@
 import streamlit as st
-import streamlit.components.v1 as components
 import pandas as pd
-import base64
-import json
 
 from config_db import (
     ws_kartela,
@@ -23,106 +20,7 @@ from utils import (
     metin_hucre_temizle,
     musteri_excel_ayristir,
 )
-
-
-def _kartela_foto_js_yukleyici(etiket="📷 Kumaş Fotoğrafı Çek / Seç", uid="k1"):
-    """
-    Kartela fotoğrafını sunucuya göndermeden önce tarayıcıda ~32 KB JPEG'e küçültür.
-    Böylece hem telefonda takılmaz hem de Drive/Sheets sınırlarına takılmadan anında kaydedilir.
-    """
-    bilesen_html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <meta charset="utf-8">
-    <style>
-      * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
-      body {{ margin: 0; padding: 2px; background: transparent; }}
-      .box {{
-        border: 1.8px dashed #94a3b8;
-        border-radius: 8px;
-        padding: 10px;
-        text-align: center;
-        background: #f8fafc;
-        cursor: pointer;
-        display: block;
-      }}
-      .box:hover {{ border-color: #2563eb; background: #eff6ff; }}
-      .btn-lbl {{
-        display: inline-block;
-        background: #334155;
-        color: #fff;
-        padding: 7px 14px;
-        border-radius: 6px;
-        font-size: 13px;
-        font-weight: 600;
-      }}
-      .status {{ margin-top: 6px; font-size: 12px; color: #475569; }}
-    </style>
-    </head>
-    <body>
-      <label class="box" for="in_{uid}">
-        <div class="btn-lbl">{etiket}</div>
-        <div class="status" id="st_{uid}">Telefondan çekilen fotoğraflar otomatik küçültülür</div>
-      </label>
-      <input type="file" id="in_{uid}" accept="image/*" style="display:none" />
-      <script>
-        const fileIn = document.getElementById("in_{uid}");
-        const stTxt = document.getElementById("st_{uid}");
-        function sendMsg(type, data) {{
-          window.parent.postMessage(Object.assign({{ isStreamlitMessage: true, type: type }}, data), "*");
-        }}
-        window.addEventListener("message", function(event) {{
-          if (event.data && event.data.type === "streamlit:render") {{
-            sendMsg("streamlit:setFrameHeight", {{ height: 80 }});
-          }}
-        }});
-        sendMsg("streamlit:componentReady", {{ apiVersion: 1 }});
-        sendMsg("streamlit:setFrameHeight", {{ height: 80 }});
-
-        fileIn.addEventListener("change", function(e) {{
-          const file = e.target.files && e.target.files[0];
-          if (!file) return;
-          stTxt.innerText = "⏳ Fotoğraf küçültülüyor...";
-          const reader = new FileReader();
-          reader.onload = function(ev) {{
-            const img = new Image();
-            img.onload = function() {{
-              let w = img.width, h = img.height;
-              const maxDim = 900;
-              if (w > maxDim || h > maxDim) {{
-                if (w > h) {{ h = Math.round((h * maxDim) / w); w = maxDim; }}
-                else {{ w = Math.round((w * maxDim) / h); h = maxDim; }}
-              }}
-              const canvas = document.createElement("canvas");
-              canvas.width = w; canvas.height = h;
-              const ctx = canvas.getContext("2d");
-              ctx.fillStyle = "#FFFFFF";
-              ctx.fillRect(0, 0, w, h);
-              ctx.drawImage(img, 0, 0, w, h);
-
-              let q = 0.78;
-              let dataUrl = canvas.toDataURL("image/jpeg", q);
-              while (dataUrl.length > 44000 && q > 0.35) {{
-                q -= 0.08;
-                dataUrl = canvas.toDataURL("image/jpeg", q);
-              }}
-              const b64 = dataUrl.split(",")[1];
-              const kb = Math.round((b64.length * 3 / 4) / 1024);
-              stTxt.innerText = "✅ Hazır (" + kb + " KB) — Kaydet butonuna basabilirsiniz";
-              sendMsg("streamlit:setComponentValue", {{
-                value: JSON.stringify({{ b64: b64, kb: kb, ts: Date.now() }})
-              }});
-            }};
-            img.src = ev.target.result;
-          }};
-          reader.readAsDataURL(file);
-        }});
-      </script>
-    </body>
-    </html>
-    """
-    return components.html(bilesen_html, height=84)
+from foto_yukleyici import mobil_foto_al
 
 
 def render_renk_eslestirme(df_eslestirme):
@@ -138,15 +36,17 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
         k_ad = st.text_input("Kalite Adı")
         r_ad = st.text_input("Renk Açıklaması")
 
-        js_yeni_k = _kartela_foto_js_yukleyici("📷 Kartela Fotoğrafı Çek / Seç (Opsiyonel)", uid="yeni_k")
-        if isinstance(js_yeni_k, str) and js_yeni_k.startswith("{"):
-            try:
-                v = json.loads(js_yeni_k)
-                if v.get("ts") and st.session_state.get("yeni_k_ts") != v["ts"]:
-                    st.session_state["yeni_k_ts"] = v["ts"]
-                    st.session_state["yeni_k_bytes"] = base64.b64decode(v["b64"])
-            except Exception:
-                pass
+        js_yeni_k = mobil_foto_al(
+            etiket="📷 Kartela Fotoğrafı Çek / Seç (Opsiyonel)",
+            max_dim=900,
+            quality=0.78,
+            max_b64_len=44000,
+            key="kartela_yeni_foto_comp",
+        )
+        if js_yeni_k is not None and js_yeni_k.get("ts") and st.session_state.get("yeni_k_ts") != js_yeni_k["ts"]:
+            st.session_state["yeni_k_ts"] = js_yeni_k["ts"]
+            st.session_state["yeni_k_bytes"] = js_yeni_k["bytes"]
+            st.rerun()
 
         if st.session_state.get("yeni_k_bytes"):
             st.image(st.session_state["yeni_k_bytes"], width=140, caption="Seçili kartela görseli")
@@ -177,15 +77,17 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             ]
             secili_k_foto_hedef = st.selectbox("Renk Seçin", k_secenek_listesi, key="mevcut_kartela_foto_sec")
 
-            js_gunc_k = _kartela_foto_js_yukleyici("📷 Kartela Fotoğrafı Çek / Seç", uid="gunc_k")
-            if isinstance(js_gunc_k, str) and js_gunc_k.startswith("{"):
-                try:
-                    v2 = json.loads(js_gunc_k)
-                    if v2.get("ts") and st.session_state.get("gunc_k_ts") != v2["ts"]:
-                        st.session_state["gunc_k_ts"] = v2["ts"]
-                        st.session_state["gunc_k_bytes"] = base64.b64decode(v2["b64"])
-                except Exception:
-                    pass
+            js_gunc_k = mobil_foto_al(
+                etiket="📷 Kartela Fotoğrafı Çek / Seç",
+                max_dim=900,
+                quality=0.78,
+                max_b64_len=44000,
+                key="kartela_gunc_foto_comp",
+            )
+            if js_gunc_k is not None and js_gunc_k.get("ts") and st.session_state.get("gunc_k_ts") != js_gunc_k["ts"]:
+                st.session_state["gunc_k_ts"] = js_gunc_k["ts"]
+                st.session_state["gunc_k_bytes"] = js_gunc_k["bytes"]
+                st.rerun()
 
             if st.session_state.get("gunc_k_bytes"):
                 st.image(st.session_state["gunc_k_bytes"], width=140, caption="Yüklenecek görsel")
