@@ -1,5 +1,5 @@
 import io
-import json
+import re
 import base64
 import pandas as pd
 import streamlit as st
@@ -27,7 +27,7 @@ ESLESTIRME_KOLONLARI = ["boyahane", "boyahane_kodu", "renk_no"]
 TOPLAR_KOLONLARI = [
     "id", "renk_no", "boyahane", "boyahane_kodu",
     "metre", "kg", "durum", "barkod",
-    "ekleyen", "tarih_saat", "raf_no", "konum_notu",
+    "ekleyen", "ekleme_tarihi", "raf_no", "konum_notu",
 ]
 SEVKIYAT_KOLONLARI = [
     "id", "fis_no", "tarih", "firma", "renk_no",
@@ -36,9 +36,22 @@ SEVKIYAT_KOLONLARI = [
 MUSTERI_KOLONLARI = [
     "firma_adi", "telefon", "eposta", "adres",
     "il", "ilce", "vergi_dairesi", "vergi_no",
-    "portal_sifre", "not",
+    "portal_sifre", "portal_durum", "not",
 ]
 KULLANICI_KOLONLARI = ["kullanici_adi", "sifre", "rol", "durum"]
+KATALOG_GIRIS_KOLONLARI = ["giris_id", "tarih_saat", "firma_adi", "telefon", "kayitli_cari_durumu"]
+
+
+def _secrets_den_deger_bul(aday_anahtarlar):
+    for k in aday_anahtarlar:
+        if k in st.secrets and str(st.secrets[k]).strip():
+            return str(st.secrets[k]).strip()
+    for _, v in st.secrets.items():
+        if isinstance(v, dict):
+            for k in aday_anahtarlar:
+                if k in v and str(v[k]).strip():
+                    return str(v[k]).strip()
+    return ""
 
 
 @st.cache_resource
@@ -48,13 +61,35 @@ def _google_baglantilari_kur():
     gc = gspread.authorize(creds)
     drive_service = build("drive", "v3", credentials=creds, cache_discovery=False)
 
-    sheet_id = st.secrets.get("GOOGLE_SHEET_ID", "").strip()
+    # 1. Secrets içinde ID veya URL varsa doğrudan aç
+    sheet_id = _secrets_den_deger_bul([
+        "GOOGLE_SHEET_ID", "SHEET_ID", "SPREADSHEET_ID", "GSHEET_ID", "sheet_id", "spreadsheet_id"
+    ])
     if sheet_id:
-        sh = gc.open_by_key(sheet_id)
-    else:
-        sheet_adi = st.secrets.get("GOOGLE_SHEET_NAME", "Haccar_Stok_DB")
-        sh = gc.open(sheet_adi)
-    return gc, sh, drive_service
+        if "docs.google.com" in sheet_id:
+            m = re.search(r"/d/([a-zA-Z0-9-_]+)", sheet_id)
+            if m:
+                sheet_id = m.group(1)
+        return gc, gc.open_by_key(sheet_id), drive_service
+
+    # 2. Secrets içinde dosya adı varsa onunla aç
+    sheet_adi = _secrets_den_deger_bul([
+        "GOOGLE_SHEET_NAME", "SHEET_NAME", "SPREADSHEET_NAME", "GSHEET_NAME", "sheet_name", "spreadsheet_name"
+    ])
+    if sheet_adi:
+        return gc, gc.open(sheet_adi), drive_service
+
+    # 3. Hiçbiri yazılmamışsa Service Account ile paylaşılan tüm e-tabloları tara
+    tum_dosyalar = gc.openall()
+    if not tum_dosyalar:
+        raise RuntimeError("Service Account ile paylaşılmış herhangi bir Google Sheets dosyası bulunamadı!")
+
+    for aday in tum_dosyalar:
+        ad_kucuk = aday.title.lower()
+        if "haccar" in ad_kucuk or "stok" in ad_kucuk:
+            return gc, aday, drive_service
+
+    return gc, tum_dosyalar[0], drive_service
 
 
 _gc, _sh, _drive_service = _google_baglantilari_kur()
@@ -75,6 +110,7 @@ ws_toplar = _sayfa_getir_veya_olustur("toplar", TOPLAR_KOLONLARI)
 ws_sevkiyat = _sayfa_getir_veya_olustur("sevkiyat", SEVKIYAT_KOLONLARI)
 ws_musteriler = _sayfa_getir_veya_olustur("musteriler", MUSTERI_KOLONLARI)
 ws_kullanicilar = _sayfa_getir_veya_olustur("kullanicilar", KULLANICI_KOLONLARI)
+ws_katalog_giris = _sayfa_getir_veya_olustur("katalog_giris", KATALOG_GIRIS_KOLONLARI)
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +163,11 @@ def _ws_to_df(ws, beklenen_kolonlar):
 
 
 @st.cache_data(ttl=25, show_spinner=False)
+def kullanicilari_getir_cached():
+    return _ws_to_df(ws_kullanicilar, KULLANICI_KOLONLARI)
+
+
+@st.cache_data(ttl=25, show_spinner=False)
 def tum_verileri_yukle():
     return {
         "kartela": _ws_to_df(ws_kartela, KARTELA_KOLONLARI),
@@ -135,11 +176,13 @@ def tum_verileri_yukle():
         "sevkiyat": _ws_to_df(ws_sevkiyat, SEVKIYAT_KOLONLARI),
         "musteriler": _ws_to_df(ws_musteriler, MUSTERI_KOLONLARI),
         "kullanicilar": _ws_to_df(ws_kullanicilar, KULLANICI_KOLONLARI),
+        "katalog_giris": _ws_to_df(ws_katalog_giris, KATALOG_GIRIS_KOLONLARI),
     }
 
 
 def onbellegi_temizle():
     tum_verileri_yukle.clear()
+    kullanicilari_getir_cached.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +195,9 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
     """
     if not img_bytes:
         return ""
-    drive_folder_id = str(st.secrets.get("GOOGLE_DRIVE_FOLDER_ID", "")).strip()
+    drive_folder_id = _secrets_den_deger_bul([
+        "GOOGLE_DRIVE_FOLDER_ID", "DRIVE_FOLDER_ID", "FOLDER_ID"
+    ])
     if drive_folder_id:
         try:
             dosya_adi = f"kartela_{etiket_adi}_{simdi_damga().replace(' ', '_').replace(':', '-')}.jpg"
@@ -205,11 +250,11 @@ def kalite_kartela_gorseli_guncelle(kalite_adi, gorsel_ref):
     kalite_idx = basliklar.index("kalite_ad") if "kalite_ad" in basliklar else 1
     gorsel_idx = basliklar.index("gorsel_url") if "gorsel_url" in basliklar else 3
 
-    hedef_temiz = str(kalite_adi).strip().lower()
+    hedef_temiz = tr_kucuk(str(kalite_adi).strip())
     guncellenen = 0
     for r_idx in range(1, len(tum_satirlar)):
         satir = tum_satirlar[r_idx]
-        mevcut_kalite = str(satir[kalite_idx]).strip().lower() if len(satir) > kalite_idx else ""
+        mevcut_kalite = tr_kucuk(str(satir[kalite_idx]).strip()) if len(satir) > kalite_idx else ""
         if mevcut_kalite == hedef_temiz:
             ws_kartela.update_cell(r_idx + 1, gorsel_idx + 1, gorsel_ref)
             guncellenen += 1
@@ -303,6 +348,7 @@ def yeni_musteri_sisteme_kaydet(df_musteriler, firma_adi, detay_sozluk=None, ekl
         metin_hucre_temizle(d.get("vergi_dairesi", "")),
         metin_hucre_temizle(d.get("vergi_no", "")),
         metin_hucre_temizle(d.get("portal_sifre", "")),
+        metin_hucre_temizle(d.get("portal_durum", "")),
         not_metni,
     ]
     ws_musteriler.append_row(satir, value_input_option="USER_ENTERED")
