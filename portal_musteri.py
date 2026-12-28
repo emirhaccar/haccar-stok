@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import hashlib
 import urllib.parse
+import re
 
 from config_db import (
     ws_katalog_giris,
@@ -20,6 +21,21 @@ _TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
 def _tr_alfabetik_anahtar(metin):
     s = tr_kucuk(str(metin or "").strip())
     return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
+
+
+def _drive_id_ayikla(gorsel_ref):
+    s = str(gorsel_ref or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", s)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", s)
+    if m2:
+        return m2.group(1)
+    if re.fullmatch(r"[a-zA-Z0-9_-]{15,}", s):
+        return s
+    return ""
 
 
 def _sifre_ham_temizle(val):
@@ -226,17 +242,22 @@ def musteri_katalog_portali_ciz():
         with st.expander(baslik, expanded=(idx == 0 and bool(arama.strip()))):
             if gorsel_ref:
                 img_bytes = drive_gorsel_bytes_getir(gorsel_ref)
-                if img_bytes:
-                    ic1, ic2 = st.columns([1.3, 1.7])
-                    with ic1:
+                drive_id = _drive_id_ayikla(gorsel_ref)
+                yedek_url = f"https://drive.google.com/thumbnail?id={drive_id}&sz=w1600" if drive_id else gorsel_ref
+
+                ic1, ic2 = st.columns([1.3, 1.7])
+                with ic1:
+                    if img_bytes:
                         st.image(img_bytes, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
-                    with ic2:
-                        st.markdown(f"### {kalite_ismi}")
-                        st.write(f"**Kayıtlı Renk Çeşidi:** {renk_adedi} Renk")
-                        st.write(f"**Hazır Depo Stoğu:** {toplam_k_top} Top / **{toplam_k_mt:,.2f} mt**")
-                        st.info("💡 Karteladaki renk numaralarını aşağıdaki stok tablosundan kontrol edip sipariş talebi oluşturabilirsiniz.")
-                else:
-                    st.warning("Kartela görseli yüklenemedi.")
+                    elif yedek_url:
+                        st.image(yedek_url, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
+                    else:
+                        st.warning("Kartela görseli yüklenemedi.")
+                with ic2:
+                    st.markdown(f"### {kalite_ismi}")
+                    st.write(f"**Kayıtlı Renk Çeşidi:** {renk_adedi} Renk")
+                    st.write(f"**Hazır Depo Stoğu:** {toplam_k_top} Top / **{toplam_k_mt:,.2f} mt**")
+                    st.info("💡 Karteladaki renk numaralarını aşağıdaki stok tablosundan kontrol edip sipariş talebi oluşturabilirsiniz.")
             else:
                 st.markdown(f"### {kalite_ismi}")
                 st.caption("Bu kalite için henüz kartela fotoğrafı yüklenmemiştir.")
