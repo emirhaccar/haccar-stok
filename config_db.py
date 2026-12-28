@@ -61,7 +61,6 @@ def _google_baglantilari_kur():
     gc = gspread.authorize(creds)
     drive_service = build("drive", "v3", credentials=creds, cache_discovery=False)
 
-    # 1. Secrets içinde ID veya URL varsa doğrudan aç
     sheet_id = _secrets_den_deger_bul([
         "GOOGLE_SHEET_ID", "SHEET_ID", "SPREADSHEET_ID", "GSHEET_ID", "sheet_id", "spreadsheet_id"
     ])
@@ -72,14 +71,12 @@ def _google_baglantilari_kur():
                 sheet_id = m.group(1)
         return gc, gc.open_by_key(sheet_id), drive_service
 
-    # 2. Secrets içinde dosya adı varsa onunla aç
     sheet_adi = _secrets_den_deger_bul([
         "GOOGLE_SHEET_NAME", "SHEET_NAME", "SPREADSHEET_NAME", "GSHEET_NAME", "sheet_name", "spreadsheet_name"
     ])
     if sheet_adi:
         return gc, gc.open(sheet_adi), drive_service
 
-    # 3. Hiçbiri yazılmamışsa Service Account ile paylaşılan tüm e-tabloları tara
     tum_dosyalar = gc.openall()
     if not tum_dosyalar:
         raise RuntimeError("Service Account ile paylaşılmış herhangi bir Google Sheets dosyası bulunamadı!")
@@ -186,13 +183,45 @@ def onbellegi_temizle():
 
 
 # ---------------------------------------------------------------------------
-# KARTELA GÖRSEL YÜKLEME, GÜNCELLEME VE OKUMA (DRIVE + SHEETS YEDEK)
+# GOOGLE DRIVE PDF & KARTELA GÖRSEL YÜKLEME / OKUMA
 # ---------------------------------------------------------------------------
+def pdf_drive_kaydet(pdf_bytes, dosya_adi, klasor_adi="Haccar_Ceki_Listeleri"):
+    ana_klasor_id = _secrets_den_deger_bul([
+        "GOOGLE_DRIVE_FOLDER_ID", "DRIVE_FOLDER_ID", "FOLDER_ID"
+    ])
+    hedef_klasor_id = ana_klasor_id
+    try:
+        q = f"name = '{klasor_adi}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+        if ana_klasor_id:
+            q += f" and '{ana_klasor_id}' in parents"
+        sonuc = _drive_service.files().list(
+            q=q, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True
+        ).execute()
+        dosyalar = sonuc.get("files", [])
+        if dosyalar:
+            hedef_klasor_id = dosyalar[0]["id"]
+        else:
+            k_meta = {"name": klasor_adi, "mimeType": "application/vnd.google-apps.folder"}
+            if ana_klasor_id:
+                k_meta["parents"] = [ana_klasor_id]
+            olusan = _drive_service.files().create(
+                body=k_meta, fields="id", supportsAllDrives=True
+            ).execute()
+            hedef_klasor_id = olusan.get("id", ana_klasor_id)
+    except Exception:
+        hedef_klasor_id = ana_klasor_id
+
+    meta = {"name": dosya_adi}
+    if hedef_klasor_id:
+        meta["parents"] = [hedef_klasor_id]
+    media = MediaIoBaseUpload(io.BytesIO(pdf_bytes), mimetype="application/pdf", resumable=False)
+    yuklenen = _drive_service.files().create(
+        body=meta, media_body=media, fields="id", supportsAllDrives=True
+    ).execute()
+    return yuklenen.get("id", "")
+
+
 def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
-    """
-    Görseli önce Google Drive klasörüne yükler; Drive klasörü tanımlı değilse
-    veya yetki/kota hatası verirse 50.000 karakter sınırına uygun Base64 data URI döndürür.
-    """
     if not img_bytes:
         return ""
     drive_folder_id = _secrets_den_deger_bul([
@@ -238,10 +267,6 @@ def kartela_gorsel_kolonu_guncelle(renk_no, gorsel_ref):
 
 
 def kalite_kartela_gorseli_guncelle(kalite_adi, gorsel_ref):
-    """
-    Belirtilen kalite_ad değerine sahip TÜM kartela satırlarının gorsel_url kolonunu günceller.
-    Böylece aynı kumaşın tüm renkleri tek kartela fotoğrafına bağlanır.
-    """
     kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
     tum_satirlar = ws_kartela.get_all_values()
     if len(tum_satirlar) <= 1:
@@ -289,7 +314,13 @@ def drive_gorsel_bytes_getir(gorsel_ref):
 # ---------------------------------------------------------------------------
 # MÜŞTERİ SEÇİCİ & KAYIT BİLEŞENLERİ
 # ---------------------------------------------------------------------------
-def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin veya Adını Yazın"):
+def musteri_secici_bileseni(
+    df_musteriler,
+    df_sevkiyat,
+    key_prefix,
+    etiket="Müşteri / Firma Seçin veya Adını Yazın",
+    varsayilan_firma="",
+):
     mevcut_isimler = []
     detay_haritasi = {}
 
@@ -309,9 +340,22 @@ def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Mü�
                 mevcut_isimler.append(f_ad)
                 detay_haritasi[tr_kucuk(f_ad)] = {"firma_adi": f_ad}
 
+    varsayilan_temiz = metin_hucre_temizle(varsayilan_firma)
+    if varsayilan_temiz and tr_kucuk(varsayilan_temiz) not in detay_haritasi:
+        mevcut_isimler.append(varsayilan_temiz)
+        detay_haritasi[tr_kucuk(varsayilan_temiz)] = {"firma_adi": varsayilan_temiz}
+
     mevcut_isimler = sorted(list(dict.fromkeys(mevcut_isimler)))
     secenekler = ["➕ Yeni Müşteri Yaz..."] + mevcut_isimler
-    secim = st.selectbox(etiket, secenekler, index=1 if len(secenekler) > 1 else 0, key=f"{key_prefix}_mus_sel")
+
+    varsayilan_idx = 1 if len(secenekler) > 1 else 0
+    if varsayilan_temiz:
+        for i, s_ad in enumerate(secenekler):
+            if tr_kucuk(s_ad) == tr_kucuk(varsayilan_temiz):
+                varsayilan_idx = i
+                break
+
+    secim = st.selectbox(etiket, secenekler, index=varsayilan_idx, key=f"{key_prefix}_mus_sel")
 
     if secim == "➕ Yeni Müşteri Yaz...":
         yeni_ad = st.text_input("Yeni Müşteri / Firma Adı", key=f"{key_prefix}_yeni_mus_ad").strip()
