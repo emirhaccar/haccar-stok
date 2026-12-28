@@ -16,10 +16,19 @@ from utils import (
     simdi_damga,
     sayi_temizle,
     tr_sayi_yaz,
+    tr_kucuk,
     barkod_temizle,
     sonraki_fis_no_getir,
 )
 from pdf_service import pdf_olustur
+
+_TR_ALFABE = "0123456789abcçdefgğhıijklmnoöprsştuüvyzqwx"
+_TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
+
+
+def _tr_alfabetik_anahtar(metin):
+    s = tr_kucuk(str(metin or "").strip())
+    return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
 
 
 def kamera_barkod_tarayici_ciz():
@@ -240,12 +249,20 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
 
     if "svk_sepet_idler" not in st.session_state:
         st.session_state["svk_sepet_idler"] = []
+    if "svk_mus_sayac" not in st.session_state:
+        st.session_state["svk_mus_sayac"] = 0
+
     depoda_id_set = set(depoda["id_str"].tolist())
     st.session_state["svk_sepet_idler"] = [tid for tid in st.session_state["svk_sepet_idler"] if tid in depoda_id_set]
 
     c1, c2, c3 = st.columns([2, 1, 1.5])
     with c1:
-        firma, yeni_svk_musteri, svk_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "svk", "1. Müşteri / Firma Seçin veya Adını Yazın")
+        firma, yeni_svk_musteri, svk_musteri_detay = musteri_secici_bileseni(
+            df_musteriler,
+            df_sevkiyat,
+            f"svk_{st.session_state['svk_mus_sayac']}",
+            "1. Müşteri / Firma Seçin veya Adını Yazın",
+        )
     with c2:
         fis_no = st.text_input("Fiş No", value=sonraki_fis_no_getir(df_sevkiyat), key="svk_fis_no")
     with c3:
@@ -282,105 +299,154 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
 
         if "barkod_uyari" in st.session_state:
             tip, mesaj = st.session_state["barkod_uyari"]
-            if tip == "success": st.success(mesaj)
-            elif tip == "warning": st.warning(mesaj)
-            else: st.error(mesaj)
+            if tip == "success":
+                st.success(mesaj)
+            elif tip == "warning":
+                st.warning(mesaj)
+            else:
+                st.error(mesaj)
             del st.session_state["barkod_uyari"]
 
     st.markdown("#### 📋 Manuel Top Seçimi")
-    sc1, sc2 = st.columns(2)
+    sc1, sc2, sc3, sc4 = st.columns([1.4, 1.3, 1.1, 1.1])
     with sc1:
-        sec_svk_kalite = st.selectbox("Kumaş Kalitesi", sorted(depoda["kalite_ad"].unique().tolist()))
-    with sc2:
+        sec_svk_kalite = st.selectbox(
+            "Kumaş Kalitesi",
+            options=sorted(depoda["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar),
+            index=None,
+            placeholder="Kumaş kalitesi yazarak arayın veya seçin...",
+            key=f"svk_kalite_sec_{st.session_state['svk_mus_sayac']}",
+        )
+
+    if not sec_svk_kalite:
+        st.caption("Top listesini görmek için yukarıdan kumaş kalitesini seçin veya yukarıdaki barkod alanını kullanın.")
+    else:
         kalite_stok = depoda[depoda["kalite_ad"] == sec_svk_kalite].copy()
         kalite_stok["renk_secenek"] = kalite_stok["renk_no"] + (" (" + kalite_stok["renk_adi"] + ")").where(kalite_stok["renk_adi"] != "", "")
-        sec_svk_renk = st.selectbox("Renk", ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist()))
+        with sc2:
+            sec_svk_renk = st.selectbox(
+                "Renk",
+                ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist(), key=_tr_alfabetik_anahtar),
+                key="svk_renk_sec",
+            )
+        with sc3:
+            svk_raf_ara = st.text_input("🗄️ Raf / Barkod Ara", placeholder="Örn: A-12, barkod...", key="svk_manuel_raf_ara")
+        with sc4:
+            svk_top_sirala = st.selectbox(
+                "Sıralama",
+                ["Raf / Konum (A → Z)", "Metre (Büyük → Küçük)", "Metre (Küçük → Büyük)", "Top ID (Yeni → Eski)"],
+                key="svk_manuel_top_sirala",
+            )
 
-    filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_svk_renk.split(" (")[0].strip()].copy() if sec_svk_renk != "Tümü" else kalite_stok.copy()
-    filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}"
-    mevcut_idler_listesi = pd.to_numeric(filtrelenmis_stok["id"]).astype(int).tolist()
-    sepet_int_set = {int(x) for x in st.session_state["svk_sepet_idler"] if str(x).isdigit()}
+        filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_svk_renk.split(" (")[0].strip()].copy() if sec_svk_renk != "Tümü" else kalite_stok.copy()
+        if svk_raf_ara.strip():
+            rq = tr_kucuk(svk_raf_ara.strip())
+            filtrelenmis_stok = filtrelenmis_stok[
+                filtrelenmis_stok["raf_no"].apply(lambda x: rq in tr_kucuk(x)) |
+                filtrelenmis_stok["konum_notu"].apply(lambda x: rq in tr_kucuk(x)) |
+                filtrelenmis_stok["barkod_temiz"].apply(lambda x: rq in tr_kucuk(x)) |
+                filtrelenmis_stok["id_str"].apply(lambda x: rq in tr_kucuk(x))
+            ].copy()
 
-    if st.session_state.get("svk_aktif_filtre") != filtre_anahtari or set(st.session_state.get("svk_aktif_idler_map", [])) != set(mevcut_idler_listesi):
-        st.session_state["svk_aktif_filtre"] = filtre_anahtari
-        st.session_state["svk_aktif_idler_map"] = mevcut_idler_listesi
-        st.session_state["svk_tumunu_sec_chk"] = all(tid in sepet_int_set for tid in mevcut_idler_listesi) and len(mevcut_idler_listesi) > 0
+        filtrelenmis_stok["id_num"] = pd.to_numeric(filtrelenmis_stok["id"], errors="coerce").fillna(0).astype(int)
+        if svk_top_sirala == "Raf / Konum (A → Z)":
+            filtrelenmis_stok = filtrelenmis_stok.sort_values(
+                by=["raf_no", "renk_no", "id_num"],
+                key=lambda s: s.map(_tr_alfabetik_anahtar) if s.name != "id_num" else s,
+            )
+        elif svk_top_sirala == "Metre (Büyük → Küçük)":
+            filtrelenmis_stok = filtrelenmis_stok.sort_values("metre", ascending=False)
+        elif svk_top_sirala == "Metre (Küçük → Büyük)":
+            filtrelenmis_stok = filtrelenmis_stok.sort_values("metre", ascending=True)
+        else:
+            filtrelenmis_stok = filtrelenmis_stok.sort_values("id_num", ascending=False)
 
-        renk_kisa_etiket = [
-            f"{r_no} {r_ad}".strip() if r_ad else str(r_no)
-            for r_no, r_ad in zip(filtrelenmis_stok["renk_no"].values, filtrelenmis_stok["renk_adi"].values)
-        ]
-        barkod_kisa_etiket = [
-            b if b else f"#{tid}"
-            for b, tid in zip(filtrelenmis_stok["barkod_temiz"].values, mevcut_idler_listesi)
-        ]
-        yer_etiketleri = [
-            " | ".join([p for p in [f"Raf:{rf}" if rf else "", kn] if p]) or "-"
-            for rf, kn in zip(filtrelenmis_stok["raf_no"].values, filtrelenmis_stok["konum_notu"].values)
-        ]
-        st.session_state["svk_tablo_df"] = pd.DataFrame({
-            "Seç": [tid in sepet_int_set for tid in mevcut_idler_listesi],
-            "Metre": filtrelenmis_stok["metre"].values,
-            "Renk": renk_kisa_etiket,
-            "Raf / Konum": yer_etiketleri,
-            "Barkod / Top": barkod_kisa_etiket,
-        })
+        filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}_{svk_raf_ara.strip()}_{svk_top_sirala}"
+        mevcut_idler_listesi = filtrelenmis_stok["id_num"].tolist()
+        sepet_int_set = {int(x) for x in st.session_state["svk_sepet_idler"] if str(x).isdigit()}
 
-    def tumunu_sec_degisti():
-        durum = st.session_state["svk_tumunu_sec_chk"]
-        df_tmp = st.session_state["svk_tablo_df"].copy()
-        df_tmp["Seç"] = durum
-        st.session_state["svk_tablo_df"] = df_tmp
-        guncel_sepet = set(st.session_state["svk_sepet_idler"])
-        for tid in st.session_state.get("svk_aktif_idler_map", []):
-            if durum: guncel_sepet.add(str(tid))
-            else: guncel_sepet.discard(str(tid))
-        st.session_state["svk_sepet_idler"] = list(guncel_sepet)
-        if "svk_editor_widget" in st.session_state:
-            del st.session_state["svk_editor_widget"]
+        if st.session_state.get("svk_aktif_filtre") != filtre_anahtari or st.session_state.get("svk_aktif_idler_map", []) != mevcut_idler_listesi:
+            st.session_state["svk_aktif_filtre"] = filtre_anahtari
+            st.session_state["svk_aktif_idler_map"] = mevcut_idler_listesi
+            st.session_state["svk_tumunu_sec_chk"] = all(tid in sepet_int_set for tid in mevcut_idler_listesi) and len(mevcut_idler_listesi) > 0
 
-    toplam_filt_mt = float(filtrelenmis_stok["metre"].sum())
-    st.checkbox(f"Tümünü Seç ({len(mevcut_idler_listesi)} Top — {toplam_filt_mt:.2f} mt)", key="svk_tumunu_sec_chk", on_change=tumunu_sec_degisti)
-    kompakt_yukseklik = min(320, max(125, 38 + len(st.session_state["svk_tablo_df"]) * 35))
+            renk_kisa_etiket = [
+                f"{r_no} {r_ad}".strip() if r_ad else str(r_no)
+                for r_no, r_ad in zip(filtrelenmis_stok["renk_no"].values, filtrelenmis_stok["renk_adi"].values)
+            ]
+            barkod_kisa_etiket = [
+                b if b else f"#{tid}"
+                for b, tid in zip(filtrelenmis_stok["barkod_temiz"].values, mevcut_idler_listesi)
+            ]
+            yer_etiketleri = [
+                " | ".join([p for p in [f"Raf:{rf}" if rf else "", kn] if p]) or "-"
+                for rf, kn in zip(filtrelenmis_stok["raf_no"].values, filtrelenmis_stok["konum_notu"].values)
+            ]
+            st.session_state["svk_tablo_df"] = pd.DataFrame({
+                "Seç": [tid in sepet_int_set for tid in mevcut_idler_listesi],
+                "Metre": filtrelenmis_stok["metre"].values,
+                "Renk": renk_kisa_etiket,
+                "Raf / Konum": yer_etiketleri,
+                "Barkod / Top": barkod_kisa_etiket,
+            })
 
-    def secili_satiri_sari_boya(row):
-        if bool(row.get("Seç", False)):
-            return ["background-color: #FEF08A; color: #713F12; font-weight: 600;"] * len(row)
-        return [""] * len(row)
+        def tumunu_sec_degisti():
+            durum = st.session_state["svk_tumunu_sec_chk"]
+            df_tmp = st.session_state["svk_tablo_df"].copy()
+            df_tmp["Seç"] = durum
+            st.session_state["svk_tablo_df"] = df_tmp
+            guncel_sepet = set(st.session_state["svk_sepet_idler"])
+            for tid in st.session_state.get("svk_aktif_idler_map", []):
+                if durum:
+                    guncel_sepet.add(str(tid))
+                else:
+                    guncel_sepet.discard(str(tid))
+            st.session_state["svk_sepet_idler"] = list(guncel_sepet)
+            if "svk_editor_widget" in st.session_state:
+                del st.session_state["svk_editor_widget"]
 
-    styler_tablo = st.session_state["svk_tablo_df"].style.apply(secili_satiri_sari_boya, axis=1)
+        toplam_filt_mt = float(filtrelenmis_stok["metre"].sum())
+        st.checkbox(f"Tümünü Seç ({len(mevcut_idler_listesi)} Top — {toplam_filt_mt:.2f} mt)", key="svk_tumunu_sec_chk", on_change=tumunu_sec_degisti)
+        kompakt_yukseklik = min(320, max(125, 38 + len(st.session_state["svk_tablo_df"]) * 35))
 
-    duzenlenen_secim = st.data_editor(
-        styler_tablo, use_container_width=True, hide_index=True, height=kompakt_yukseklik,
-        disabled=["Metre", "Renk", "Raf / Konum", "Barkod / Top"],
-        column_config={
-            "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
-            "Metre": st.column_config.NumberColumn("Metre (mt)", format="%.2f", width="small"),
-            "Renk": st.column_config.TextColumn("Renk", width="medium"),
-            "Raf / Konum": st.column_config.TextColumn("Raf / Konum", width="small"),
-            "Barkod / Top": st.column_config.TextColumn("Barkod / Top", width="small"),
-        },
-        key="svk_editor_widget"
-    )
+        def secili_satiri_sari_boya(row):
+            if bool(row.get("Seç", False)):
+                return ["background-color: #FEF08A; color: #713F12; font-weight: 600;"] * len(row)
+            return [""] * len(row)
 
-    aktif_idler_sirali = [str(x) for x in st.session_state.get("svk_aktif_idler_map", [])]
-    secili_bayraklar = duzenlenen_secim["Seç"].tolist()
-    tablo_secililer_str = {
-        aktif_idler_sirali[i]
-        for i in range(min(len(aktif_idler_sirali), len(secili_bayraklar)))
-        if secili_bayraklar[i]
-    }
-    yeni_sepet = [tid for tid in st.session_state["svk_sepet_idler"] if tid not in aktif_idler_sirali]
-    for tid in aktif_idler_sirali:
-        if tid in tablo_secililer_str:
-            yeni_sepet.append(tid)
+        styler_tablo = st.session_state["svk_tablo_df"].style.apply(secili_satiri_sari_boya, axis=1)
 
-    if st.session_state["svk_tablo_df"]["Seç"].tolist() != secili_bayraklar:
-        st.session_state["svk_tablo_df"]["Seç"] = secili_bayraklar
+        duzenlenen_secim = st.data_editor(
+            styler_tablo, use_container_width=True, hide_index=True, height=kompakt_yukseklik,
+            disabled=["Metre", "Renk", "Raf / Konum", "Barkod / Top"],
+            column_config={
+                "Seç": st.column_config.CheckboxColumn("Seç", default=False, width="small"),
+                "Metre": st.column_config.NumberColumn("Metre (mt)", format="%.2f", width="small"),
+                "Renk": st.column_config.TextColumn("Renk", width="medium"),
+                "Raf / Konum": st.column_config.TextColumn("Raf / Konum", width="small"),
+                "Barkod / Top": st.column_config.TextColumn("Barkod / Top", width="small"),
+            },
+            key="svk_editor_widget"
+        )
+
+        aktif_idler_sirali = [str(x) for x in st.session_state.get("svk_aktif_idler_map", [])]
+        secili_bayraklar = duzenlenen_secim["Seç"].tolist()
+        tablo_secililer_str = {
+            aktif_idler_sirali[i]
+            for i in range(min(len(aktif_idler_sirali), len(secili_bayraklar)))
+            if secili_bayraklar[i]
+        }
+        yeni_sepet = [tid for tid in st.session_state["svk_sepet_idler"] if tid not in aktif_idler_sirali]
+        for tid in aktif_idler_sirali:
+            if tid in tablo_secililer_str:
+                yeni_sepet.append(tid)
+
+        if st.session_state["svk_tablo_df"]["Seç"].tolist() != secili_bayraklar:
+            st.session_state["svk_tablo_df"]["Seç"] = secili_bayraklar
+            st.session_state["svk_sepet_idler"] = yeni_sepet
+            st.rerun()
+
         st.session_state["svk_sepet_idler"] = yeni_sepet
-        st.rerun()
-
-    st.session_state["svk_sepet_idler"] = yeni_sepet
 
     secili_idler = st.session_state["svk_sepet_idler"]
     sepet_df = depoda[depoda["id_str"].isin(secili_idler)].copy()
@@ -459,6 +525,7 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
 
             onbellegi_temizle()
             st.session_state["svk_sepet_idler"] = []
+            st.session_state["svk_mus_sayac"] += 1
             if "svk_aktif_filtre" in st.session_state:
                 del st.session_state["svk_aktif_filtre"]
 
