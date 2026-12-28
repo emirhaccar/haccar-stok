@@ -1,16 +1,45 @@
 import streamlit as st
 import pandas as pd
+import hashlib
 import urllib.parse
 
 from config_db import tum_verileri_yukle, onbellegi_temizle, drive_gorsel_bytes_getir
 from utils import sayi_temizle, tr_kucuk
 
 
-def _sifre_normalize(val):
+def _sifre_ham_temizle(val):
     s = str(val or "").strip()
     if s.endswith(".0") and s[:-2].isdigit():
         s = s[:-2]
-    return tr_kucuk(s)
+    return s
+
+
+def _sifre_eslesiyor_mu(girilen_ham, kayitli_ham):
+    g = _sifre_ham_temizle(girilen_ham)
+    k = _sifre_ham_temizle(kayitli_ham)
+    if not g or not k:
+        return False
+
+    # 1. Düz metin eşleşmesi (büyük/küçük harf duyarsız)
+    if tr_kucuk(g) == tr_kucuk(k):
+        return True
+
+    # 2. Eski sistemden kalan sha256: hash eşleşmesi
+    if k.lower().startswith("sha256:"):
+        hedef_hash = k.split(":", 1)[1].strip().lower()
+        aday_metinler = [
+            g,
+            g.strip(),
+            f"haccar_{g}",
+            f"haccar:{g}",
+            f"{g}_haccar",
+            f"haccar_portal_{g}",
+        ]
+        for aday in aday_metinler:
+            if hashlib.sha256(aday.encode("utf-8")).hexdigest().lower() == hedef_hash:
+                return True
+
+    return False
 
 
 def _sifre_kolonu_bul(df):
@@ -38,7 +67,7 @@ def musteri_katalog_portali_ciz():
             girilen_sifre = st.text_input("Müşteri Katalog Şifresi", type="password")
             giris_btn = st.form_submit_button("🔓 Kataloğa Giriş Yap", type="primary", use_container_width=True)
             if giris_btn:
-                s_temiz = _sifre_normalize(girilen_sifre)
+                s_temiz = _sifre_ham_temizle(girilen_sifre)
                 if not s_temiz:
                     st.error("Lütfen şifrenizi girin.")
                 else:
@@ -52,19 +81,18 @@ def musteri_katalog_portali_ciz():
                         if not sifre_kolonu:
                             st.error(f"Tabloda şifre sütunu bulunamadı. Mevcut sütunlar: {list(df_musteriler_guncel.columns)}")
                         else:
-                            sifre_serisi = df_musteriler_guncel[sifre_kolonu].apply(_sifre_normalize)
-                            eslesen_m = df_musteriler_guncel[(sifre_serisi != "") & (sifre_serisi == s_temiz)]
-                            if eslesen_m.empty:
-                                tanimli_adet = int((sifre_serisi != "").sum())
-                                st.error(
-                                    f"❌ Geçersiz katalog şifresi. "
-                                    f"(Kontrol edilen sütun: `{sifre_kolonu}` | Sistemde kayıtlı şifreli müşteri sayısı: {tanimli_adet})"
-                                )
+                            eslesen_satir = None
+                            for _, row in df_musteriler_guncel.iterrows():
+                                if _sifre_eslesiyor_mu(s_temiz, row.get(sifre_kolonu, "")):
+                                    eslesen_satir = row
+                                    break
+
+                            if eslesen_satir is None:
+                                st.error("❌ Geçersiz katalog şifresi. Lütfen şifrenizi kontrol edin veya satış temsilcinizle iletişime geçin.")
                             else:
-                                m_satir = eslesen_m.iloc[0]
                                 st.session_state["portal_musteri"] = {
-                                    "firma_adi": str(m_satir.get("firma_adi", "Değerli Müşterimiz")).strip(),
-                                    "telefon": str(m_satir.get("telefon", "")).strip(),
+                                    "firma_adi": str(eslesen_satir.get("firma_adi", "Değerli Müşterimiz")).strip(),
+                                    "telefon": str(eslesen_satir.get("telefon", "")).strip(),
                                 }
                                 st.rerun()
         return
