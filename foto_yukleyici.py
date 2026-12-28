@@ -5,7 +5,7 @@ import json
 import streamlit as st
 import streamlit.components.v1 as components
 
-_BILESEN_DIZINI = os.path.join(tempfile.gettempdir(), "haccar_foto_comp_v2")
+_BILESEN_DIZINI = os.path.join(tempfile.gettempdir(), "haccar_foto_comp_v3")
 os.makedirs(_BILESEN_DIZINI, exist_ok=True)
 
 _INDEX_HTML = """<!DOCTYPE html>
@@ -17,36 +17,62 @@ _INDEX_HTML = """<!DOCTYPE html>
   body { margin: 0; padding: 2px; background: transparent; }
   .box {
     border: 2px dashed #94a3b8;
-    border-radius: 10px;
-    padding: 12px;
+    border-radius: 12px;
+    padding: 14px 12px;
     text-align: center;
     background: #f8fafc;
-    cursor: pointer;
-    display: block;
     transition: all 0.15s;
   }
-  .box:hover { border-color: #2563eb; background: #eff6ff; }
-  .btn-lbl {
+  .btn-row {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .btn-cam {
+    flex: 1 1 140px;
+    display: inline-block;
+    background: #1d4ed8;
+    color: #fff;
+    padding: 11px 14px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+  }
+  .btn-gal {
+    flex: 1 1 140px;
     display: inline-block;
     background: #1e293b;
     color: #fff;
-    padding: 9px 16px;
+    padding: 11px 14px;
     border-radius: 8px;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 600;
+    cursor: pointer;
+    text-align: center;
   }
-  .status { margin-top: 7px; font-size: 12px; color: #475569; }
+  .status { margin-top: 8px; font-size: 12px; color: #475569; }
 </style>
 </head>
 <body>
-  <label class="box" for="fileIn">
-    <div class="btn-lbl" id="btnLbl">📷 Fotoğraf Çek veya Seç</div>
-    <div class="status" id="stTxt">Kameradan veya WhatsApp'tan gelen tüm görseller desteklenir</div>
-  </label>
-  <input type="file" id="fileIn" accept="image/*,.heic,.heif,.webp" style="display:none" />
+  <div class="box">
+    <div class="btn-row">
+      <label class="btn-cam" for="camIn">📸 Kamerayla Çek</label>
+      <label class="btn-gal" for="galIn" id="btnLbl">🖼️ Galeriden / Dosyadan Seç</label>
+    </div>
+    <div class="status" id="stTxt">Fotoğraf telefonda otomatik küçültülüp sunucuya aktarılır</div>
+  </div>
+
+  <!-- Doğrudan arka kamerayı açan input -->
+  <input type="file" id="camIn" accept="image/*" capture="environment" style="display:none" />
+  <!-- Hem galeri hem kamera/dosya menüsü sunan standart input -->
+  <input type="file" id="galIn" accept="image/*" style="display:none" />
 
   <script>
-    const fileIn = document.getElementById("fileIn");
+    const camIn = document.getElementById("camIn");
+    const galIn = document.getElementById("galIn");
     const stTxt = document.getElementById("stTxt");
     const btnLbl = document.getElementById("btnLbl");
     let maxDim = 1600;
@@ -64,12 +90,12 @@ _INDEX_HTML = """<!DOCTYPE html>
         if (args.max_dim) maxDim = args.max_dim;
         if (args.quality) initQuality = args.quality;
         if (args.max_b64_len) maxBase64Len = args.max_b64_len;
-        sendMsg("streamlit:setFrameHeight", { height: 88 });
+        sendMsg("streamlit:setFrameHeight", { height: 102 });
       }
     });
 
     sendMsg("streamlit:componentReady", { apiVersion: 1 });
-    sendMsg("streamlit:setFrameHeight", { height: 88 });
+    sendMsg("streamlit:setFrameHeight", { height: 102 });
 
     function hamDosyaGonder(file, dataUrl) {
       const b64 = dataUrl.split(",")[1];
@@ -86,7 +112,7 @@ _INDEX_HTML = """<!DOCTYPE html>
       });
     }
 
-    fileIn.addEventListener("change", function(e) {
+    function dosyaIsle(e) {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       const mb = (file.size / 1024 / 1024).toFixed(1);
@@ -148,16 +174,17 @@ _INDEX_HTML = """<!DOCTYPE html>
         };
 
         img.onerror = function() {
-          // Tarayıcı WebP/HEIC formatını canvas'ta açamazsa dosyayı doğrudan Python'a yollar
           hamDosyaGonder(file, rawDataUrl);
         };
 
         img.src = rawDataUrl;
       };
       reader.readAsDataURL(file);
-      // Aynı dosyayı tekrar seçebilmek için input değerini sıfırla
       e.target.value = "";
-    });
+    }
+
+    camIn.addEventListener("change", dosyaIsle);
+    galIn.addEventListener("change", dosyaIsle);
   </script>
 </body>
 </html>
@@ -166,13 +193,10 @@ _INDEX_HTML = """<!DOCTYPE html>
 with open(os.path.join(_BILESEN_DIZINI, "index.html"), "w", encoding="utf-8") as _f:
     _f.write(_INDEX_HTML)
 
-_foto_component = components.declare_component("haccar_foto_yukleyici_v2", path=_BILESEN_DIZINI)
+_foto_component = components.declare_component("haccar_foto_yukleyici_v3", path=_BILESEN_DIZINI)
 
 
 def _python_tarafi_normalize_et(ham_bytes, max_dim=1600, max_b64_len=260000):
-    """
-    Tarayıcıdan ham (ör. WebP/HEIC) gelen dosyaları Pillow varsa standart JPEG'e çevirir.
-    """
     try:
         from PIL import Image
         import io
@@ -197,11 +221,7 @@ def _python_tarafi_normalize_et(ham_bytes, max_dim=1600, max_b64_len=260000):
         return ham_bytes
 
 
-def mobil_foto_al(etiket="📷 Fotoğraf Çek veya Seç", max_dim=1600, quality=0.82, max_b64_len=260000, key="foto_comp"):
-    """
-    Tarayıcıda sıkıştırılmış fotoğrafı döndürür; tarayıcı formatı açamazsa ham dosyayı alıp
-    Python tarafında normalize eder.
-    """
+def mobil_foto_al(etiket="🖼️ Galeriden / Dosyadan Seç", max_dim=1600, quality=0.82, max_b64_len=260000, key="foto_comp"):
     ham_sonuc = _foto_component(
         etiket=etiket,
         max_dim=max_dim,
