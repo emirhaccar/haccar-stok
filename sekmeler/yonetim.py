@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import urllib.parse
 
 from config_db import (
     ws_kartela,
@@ -49,7 +50,6 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
         if st.session_state.get("tek_kartela_bytes"):
             st.image(st.session_state["tek_kartela_bytes"], width=180, caption="Seçilen kartela fotoğrafı")
 
-        # Stoktaki / sistemdeki benzersiz kalite isimlerini büyük/küçük harf normalize ederek topla
         kalite_haritasi = {}
         if not df_kartela.empty and "kalite_ad" in df_kartela.columns:
             for _, r in df_kartela.iterrows():
@@ -100,7 +100,6 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     guvenli_ad = "".join([c if c.isalnum() else "_" for c in hedef_kalite_adi]).strip("_") or "kalite"
                     g_ref = kartela_gorseli_drive_yukle(k_bytes, f"KALITE_{guvenli_ad}")
 
-                    # Mevcut kartela tablosunda bu kalite adına ait satır var mı (büyük/küçük harf duyarsız)
                     norm_hedef = tr_kucuk(hedef_kalite_adi)
                     eslesen_orijinaller = []
                     if not df_kartela.empty and "kalite_ad" in df_kartela.columns:
@@ -112,7 +111,6 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                         for orijinal_k in set(eslesen_orijinaller):
                             kalite_kartela_gorseli_guncelle(orijinal_k, g_ref)
                     else:
-                        # Henüz bu kalite sistemde hiç açılmadıysa yer tutucu satır olarak ekle
                         ws_kartela.append_row([f"KRT-{guvenli_ad.upper()}", hedef_kalite_adi, "Kartela", g_ref], value_input_option="USER_ENTERED")
 
                 st.session_state.pop("tek_kartela_bytes", None)
@@ -232,6 +230,39 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
     st.markdown("---")
     st.subheader("👥 Kayıtlı Müşteri Havuzu (Sevk Adresi, Telefon & Katalog Şifresi)")
 
+    # Şifresi tanımlı müşterileri hızlıca görme ve WhatsApp'tan davet gönderme kutusu
+    if not df_musteriler.empty and "portal_sifre" in df_musteriler.columns:
+        sifreli_df = df_musteriler[df_musteriler["portal_sifre"].fillna("").astype(str).str.strip() != ""].copy()
+        if not sifreli_df.empty:
+            with st.expander(f"🔑 Katalog Şifresi Tanımlı Müşteriler ({len(sifreli_df)} Firma) — Şifreleri Gör & Davet Gönder", expanded=True):
+                katalog_url = "https://haccarstok-sevkiyat.streamlit.app/?musteri=1"
+                st.caption(f"🌐 Müşteri Katalog Linki: **{katalog_url}**")
+                for _, sr in sifreli_df.iterrows():
+                    f_isim = str(sr.get("firma_adi", "")).strip()
+                    f_sifre = str(sr.get("portal_sifre", "")).strip()
+                    if f_sifre.endswith(".0") and f_sifre[:-2].isdigit():
+                        f_sifre = f_sifre[:-2]
+                    f_tel = str(sr.get("telefon", "")).strip()
+                    sc1, sc2, sc3 = st.columns([2, 1.2, 1.3])
+                    with sc1:
+                        st.write(f"🏢 **{f_isim}**")
+                    with sc2:
+                        st.code(f_sifre, language=None)
+                    with sc3:
+                        davet_mesaji = (
+                            f"Merhaba {f_isim},\n"
+                            f"Haccar Tekstil canlı kumaş kataloğu ve anlık depo stoklarımıza aşağıdaki link ve şifre ile erişebilirsiniz:\n\n"
+                            f"🔗 Link: {katalog_url}\n"
+                            f"🔑 Şifreniz: {f_sifre}"
+                        )
+                        rakam_tel = "".join([c for c in f_tel if c.isdigit()])
+                        if rakam_tel.startswith("0"):
+                            rakam_tel = "9" + rakam_tel
+                        elif len(rakam_tel) == 10:
+                            rakam_tel = "90" + rakam_tel
+                        wa_href = f"https://wa.me/{rakam_tel}?text={urllib.parse.quote(davet_mesaji)}" if rakam_tel else f"https://wa.me/?text={urllib.parse.quote(davet_mesaji)}"
+                        st.link_button("📲 WhatsApp Davet", wa_href, use_container_width=True)
+
     def musteri_havuzu_filtrele(df_kaynak, arama_str):
         if df_kaynak.empty or not arama_str.strip():
             return df_kaynak
@@ -293,7 +324,8 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     if not tek_firma.strip():
                         st.error("Müşteri adı boş olamaz.")
                     else:
-                        ws_musteriler.append_row([tek_firma.strip(), tek_tel.strip(), tek_eposta.strip(), tek_adres.strip(), tek_il.strip(), tek_ilce.strip(), tek_vd.strip(), tek_vn.strip(), "", ""], value_input_option="USER_ENTERED")
+                        kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+                        ws_musteriler.append_row([tek_firma.strip(), tek_tel.strip(), tek_eposta.strip(), tek_adres.strip(), tek_il.strip(), tek_ilce.strip(), tek_vd.strip(), tek_vn.strip(), "", "Aktif", ""], value_input_option="USER_ENTERED")
                         onbellegi_temizle()
                         st.session_state["basari_mesaji"] = f"✅ {tek_firma.strip()} eklendi!"
                         st.rerun()
