@@ -3,8 +3,15 @@ import pandas as pd
 import hashlib
 import urllib.parse
 
-from config_db import tum_verileri_yukle, onbellegi_temizle, drive_gorsel_bytes_getir
-from utils import sayi_temizle, tr_kucuk
+from config_db import (
+    ws_katalog_giris,
+    KATALOG_GIRIS_KOLONLARI,
+    kolonlari_tamamla,
+    tum_verileri_yukle,
+    onbellegi_temizle,
+    drive_gorsel_bytes_getir,
+)
+from utils import sayi_temizle, tr_kucuk, simdi_damga
 
 
 def _sifre_ham_temizle(val):
@@ -20,11 +27,9 @@ def _sifre_eslesiyor_mu(girilen_ham, kayitli_ham):
     if not g or not k:
         return False
 
-    # 1. Düz metin eşleşmesi (büyük/küçük harf duyarsız)
     if tr_kucuk(g) == tr_kucuk(k):
         return True
 
-    # 2. Eski sistemden kalan sha256: hash eşleşmesi
     if k.lower().startswith("sha256:"):
         hedef_hash = k.split(":", 1)[1].strip().lower()
         aday_metinler = [
@@ -52,6 +57,24 @@ def _sifre_kolonu_bul(df):
         if "sifre" in norm_ad or "şifre" in norm_ad:
             return gercek_ad
     return None
+
+
+def _katalog_giris_kaydet(firma_adi, telefon):
+    try:
+        kolonlari_tamamla(ws_katalog_giris, KATALOG_GIRIS_KOLONLARI)
+        mevcut = ws_katalog_giris.get_all_values()
+        son_id = 0
+        if len(mevcut) > 1:
+            for r in mevcut[1:]:
+                if r and str(r[0]).strip().isdigit():
+                    son_id = max(son_id, int(str(r[0]).strip()))
+        ws_katalog_giris.append_row(
+            [str(son_id + 1), simdi_damga(), firma_adi, telefon, "✅ Onaylı"],
+            value_input_option="USER_ENTERED",
+        )
+        onbellegi_temizle()
+    except Exception:
+        pass
 
 
 def musteri_katalog_portali_ciz():
@@ -90,11 +113,18 @@ def musteri_katalog_portali_ciz():
                             if eslesen_satir is None:
                                 st.error("❌ Geçersiz katalog şifresi. Lütfen şifrenizi kontrol edin veya satış temsilcinizle iletişime geçin.")
                             else:
-                                st.session_state["portal_musteri"] = {
-                                    "firma_adi": str(eslesen_satir.get("firma_adi", "Değerli Müşterimiz")).strip(),
-                                    "telefon": str(eslesen_satir.get("telefon", "")).strip(),
-                                }
-                                st.rerun()
+                                p_durum = tr_kucuk(str(eslesen_satir.get("portal_durum", "Aktif")).strip())
+                                if p_durum == "pasif":
+                                    st.error("⛔ Katalog erişiminiz şu an pasif durumdadır. Lütfen satış temsilcinizle iletişime geçin.")
+                                else:
+                                    f_ad = str(eslesen_satir.get("firma_adi", "Değerli Müşterimiz")).strip()
+                                    f_tel = str(eslesen_satir.get("telefon", "")).strip()
+                                    _katalog_giris_kaydet(f_ad, f_tel)
+                                    st.session_state["portal_musteri"] = {
+                                        "firma_adi": f_ad,
+                                        "telefon": f_tel,
+                                    }
+                                    st.rerun()
         return
 
     musteri_bilgi = st.session_state["portal_musteri"]
