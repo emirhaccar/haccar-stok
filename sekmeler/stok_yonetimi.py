@@ -21,6 +21,14 @@ from pdf_service import (
     whatsapp_gorsel_gonder_butonu_ciz,
 )
 
+_TR_ALFABE = "0123456789abcçdefgğhıijklmnoöprsştuüvyzqwx"
+_TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
+
+
+def _tr_alfabetik_anahtar(metin):
+    s = tr_kucuk(str(metin or "").strip())
+    return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
+
 
 def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
@@ -48,7 +56,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             if hazir_stok_ozet.empty:
                 st.info("Depoda şu an hazır stok bulunmuyor.")
             else:
-                kalite_secenekleri_katalog = sorted(hazir_stok_ozet["kalite_ad"].unique().tolist())
+                kalite_secenekleri_katalog = sorted(hazir_stok_ozet["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar)
                 secilen_katalog_kaliteler = st.multiselect(
                     "Görsele dahil edilecek kumaş kaliteleri (Tümü seçili gelir)",
                     options=kalite_secenekleri_katalog,
@@ -83,7 +91,10 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             if "manuel_k_sayac" not in st.session_state:
                 st.session_state["manuel_k_sayac"] = 0
 
-            kartela_secenekleri = (df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")").tolist()
+            kartela_secenekleri = sorted(
+                (df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")").tolist(),
+                key=_tr_alfabetik_anahtar
+            )
             m_kartela = st.selectbox(
                 "Kalite & Renk Seç *",
                 options=kartela_secenekleri,
@@ -335,13 +346,28 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         df_tam["kalite_ad"] = df_tam["kalite_ad"].fillna("Tanımsız Kalite")
         df_tam["renk_adi"] = df_tam["renk_adi"].fillna("")
 
-        fc1, fc2, fc3 = st.columns([1.5, 1, 1.5])
+        fc1, fc2, fc3, fc4 = st.columns([1.3, 0.9, 1.3, 1.2])
         with fc1:
-            secili_kalite = st.selectbox("Kalite Filtrele", ["Tümü"] + sorted(df_tam["kalite_ad"].unique().tolist()))
+            secili_kalite = st.selectbox("Kalite Filtrele", ["Tümü"] + sorted(df_tam["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar))
         with fc2:
             secili_durum = st.selectbox("Durum Filtrele", ["Depoda", "Tümü", "Sevk Edildi"])
         with fc3:
             raf_palet_ara = st.text_input("🗄️ Raf / Palet / Barkod Ara", placeholder="Örn: A-12, Palet 2, barkod...", key="stok_raf_ara")
+        with fc4:
+            stok_sirala = st.selectbox(
+                "Sıralama",
+                ["Top ID (Yeni → Eski)", "Kalite & Renk (A → Z)", "Metre (Büyük → Küçük)", "Raf No (A → Z)"],
+                key="stok_tablo_sirala"
+            )
+
+        if stok_sirala == "Top ID (Yeni → Eski)":
+            df_tam = df_tam.sort_values("id", ascending=False).reset_index(drop=True)
+        elif stok_sirala == "Kalite & Renk (A → Z)":
+            df_tam = df_tam.sort_values(by=["kalite_ad", "renk_no"], key=lambda s: s.map(_tr_alfabetik_anahtar)).reset_index(drop=True)
+        elif stok_sirala == "Metre (Büyük → Küçük)":
+            df_tam = df_tam.sort_values("metre", ascending=False).reset_index(drop=True)
+        else:
+            df_tam = df_tam.sort_values(by=["raf_no", "kalite_ad"], key=lambda s: s.map(_tr_alfabetik_anahtar)).reset_index(drop=True)
 
         maske = pd.Series(True, index=df_tam.index)
         if secili_kalite != "Tümü":
@@ -387,7 +413,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 "ekleyen": st.column_config.TextColumn("Giriş Yapan"),
                 "ekleme_tarihi": st.column_config.TextColumn("Giriş Zamanı"),
             },
-            key="stok_editor"
+            key=f"stok_editor_{stok_sirala}_{secili_kalite}_{secili_durum}"
         )
 
         if st.button("💾 Değişiklikleri Google Sheets'e Kaydet", type="primary", use_container_width=True):
