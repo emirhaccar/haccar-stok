@@ -13,6 +13,14 @@ from config_db import (
 )
 from utils import sayi_temizle, tr_kucuk, simdi_damga
 
+_TR_ALFABE = "0123456789abcçdefgğhıijklmnoöprsştuüvyzqwx"
+_TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
+
+
+def _tr_alfabetik_anahtar(metin):
+    s = tr_kucuk(str(metin or "").strip())
+    return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
+
 
 def _sifre_ham_temizle(val):
     s = str(val or "").strip()
@@ -186,9 +194,12 @@ def musteri_katalog_portali_ciz():
         return
 
     st.markdown("---")
-    st.caption("👇 İncelemek istediğiniz **kumaş kalitesinin üzerine tıklayın**; kartela fotoğrafı ve tüm renk stokları açılacaktır.")
+    st.caption("👇 İncelemek istediğiniz **kumaş kalitesinin üzerine dokunun**; kartela fotoğrafı ve tüm renk stokları açılacaktır.")
 
-    kalite_norm_listesi = sorted([kn for kn in k_stok_df["kalite_norm"].unique() if kn])
+    kalite_norm_listesi = sorted(
+        [kn for kn in k_stok_df["kalite_norm"].unique() if kn],
+        key=_tr_alfabetik_anahtar,
+    )
 
     for idx, kn in enumerate(kalite_norm_listesi):
         alt_df = k_stok_df[k_stok_df["kalite_norm"] == kn].copy()
@@ -199,8 +210,10 @@ def musteri_katalog_portali_ciz():
         if dolu_gorseller:
             gorsel_ref = dolu_gorseller[0]
 
-        renkler_df = alt_df[~alt_df["renk_no"].str.startswith("KRT-")].sort_values(
-            by=["Top_Sayisi", "renk_no"], ascending=[False, True]
+        renkler_df = alt_df[~alt_df["renk_no"].str.startswith("KRT-")].copy()
+        renkler_df["_renk_sira"] = renkler_df["renk_no"].map(_tr_alfabetik_anahtar)
+        renkler_df = renkler_df.sort_values(
+            by=["Top_Sayisi", "_renk_sira"], ascending=[False, True]
         )
 
         toplam_k_top = int(renkler_df["Top_Sayisi"].sum())
@@ -208,7 +221,7 @@ def musteri_katalog_portali_ciz():
         renk_adedi = len(renkler_df)
 
         kartela_rozet = "🖼️ Kartelalı" if gorsel_ref else ""
-        baslik = f"🧵 {kalite_ismi}  —  {renk_adedi} Renk  |  Stok: {toplam_k_top} Top ({toplam_k_mt:,.1f} mt)  {kartela_rozet}"
+        baslik = f"🧵 {kalite_ismi} — {renk_adedi} Renk | {toplam_k_top} Top ({toplam_k_mt:,.1f} mt) {kartela_rozet}".strip()
 
         with st.expander(baslik, expanded=(idx == 0 and bool(arama.strip()))):
             if gorsel_ref:
@@ -236,19 +249,24 @@ def musteri_katalog_portali_ciz():
                 for _, r in renkler_df.iterrows():
                     t_sayi = int(r["Top_Sayisi"])
                     m_val = float(r["Toplam_Metre"])
-                    durum_ikon = f"✅ {t_sayi} Top ({m_val:,.1f} mt)" if t_sayi > 0 else "⏳ Stokta Yok (Sipariş Üzerine)"
+                    durum_ikon = f"✅ {t_sayi} Top • {m_val:,.1f} mt" if t_sayi > 0 else "⏳ Stokta Yok"
                     gosterim_rows.append({
                         "Renk No": r["renk_no"],
                         "Renk Adı": r["renk_adi"] if r["renk_adi"] else "-",
-                        "Depo Stok Durumu": durum_ikon,
-                        "Hazır Top": t_sayi,
-                        "Hazır Metre (mt)": round(m_val, 2),
+                        "Stok Durumu": durum_ikon,
                     })
 
+                tablo_yukseklik = min(520, max(160, (len(gosterim_rows) + 1) * 38))
                 st.dataframe(
                     pd.DataFrame(gosterim_rows),
                     use_container_width=True,
                     hide_index=True,
+                    height=tablo_yukseklik,
+                    column_config={
+                        "Renk No": st.column_config.TextColumn("Renk No", width="small"),
+                        "Renk Adı": st.column_config.TextColumn("Renk Adı", width="medium"),
+                        "Stok Durumu": st.column_config.TextColumn("Stok Durumu", width="medium"),
+                    },
                 )
 
             wa_metin = (
@@ -256,4 +274,8 @@ def musteri_katalog_portali_ciz():
                 f"Online katalogdan *{kalite_ismi}* kumaşı için bilgi / sipariş talebim var."
             )
             wa_link = f"https://wa.me/?text={urllib.parse.quote(wa_metin)}"
-            st.link_button(f"📲 '{kalite_ismi}' İçin Sipariş / Kartela Talebi Gönder", wa_link)
+            st.link_button(
+                f"📲 '{kalite_ismi}' İçin Sipariş / Kartela Talebi Gönder",
+                wa_link,
+                use_container_width=True,
+            )
