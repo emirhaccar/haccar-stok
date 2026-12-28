@@ -41,9 +41,14 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
         df_kartela = pd.DataFrame(columns=KARTELA_KOLONLARI)
 
     st.subheader("🎨 Kartela & Renk Tanımlama")
-    col_sol, col_sag = st.columns([1.15, 1.85])
 
-    with col_sol:
+    tab_kartela_yukle, tab_kartela_liste, tab_boyahane_esl = st.tabs([
+        "🖼️ Kartela Fotoğrafı Yükle & Renk Ekle",
+        f"📋 Kayıtlı Kartela Listesi ({len(df_kartela)})",
+        f"🔗 Boyahane Renk Eşleştirme ({len(df_eslestirme)})",
+    ])
+
+    with tab_kartela_yukle:
         st.markdown("#### 🖼️ Kartela Fotoğrafı Yükle")
         st.caption("Her kalite için tek bir kartela fotoğrafı yükleyin; stoktaki aynı kalite adına sahip tüm renklerle otomatik eşleşir.")
 
@@ -52,9 +57,9 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
 
         js_kartela_foto = mobil_foto_al(
             etiket="🖼️ Galeriden / Dosyadan Seç",
-            max_dim=1100,
-            quality=0.80,
-            max_b64_len=45000,
+            max_dim=900,
+            quality=0.72,
+            max_b64_len=40000,
             key=f"tek_kalite_kartela_foto_comp_{st.session_state['kartela_kalite_sayac']}",
         )
         if js_kartela_foto is not None and js_kartela_foto.get("ts") and st.session_state.get("tek_kartela_ts") != js_kartela_foto["ts"]:
@@ -63,7 +68,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
             st.rerun()
 
         if st.session_state.get("tek_kartela_bytes"):
-            st.image(st.session_state["tek_kartela_bytes"], width=180, caption="Seçilen kartela fotoğrafı")
+            st.image(st.session_state["tek_kartela_bytes"], width=220, caption="Seçilen kartela fotoğrafı")
 
         kalite_haritasi = {}
         if not df_kartela.empty and "kalite_ad" in df_kartela.columns:
@@ -119,25 +124,28 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                     guvenli_ad = "".join([c if c.isalnum() else "_" for c in hedef_kalite_adi]).strip("_") or "kalite"
                     g_ref = kartela_gorseli_drive_yukle(k_bytes, f"KALITE_{guvenli_ad}")
 
-                    norm_hedef = tr_kucuk(hedef_kalite_adi)
-                    eslesen_orijinaller = []
-                    if not df_kartela.empty and "kalite_ad" in df_kartela.columns:
-                        for ham_k in df_kartela["kalite_ad"].dropna().astype(str):
-                            if tr_kucuk(ham_k.strip()) == norm_hedef:
-                                eslesen_orijinaller.append(ham_k.strip())
-
-                    if eslesen_orijinaller:
-                        for orijinal_k in set(eslesen_orijinaller):
-                            kalite_kartela_gorseli_guncelle(orijinal_k, g_ref)
+                    if not g_ref:
+                        st.error("❌ Görsel sıkıştırılıp kaydedilemedi. Lütfen daha düşük çözünürlüklü bir fotoğraf seçip tekrar deneyin.")
                     else:
-                        ws_kartela.append_row([f"KRT-{guvenli_ad.upper()}", hedef_kalite_adi, "Kartela", g_ref], value_input_option="USER_ENTERED")
+                        norm_hedef = tr_kucuk(hedef_kalite_adi)
+                        eslesen_orijinaller = []
+                        if not df_kartela.empty and "kalite_ad" in df_kartela.columns:
+                            for ham_k in df_kartela["kalite_ad"].dropna().astype(str):
+                                if tr_kucuk(ham_k.strip()) == norm_hedef:
+                                    eslesen_orijinaller.append(ham_k.strip())
 
-                st.session_state.pop("tek_kartela_bytes", None)
-                st.session_state["kartela_kalite_sayac"] += 1
-                drive_gorsel_bytes_getir.clear()
-                onbellegi_temizle()
-                st.session_state["basari_mesaji"] = f"✅ **{hedef_kalite_adi}** kartela fotoğrafı kaydedildi ve stoktaki kaliteyle eşleştirildi!"
-                st.rerun()
+                        if eslesen_orijinaller:
+                            for orijinal_k in set(eslesen_orijinaller):
+                                kalite_kartela_gorseli_guncelle(orijinal_k, g_ref)
+                        else:
+                            ws_kartela.append_row([f"KRT-{guvenli_ad.upper()}", hedef_kalite_adi, "Kartela", g_ref], value_input_option="USER_ENTERED")
+
+                        st.session_state.pop("tek_kartela_bytes", None)
+                        st.session_state["kartela_kalite_sayac"] += 1
+                        drive_gorsel_bytes_getir.clear()
+                        onbellegi_temizle()
+                        st.session_state["basari_mesaji"] = f"✅ **{hedef_kalite_adi}** kartela fotoğrafı kaydedildi ve stoktaki kaliteyle eşleştirildi!"
+                        st.rerun()
 
         st.markdown("---")
         st.markdown("#### ➕ Yeni Kartela Rengi Ekle")
@@ -163,8 +171,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                     st.session_state["basari_mesaji"] = f"✅ {r_no.strip()} - {k_ad.strip()} eklendi!"
                     st.rerun()
 
-    with col_sag:
-        st.markdown("#### 📋 Kayıtlı Kartela & Renk Listesi")
+    with tab_kartela_liste:
         if not df_kartela.empty:
             k_goster = df_kartela[["renk_no", "kalite_ad", "renk_adi"]].copy()
             k_goster["Kartela Foto"] = df_kartela["gorsel_url"].apply(lambda x: "✅ Yüklü" if str(x).strip() else "-") if "gorsel_url" in df_kartela.columns else "-"
@@ -181,12 +188,11 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                 ]
 
             st.caption("↕️ Sıralamak için sütun başlıklarına dokunun.")
-            st.dataframe(k_goster.reset_index(drop=True), use_container_width=True, hide_index=True, height=480)
+            st.dataframe(k_goster.reset_index(drop=True), use_container_width=True, hide_index=True, height=540)
         else:
             st.info("Henüz kayıtlı kartela rengi yok.")
 
-        st.markdown("---")
-        st.markdown("#### 🔗 Boyahane → Kartela Renk Eşleştirme Havuzu")
+    with tab_boyahane_esl:
         esl_df = df_eslestirme[ESLESTIRME_KOLONLARI].copy() if not df_eslestirme.empty else pd.DataFrame(columns=ESLESTIRME_KOLONLARI)
         for col in ESLESTIRME_KOLONLARI:
             esl_df[col] = esl_df[col].fillna("").astype(str)
@@ -213,7 +219,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
             num_rows="dynamic" if not esl_ara.strip() else "fixed",
             use_container_width=True,
             hide_index=True,
-            height=480,
+            height=520,
             column_config={
                 "boyahane": st.column_config.TextColumn("Boyahane"),
                 "boyahane_kodu": st.column_config.TextColumn("Boyahane Renk Kodu"),
