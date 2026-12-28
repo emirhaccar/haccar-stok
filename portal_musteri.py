@@ -2,8 +2,15 @@ import streamlit as st
 import pandas as pd
 import urllib.parse
 
-from config_db import tum_verileri_yukle, drive_gorsel_bytes_getir
+from config_db import tum_verileri_yukle, onbellegi_temizle, drive_gorsel_bytes_getir
 from utils import sayi_temizle, tr_kucuk
+
+
+def _sifre_normalize(val):
+    s = str(val or "").strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    return s
 
 
 def musteri_katalog_portali_ciz():
@@ -21,22 +28,28 @@ def musteri_katalog_portali_ciz():
             girilen_sifre = st.text_input("Müşteri Katalog Şifresi", type="password")
             giris_btn = st.form_submit_button("🔓 Kataloğa Giriş Yap", type="primary", use_container_width=True)
             if giris_btn:
-                s_temiz = girilen_sifre.strip()
+                s_temiz = _sifre_normalize(girilen_sifre)
                 if not s_temiz:
                     st.error("Lütfen şifrenizi girin.")
-                elif df_musteriler.empty or "portal_sifre" not in df_musteriler.columns:
-                    st.error("Sistemde tanımlı müşteri şifresi bulunamadı.")
                 else:
-                    eslesen_m = df_musteriler[df_musteriler["portal_sifre"].fillna("").astype(str).str.strip() == s_temiz]
-                    if eslesen_m.empty:
-                        st.error("❌ Geçersiz katalog şifresi. Lütfen satış temsilcinizle iletişime geçin.")
+                    # Yeni tanımlanan şifrelerin anında çalışması için önbelleği tazele
+                    onbellegi_temizle()
+                    df_musteriler_guncel = tum_verileri_yukle()["musteriler"]
+
+                    if df_musteriler_guncel.empty or "portal_sifre" not in df_musteriler_guncel.columns:
+                        st.error("Sistemde tanımlı müşteri şifresi bulunamadı.")
                     else:
-                        m_satir = eslesen_m.iloc[0]
-                        st.session_state["portal_musteri"] = {
-                            "firma_adi": str(m_satir.get("firma_adi", "Değerli Müşterimiz")).strip(),
-                            "telefon": str(m_satir.get("telefon", "")).strip(),
-                        }
-                        st.rerun()
+                        sifre_serisi = df_musteriler_guncel["portal_sifre"].apply(_sifre_normalize)
+                        eslesen_m = df_musteriler_guncel[(sifre_serisi != "") & (sifre_serisi == s_temiz)]
+                        if eslesen_m.empty:
+                            st.error("❌ Geçersiz katalog şifresi. Lütfen satış temsilcinizle iletişime geçin.")
+                        else:
+                            m_satir = eslesen_m.iloc[0]
+                            st.session_state["portal_musteri"] = {
+                                "firma_adi": str(m_satir.get("firma_adi", "Değerli Müşterimiz")).strip(),
+                                "telefon": str(m_satir.get("telefon", "")).strip(),
+                            }
+                            st.rerun()
         return
 
     musteri_bilgi = st.session_state["portal_musteri"]
