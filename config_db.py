@@ -4,6 +4,7 @@ import base64
 import pandas as pd
 import streamlit as st
 import gspread
+from PIL import Image
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
@@ -221,6 +222,29 @@ def pdf_drive_kaydet(pdf_bytes, dosya_adi, klasor_adi="Haccar_Ceki_Listeleri"):
     return yuklenen.get("id", "")
 
 
+def _gorsel_sheets_hucre_icin_sikistir(img_bytes, max_len=44000):
+    b64_str = base64.b64encode(img_bytes).decode("utf-8")
+    data_uri = f"data:image/jpeg;base64,{b64_str}"
+    if len(data_uri) <= max_len:
+        return data_uri
+
+    try:
+        im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        for max_kenar in (900, 750, 620, 500, 420):
+            kopya = im.copy()
+            kopya.thumbnail((max_kenar, max_kenar))
+            for kalite in (72, 60, 48, 38):
+                buf = io.BytesIO()
+                kopya.save(buf, format="JPEG", quality=kalite, optimize=True)
+                deneme_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+                deneme_uri = f"data:image/jpeg;base64,{deneme_b64}"
+                if len(deneme_uri) <= max_len:
+                    return deneme_uri
+    except Exception:
+        pass
+    return ""
+
+
 def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
     if not img_bytes:
         return ""
@@ -241,11 +265,7 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
         except Exception:
             pass
 
-    b64_str = base64.b64encode(img_bytes).decode("utf-8")
-    data_uri = f"data:image/jpeg;base64,{b64_str}"
-    if len(data_uri) <= 49500:
-        return data_uri
-    return ""
+    return _gorsel_sheets_hucre_icin_sikistir(img_bytes, max_len=44000)
 
 
 def kartela_gorsel_kolonu_guncelle(renk_no, gorsel_ref):
@@ -296,8 +316,16 @@ def drive_gorsel_bytes_getir(gorsel_ref):
             return base64.b64decode(ref.split(",", 1)[1])
         except Exception:
             return None
+
+    file_id = ""
     if ref.startswith("drive:"):
         file_id = ref.split("drive:", 1)[1].strip()
+    else:
+        m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", ref) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", ref)
+        if m:
+            file_id = m.group(1)
+
+    if file_id:
         try:
             req = _drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
             buf = io.BytesIO()
