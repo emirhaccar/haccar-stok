@@ -192,7 +192,7 @@ def musteri_katalog_portali_ciz():
     k_stok_df["Top_Sayisi"] = k_stok_df["Top_Sayisi"].fillna(0).astype(int)
     k_stok_df["Toplam_Metre"] = k_stok_df["Toplam_Metre"].fillna(0.0)
 
-    arama = st.text_input("🔍 Kumaş veya Renk Ara", placeholder="Örn: Krep Türlü, Tafta, Siyah, 5321...")
+    arama = st.text_input("🔍 Kumaş veya Renk Ara", placeholder="Örn: Turlu Krep, Tafta, Ekru, 8882...")
     sadece_stokta = st.checkbox("Sadece Stokta Olanlar", value=False)
 
     if arama.strip():
@@ -212,7 +212,7 @@ def musteri_katalog_portali_ciz():
         return
 
     st.markdown("---")
-    st.caption("👇 İncelemek istediğiniz **kumaş kalitesinin üzerine dokunun**; kartela fotoğrafı ve renk stokları tam ekran açılacaktır.")
+    st.caption("👇 İncelemek istediğiniz **kumaş kalitesine dokunun**; kartela ve renk stokları açılacaktır.")
 
     kalite_norm_listesi = sorted(
         [kn for kn in k_stok_df["kalite_norm"].unique() if kn],
@@ -238,58 +238,60 @@ def musteri_katalog_portali_ciz():
         toplam_k_mt = float(renkler_df["Toplam_Metre"].sum())
         renk_adedi = len(renkler_df)
 
-        kartela_rozet = "🖼️ Kartelalı" if gorsel_ref else ""
+        kartela_rozet = "🖼️" if gorsel_ref else ""
         if renk_adedi > 0:
             baslik = f"🧵 {kalite_ismi} — {renk_adedi} Renk | {toplam_k_top} Top ({toplam_k_mt:,.1f} mt) {kartela_rozet}".strip()
         else:
             baslik = f"🧵 {kalite_ismi} {kartela_rozet}".strip()
 
         with st.expander(baslik, expanded=(idx == 0 and bool(arama.strip()))):
-            if renk_adedi > 0:
-                st.markdown(
-                    f"**Kayıtlı Renk Çeşidi:** {renk_adedi} Renk  •  "
-                    f"**Hazır Depo Stoğu:** {toplam_k_top} Top (**{toplam_k_mt:,.2f} mt**)"
-                )
-
+            # 1. Tam genişlik kartela fotoğrafı
             if gorsel_ref:
                 img_bytes = drive_gorsel_bytes_getir(gorsel_ref)
                 drive_id = _drive_id_ayikla(gorsel_ref)
                 yedek_url = f"https://drive.google.com/thumbnail?id={drive_id}&sz=w1600" if drive_id else gorsel_ref
 
                 if img_bytes:
-                    st.image(img_bytes, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
+                    st.image(img_bytes, use_container_width=True)
                 elif yedek_url:
-                    st.image(yedek_url, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
+                    st.image(yedek_url, use_container_width=True)
                 else:
                     st.warning("Kartela görseli yüklenemedi.")
 
-                st.caption("💡 Karteladaki renk numarasını belirterek aşağıdan doğrudan sipariş veya bilgi talebi gönderebilirsiniz.")
+            # 2. Kartela altında sade, tek satır bilgi ve zarif açıklama
+            if renk_adedi > 0:
+                st.markdown(
+                    f"**{kalite_ismi}** &nbsp;•&nbsp; **{renk_adedi}** Renk &nbsp;•&nbsp; "
+                    f"Depo Stoğu: **{toplam_k_top} Top** (**{toplam_k_mt:,.2f} mt**)"
+                )
             else:
-                st.caption("Bu kalite için henüz kartela fotoğrafı yüklenmemiştir.")
+                st.markdown(f"**{kalite_ismi}**")
 
+            st.caption("Karteladaki renk numarasını tablodan kontrol edip aşağıdan sipariş talebi oluşturabilirsiniz.")
+
+            # 3. Kompakt ve ekrana tam sığan Renk & Stok Tablosu
             if not renkler_df.empty:
-                st.markdown("#### 🎨 Renk & Anlık Depo Stok Listesi")
                 gosterim_rows = []
                 for _, r in renkler_df.iterrows():
                     t_sayi = int(r["Top_Sayisi"])
                     m_val = float(r["Toplam_Metre"])
-                    durum_ikon = f"✅ {t_sayi} Top • {m_val:,.1f} mt" if t_sayi > 0 else "⏳ Stokta Yok"
+                    durum_ikon = f"✅ {t_sayi} Top ({m_val:,.1f} mt)" if t_sayi > 0 else "⏳ Stokta Yok"
                     gosterim_rows.append({
                         "Renk No": r["renk_no"],
-                        "Renk Adı": r["renk_adi"] if r["renk_adi"] else "-",
+                        "Renk": r["renk_adi"] if r["renk_adi"] else "-",
                         "Stok Durumu": durum_ikon,
                     })
 
-                tablo_yukseklik = min(520, max(160, (len(gosterim_rows) + 1) * 38))
+                tablo_yukseklik = min(520, max(140, (len(gosterim_rows) + 1) * 38))
                 st.dataframe(
                     pd.DataFrame(gosterim_rows),
                     use_container_width=True,
                     hide_index=True,
                     height=tablo_yukseklik,
                     column_config={
-                        "Renk No": st.column_config.TextColumn("Renk No", width="small"),
-                        "Renk Adı": st.column_config.TextColumn("Renk Adı", width="medium"),
-                        "Stok Durumu": st.column_config.TextColumn("Stok Durumu", width="medium"),
+                        "Renk No": st.column_config.TextColumn("No", width="small"),
+                        "Renk": st.column_config.TextColumn("Renk", width="small"),
+                        "Stok Durumu": st.column_config.TextColumn("Stok Durumu", width="large"),
                     },
                 )
 
@@ -299,7 +301,7 @@ def musteri_katalog_portali_ciz():
             )
             wa_link = f"https://wa.me/?text={urllib.parse.quote(wa_metin)}"
             st.link_button(
-                f"📲 '{kalite_ismi}' İçin Sipariş / Kartela Talebi Gönder",
+                f"📲 '{kalite_ismi}' Sipariş / Kartela Talebi",
                 wa_link,
                 use_container_width=True,
             )
