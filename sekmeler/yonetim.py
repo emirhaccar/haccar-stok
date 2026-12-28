@@ -10,7 +10,7 @@ from config_db import (
     KULLANICI_KOLONLARI,
     kolonlari_tamamla,
     kartela_gorseli_drive_yukle,
-    kartela_gorsel_kolonu_guncelle,
+    kalite_kartela_gorseli_guncelle,
     drive_gorsel_bytes_getir,
     onbellegi_temizle,
 )
@@ -31,25 +31,10 @@ def render_renk_eslestirme(df_eslestirme):
 def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, admin_mi):
     c1, c2 = st.columns([1, 2])
     with c1:
-        st.subheader("Yeni Kartela Kartı")
+        st.subheader("Yeni Kartela Rengi Ekle")
         r_no = st.text_input("Renk No (Benzersiz)")
-        k_ad = st.text_input("Kalite Adı")
-        r_ad = st.text_input("Renk Açıklaması")
-
-        js_yeni_k = mobil_foto_al(
-            etiket="📷 Kartela Fotoğrafı Çek / Seç (Opsiyonel)",
-            max_dim=900,
-            quality=0.78,
-            max_b64_len=44000,
-            key="kartela_yeni_foto_comp",
-        )
-        if js_yeni_k is not None and js_yeni_k.get("ts") and st.session_state.get("yeni_k_ts") != js_yeni_k["ts"]:
-            st.session_state["yeni_k_ts"] = js_yeni_k["ts"]
-            st.session_state["yeni_k_bytes"] = js_yeni_k["bytes"]
-            st.rerun()
-
-        if st.session_state.get("yeni_k_bytes"):
-            st.image(st.session_state["yeni_k_bytes"], width=140, caption="Seçili kartela görseli")
+        k_ad = st.text_input("Kalite / Kumaş Adı (Örn: Krep Türlü)")
+        r_ad = st.text_input("Renk Açıklaması (Örn: Siyah, Ekru)")
 
         if st.button("Kartı Kaydet", type="primary", use_container_width=True):
             if r_no and k_ad:
@@ -58,54 +43,71 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                 else:
                     with st.spinner("Kartela kaydediliyor..."):
                         kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
-                        g_ref = ""
-                        sec_bytes = st.session_state.get("yeni_k_bytes")
-                        if sec_bytes:
-                            g_ref = kartela_gorseli_drive_yukle(sec_bytes, r_no.strip())
-                        ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip(), g_ref], value_input_option="USER_ENTERED")
-                    st.session_state.pop("yeni_k_bytes", None)
+                        # Eğer bu kalite adına ait zaten bir kartela fotoğrafı varsa yeni renge otomatik bağla
+                        mevcut_g_ref = ""
+                        if not df_kartela.empty and "gorsel_url" in df_kartela.columns:
+                            ayni_k = df_kartela[df_kartela["kalite_ad"].astype(str).str.strip().str.lower() == k_ad.strip().lower()]
+                            dolu_g = [str(x).strip() for x in ayni_k["gorsel_url"].tolist() if str(x).strip()]
+                            if dolu_g:
+                                mevcut_g_ref = dolu_g[0]
+                        ws_kartela.append_row([r_no.strip(), k_ad.strip(), r_ad.strip(), mevcut_g_ref], value_input_option="USER_ENTERED")
                     onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ {r_no.strip()} - {k_ad.strip()} kartelaya eklendi!"
+                    st.session_state["basari_mesaji"] = f"✅ {r_no.strip()} - {k_ad.strip()} ({r_ad.strip()}) eklendi!"
                     st.rerun()
 
         if not df_kartela.empty:
             st.markdown("---")
-            st.markdown("**🖼️ Mevcut Kartelaya Fotoğraf Yükle / Güncelle**")
-            k_secenek_listesi = [
-                f"{str(r['renk_no']).strip()} | {str(r['kalite_ad']).strip()} ({str(r['renk_adi']).strip()})" + (" [📷 Yüklü]" if str(r.get("gorsel_url", "")).strip() else "")
-                for _, r in df_kartela.iterrows()
-            ]
-            secili_k_foto_hedef = st.selectbox("Renk Seçin", k_secenek_listesi, key="mevcut_kartela_foto_sec")
+            st.subheader("🖼️ Kalite (Kumaş) Kartelası Yükle")
+            st.caption("Her renk için ayrı değil, kumaş kalitesi (Örn: Krep Türlü) için tek kartela fotoğrafı yükleyin; o kumaşın tüm renklerinde otomatik görünür.")
 
-            js_gunc_k = mobil_foto_al(
-                etiket="📷 Kartela Fotoğrafı Çek / Seç",
-                max_dim=900,
-                quality=0.78,
-                max_b64_len=44000,
-                key="kartela_gunc_foto_comp",
-            )
-            if js_gunc_k is not None and js_gunc_k.get("ts") and st.session_state.get("gunc_k_ts") != js_gunc_k["ts"]:
-                st.session_state["gunc_k_ts"] = js_gunc_k["ts"]
-                st.session_state["gunc_k_bytes"] = js_gunc_k["bytes"]
-                st.rerun()
+            kalite_gruplari = []
+            for k_ismi, grp_df in df_kartela.groupby(df_kartela["kalite_ad"].astype(str).str.strip()):
+                if not k_ismi:
+                    continue
+                renk_sayisi = len(grp_df)
+                foto_var = False
+                if "gorsel_url" in grp_df.columns:
+                    foto_var = any(str(x).strip() != "" for x in grp_df["gorsel_url"].tolist())
+                etiket = f"{k_ismi} ({renk_sayisi} Renk)" + (" [📷 Kartela Yüklü]" if foto_var else " [❌ Kartela Yok]")
+                kalite_gruplari.append((etiket, k_ismi))
 
-            if st.session_state.get("gunc_k_bytes"):
-                st.image(st.session_state["gunc_k_bytes"], width=140, caption="Yüklenecek görsel")
+            if kalite_gruplari:
+                secili_etiket = st.selectbox(
+                    "Kumaş / Kalite Seçin",
+                    [x[0] for x in kalite_gruplari],
+                    key="kalite_kartela_sec_box"
+                )
+                secili_kalite_adi = dict(kalite_gruplari)[secili_etiket]
 
-            if st.button("📤 Fotoğrafı Kartelaya Kaydet", use_container_width=True, key="btn_kartela_foto_guncelle"):
-                gunc_bytes = st.session_state.get("gunc_k_bytes")
-                if not gunc_bytes:
-                    st.warning("Lütfen önce yukarıdan bir fotoğraf çekin veya seçin.")
-                else:
-                    hedef_r_no = secili_k_foto_hedef.split(" | ")[0].strip()
-                    with st.spinner("Kartela fotoğrafı kaydediliyor..."):
-                        g_ref = kartela_gorseli_drive_yukle(gunc_bytes, hedef_r_no)
-                        kartela_gorsel_kolonu_guncelle(hedef_r_no, g_ref)
-                    st.session_state.pop("gunc_k_bytes", None)
-                    drive_gorsel_bytes_getir.clear()
-                    onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ **{hedef_r_no}** kartela fotoğrafı güncellendi!"
+                js_kalite_foto = mobil_foto_al(
+                    etiket=f"📷 '{secili_kalite_adi}' Kartela Fotoğrafı Çek / Seç",
+                    max_dim=1100,
+                    quality=0.80,
+                    max_b64_len=45000,
+                    key="kalite_kartela_foto_comp",
+                )
+                if js_kalite_foto is not None and js_kalite_foto.get("ts") and st.session_state.get("kalite_k_ts") != js_kalite_foto["ts"]:
+                    st.session_state["kalite_k_ts"] = js_kalite_foto["ts"]
+                    st.session_state["kalite_k_bytes"] = js_kalite_foto["bytes"]
                     st.rerun()
+
+                if st.session_state.get("kalite_k_bytes"):
+                    st.image(st.session_state["kalite_k_bytes"], width=180, caption=f"{secili_kalite_adi} - Yüklenecek kartela")
+
+                if st.button("📤 Kartelayı Kumaşa Kaydet", type="primary", use_container_width=True, key="btn_kalite_kartela_kaydet"):
+                    k_bytes = st.session_state.get("kalite_k_bytes")
+                    if not k_bytes:
+                        st.warning("Lütfen önce yukarıdan kartela fotoğrafını çekin veya seçin.")
+                    else:
+                        with st.spinner(f"'{secili_kalite_adi}' kartelası kaydediliyor..."):
+                            guvenli_ad = "".join([c if c.isalnum() else "_" for c in secili_kalite_adi]).strip("_") or "kalite"
+                            g_ref = kartela_gorseli_drive_yukle(k_bytes, f"KALITE_{guvenli_ad}")
+                            kalite_kartela_gorseli_guncelle(secili_kalite_adi, g_ref)
+                        st.session_state.pop("kalite_k_bytes", None)
+                        drive_gorsel_bytes_getir.clear()
+                        onbellegi_temizle()
+                        st.session_state["basari_mesaji"] = f"✅ **{secili_kalite_adi}** kartela fotoğrafı kaydedildi ve tüm renklerine bağlandı!"
+                        st.rerun()
 
     with c2:
         st.subheader("Anlık Depo Özeti")
@@ -122,7 +124,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             else:
                 stok_ozet = df_kartela[["renk_no", "kalite_ad", "renk_adi"]].copy()
                 stok_ozet["Top"], stok_ozet["Metre"], stok_ozet["Kg"] = 0, 0.0, 0.0
-            stok_ozet["Fotoğraf"] = df_kartela["gorsel_url"].apply(lambda x: "✅ Var" if str(x).strip() else "-") if "gorsel_url" in df_kartela.columns else "-"
+            stok_ozet["Kartela"] = df_kartela["gorsel_url"].apply(lambda x: "✅ Var" if str(x).strip() else "-") if "gorsel_url" in df_kartela.columns else "-"
             st.dataframe(stok_ozet, use_container_width=True, hide_index=True)
 
     if admin_mi:
