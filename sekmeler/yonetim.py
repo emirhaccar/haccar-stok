@@ -39,12 +39,15 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
         st.markdown("#### 🖼️ Kartela Fotoğrafı Yükle")
         st.caption("Her kalite için tek bir kartela fotoğrafı yükleyin; stoktaki aynı kalite adına sahip tüm renklerle otomatik eşleşir.")
 
+        if "kartela_kalite_sayac" not in st.session_state:
+            st.session_state["kartela_kalite_sayac"] = 0
+
         js_kartela_foto = mobil_foto_al(
             etiket="🖼️ Galeriden / Dosyadan Seç",
             max_dim=1100,
             quality=0.80,
             max_b64_len=45000,
-            key="tek_kalite_kartela_foto_comp",
+            key=f"tek_kalite_kartela_foto_comp_{st.session_state['kartela_kalite_sayac']}",
         )
         if js_kartela_foto is not None and js_kartela_foto.get("ts") and st.session_state.get("tek_kartela_ts") != js_kartela_foto["ts"]:
             st.session_state["tek_kartela_ts"] = js_kartela_foto["ts"]
@@ -76,21 +79,25 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
             mevcut_kalite_secenekleri.append(etiket)
             etiket_to_kalite[etiket] = bilgi["orijinal"]
 
-        secenek_listesi = mevcut_kalite_secenekleri + ["➕ Yeni Kalite Adı Yaz..."]
+        secenek_listesi = ["➕ Yeni Kalite Adı Yaz..."] + mevcut_kalite_secenekleri
         secilen_secenek = st.selectbox(
             "Kalite Adı (Stoktaki Kumaş İsimleri)",
             secenek_listesi,
-            key="kartela_kalite_secim_kutusu",
+            index=None,
+            placeholder="Kalite adını yazarak arayın veya seçin...",
+            key=f"kartela_kalite_secim_kutusu_{st.session_state['kartela_kalite_sayac']}",
         )
 
         if secilen_secenek == "➕ Yeni Kalite Adı Yaz...":
             hedef_kalite_adi = st.text_input(
                 "Kalite Adı",
                 placeholder="Örn: Krep Türlü, Süper Tafta...",
-                key="kartela_yeni_kalite_input",
+                key=f"kartela_yeni_kalite_input_{st.session_state['kartela_kalite_sayac']}",
             ).strip()
-        else:
+        elif secilen_secenek:
             hedef_kalite_adi = etiket_to_kalite.get(secilen_secenek, "").strip()
+        else:
+            hedef_kalite_adi = ""
 
         if st.button("📤 Kartelayı Kaydet", type="primary", use_container_width=True, key="btn_tek_kartela_kaydet"):
             k_bytes = st.session_state.get("tek_kartela_bytes")
@@ -118,6 +125,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                         ws_kartela.append_row([f"KRT-{guvenli_ad.upper()}", hedef_kalite_adi, "Kartela", g_ref], value_input_option="USER_ENTERED")
 
                 st.session_state.pop("tek_kartela_bytes", None)
+                st.session_state["kartela_kalite_sayac"] += 1
                 drive_gorsel_bytes_getir.clear()
                 onbellegi_temizle()
                 st.session_state["basari_mesaji"] = f"✅ **{hedef_kalite_adi}** kartela fotoğrafı kaydedildi ve stoktaki kaliteyle eşleştirildi!"
@@ -229,7 +237,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             if sifreli_df.empty:
                 st.info("Henüz katalog şifresi tanımlanmış müşteri yok. Aşağıdaki tablodan '🔑 Katalog Şifresi' sütununa şifre yazıp kaydedebilirsiniz.")
             else:
-                for idx_s, (_, sr) in enumerate(sifreli_df.iterrows()):
+                for _, sr in sifreli_df.iterrows():
                     f_isim = str(sr.get("firma_adi", "")).strip()
                     f_sifre = str(sr.get("portal_sifre", "")).strip()
                     if f_sifre.endswith(".0") and f_sifre[:-2].isdigit():
@@ -278,13 +286,11 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     log_df[col] = ""
                 log_df[col] = log_df[col].fillna("").astype(str)
 
-            # En son giriş en üstte görünsün
             log_ters = log_df.iloc[::-1].reset_index(drop=True)
             goster_log = log_ters[["tarih_saat", "firma_adi", "telefon", "kayitli_cari_durumu"]].copy()
             goster_log.columns = ["Giriş Zamanı", "Firma / Müşteri", "Telefon", "Durum"]
             st.dataframe(goster_log, use_container_width=True, hide_index=True, height=320)
 
-            # Onay bekleyen giriş kaydı varsa tek tıkla onayla (panel kapanmadan!)
             bekleyenler = log_df[~log_df["kayitli_cari_durumu"].str.startswith("✅")].copy()
             if not bekleyenler.empty and admin_mi:
                 st.warning(f"⏳ Onay bekleyen **{len(bekleyenler)}** katalog giriş kaydı var:")
