@@ -33,7 +33,7 @@ def _tr_alfabetik_anahtar(metin):
 def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
-    # Depodaki topları ortak hazırlama
+    # Depodaki topları ortak hazırlama (Numune Düşümü ve Toplu Silme sekmeleri için)
     depoda_hazir_df = pd.DataFrame()
     if not df_toplar.empty:
         tmp_dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
@@ -58,17 +58,19 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             depoda_hazir_df = tmp_dep.sort_values("id_int", ascending=False).reset_index(drop=True)
 
     stok_sekmeler = [
-        "📋 Depo Stok Listesi",
+        f"📋 Depo Stok Listesi ({len(depoda_hazir_df)})",
         "➕ Manuel Yeni Top Ekle",
         "✂️ Numune / Fire Düşümü",
         "🖼️ Hazır Stok Görseli",
     ]
     if admin_mi:
-        stok_sekmeler.append("🗑️ Toplu Top Sil (Admin)")
+        stok_sekmeler.append("🗑️ Toplu Top Sil")
 
     tabs_stok = st.tabs(stok_sekmeler)
 
+    # -----------------------------------------------------------------------
     # 1. SEKME: DEPO STOK LİSTESİ
+    # -----------------------------------------------------------------------
     with tabs_stok[0]:
         if df_toplar.empty:
             st.info("Henüz kayıtlı top bulunmuyor.")
@@ -193,7 +195,9 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 st.session_state["basari_mesaji"] = "✅ Stok tablosundaki tüm değişiklikler başarıyla kaydedildi!"
                 st.rerun()
 
+    # -----------------------------------------------------------------------
     # 2. SEKME: MANUEL YENİ TOP EKLE
+    # -----------------------------------------------------------------------
     with tabs_stok[1]:
         st.markdown("#### ➕ Manuel Yeni Top Ekle")
         if df_kartela.empty:
@@ -262,7 +266,9 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                     st.session_state["basari_mesaji"] = f"✅ **{m_kartela}** ({m_mt:.2f} mt) **{aktif_kullanici}** tarafından stoğa eklendi!"
                     st.rerun()
 
+    # -----------------------------------------------------------------------
     # 3. SEKME: KARTELA / NUMUNE / FİRE METRE DÜŞÜMÜ
+    # -----------------------------------------------------------------------
     with tabs_stok[2]:
         st.markdown("#### ✂️ Kartela / Numune Kesimi & Fire Metre Düşümü")
         if depoda_hazir_df.empty:
@@ -349,7 +355,9 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                     st.session_state["basari_mesaji"] = f"✂️ Top #{hedef_top_id} üzerinden **{dusulecek_mt:.2f} mt** ({kesim_turu}) düşüldü! Kalan: **{kalan_mt:.2f} mt**"
                     st.rerun()
 
+    # -----------------------------------------------------------------------
     # 4. SEKME: HAZIR STOK LİSTESİ GÖRSELİ
+    # -----------------------------------------------------------------------
     with tabs_stok[3]:
         st.markdown("#### 🖼️ Hazır Stok Listesi Görseli (Ürün & Renk Bazlı)")
         if not df_toplar.empty:
@@ -402,7 +410,9 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         else:
             st.info("Henüz stok kaydı bulunmuyor.")
 
+    # -----------------------------------------------------------------------
     # 5. SEKME: TOPLU TOP SİLME (YALNIZCA ADMIN)
+    # -----------------------------------------------------------------------
     if admin_mi:
         with tabs_stok[4]:
             st.markdown("#### 🗑️ Yanlış Girilen Topları Toplu Sil (Admin)")
