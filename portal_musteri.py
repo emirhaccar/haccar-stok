@@ -10,7 +10,7 @@ def _sifre_normalize(val):
     s = str(val or "").strip()
     if s.endswith(".0") and s[:-2].isdigit():
         s = s[:-2]
-    return s
+    return tr_kucuk(s)
 
 
 def _sifre_kolonu_bul(df):
