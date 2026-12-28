@@ -1,5 +1,8 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
+import base64
+import json
 from datetime import datetime
 
 from config_db import (
@@ -28,17 +31,166 @@ from ai_ocr import fisi_yapay_zeka_ile_oku
 from pdf_service import pdf_olustur
 
 
+def _mobil_foto_yukleyici_bileseni(etiket="📷 Fotoğraf Çek veya Galeriden Seç", max_dim=1600, quality=0.82, key="fis_js_up"):
+    """
+    Herhangi bir telefondan seçilen 10-15 MB fotoğrafları sunucuya göndermeden önce
+    tarayıcı içinde otomatik ~150 KB JPEG'e küçültüp Streamlit'e iletir.
+    """
+    bilesen_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <style>
+      * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+      body {{ margin: 0; padding: 2px; background: transparent; }}
+      .box {{
+        border: 2px dashed #94a3b8;
+        border-radius: 10px;
+        padding: 14px 12px;
+        text-align: center;
+        background: #f8fafc;
+        cursor: pointer;
+        transition: all 0.2s;
+      }}
+      .box:hover {{ border-color: #2563eb; background: #eff6ff; }}
+      .btn-lbl {{
+        display: inline-block;
+        background: #1e293b;
+        color: #fff;
+        padding: 9px 18px;
+        border-radius: 8px;
+        font-size: 14px;
+        font-weight: 600;
+      }}
+      .status {{
+        margin-top: 8px;
+        font-size: 12.5px;
+        color: #475569;
+      }}
+    </style>
+    </head>
+    <body>
+      <label class="box" for="fileIn">
+        <div class="btn-lbl">{etiket}</div>
+        <div class="status" id="stTxt">Kamerayla çekilen yüksek boyutlu fotoğraflar telefonda otomatik küçültülür</div>
+      </label>
+      <input type="file" id="fileIn" accept="image/*" style="display:none" />
+
+      <script>
+        const fileIn = document.getElementById("fileIn");
+        const stTxt = document.getElementById("stTxt");
+
+        function sendMsgToStreamlit(type, data) {{
+          window.parent.postMessage(Object.assign({{ isStreamlitMessage: true, type: type }}, data), "*");
+        }}
+
+        window.addEventListener("message", function(event) {{
+          if (event.data && event.data.type === "streamlit:render") {{
+            sendMsgToStreamlit("streamlit:setFrameHeight", {{ height: 92 }});
+          }}
+        }});
+
+        sendMsgToStreamlit("streamlit:componentReady", {{ apiVersion: 1 }});
+        sendMsgToStreamlit("streamlit:setFrameHeight", {{ height: 92 }});
+
+        fileIn.addEventListener("change", function(e) {{
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          stTxt.innerText = "⏳ Fotoğraf telefonda sıkıştırılıyor (" + (file.size / 1024 / 1024).toFixed(1) + " MB)...";
+
+          const reader = new FileReader();
+          reader.onload = function(ev) {{
+            const img = new Image();
+            img.onload = function() {{
+              let w = img.width;
+              let h = img.height;
+              const maxDim = {max_dim};
+              if (w > maxDim || h > maxDim) {{
+                if (w > h) {{
+                  h = Math.round((h * maxDim) / w);
+                  w = maxDim;
+                }} else {{
+                  w = Math.round((w * maxDim) / h);
+                  h = maxDim;
+                }}
+              }}
+              const canvas = document.createElement("canvas");
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext("2d");
+              ctx.fillStyle = "#FFFFFF";
+              ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+
+              let q = {quality};
+              let dataUrl = canvas.toDataURL("image/jpeg", q);
+              while (dataUrl.length > 260000 && q > 0.45) {{
+                q -= 0.1;
+                dataUrl = canvas.toDataURL("image/jpeg", q);
+              }}
+
+              const b64 = dataUrl.split(",")[1];
+              const kb = Math.round((b64.length * 3 / 4) / 1024);
+              stTxt.innerText = "✅ Hazır (" + kb + " KB) — Sunucuya aktarılıyor...";
+
+              const payload = JSON.stringify({{
+                name: file.name.replace(/\\.[^.]+$/, "") + ".jpg",
+                b64: b64,
+                kb: kb,
+                ts: Date.now()
+              }});
+              sendMsgToStreamlit("streamlit:setComponentValue", {{ value: payload }});
+            }};
+            img.onerror = function() {{
+              stTxt.innerText = "⚠️ Görsel formatı okunamadı, farklı fotoğraf deneyin.";
+            }};
+            img.src = ev.target.result;
+          }};
+          reader.readAsDataURL(file);
+        }});
+      </script>
+    </body>
+    </html>
+    """
+    return components.html(bilesen_html, height=95)
+
+
 def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici, aktif_sekme):
     st.subheader("📸 Fotoğraftan Çeki Listesi İçeri Al")
 
     if "fis_uploader_key" not in st.session_state:
         st.session_state["fis_uploader_key"] = 0
 
-    yuklenen_foto = st.file_uploader(
-        "Boyahane çeki listesi fotoğrafını çek veya galeriden seç",
-        type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
-        key=f"fis_uploader_{st.session_state['fis_uploader_key']}"
-    )
+    col_up1, col_up2 = st.columns([1.4, 1])
+    with col_up1:
+        js_sonuc = _mobil_foto_yukleyici_bileseni(
+            etiket="📸 Kamerayla Çek veya Galeriden Seç (Otomatik Sıkıştırmalı)",
+            max_dim=1600,
+            quality=0.82,
+            key=f"fis_js_{st.session_state['fis_uploader_key']}"
+        )
+    with col_up2:
+        yuklenen_foto = st.file_uploader(
+            "Alternatif Klasik Yükleyici (Bilgisayar / Küçük Dosya)",
+            type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+            key=f"fis_uploader_{st.session_state['fis_uploader_key']}"
+        )
+
+    if isinstance(js_sonuc, str) and js_sonuc.startswith("{"):
+        try:
+            veri = json.loads(js_sonuc)
+            ts_id = veri.get("ts")
+            if ts_id and st.session_state.get("son_fis_js_ts") != ts_id:
+                st.session_state["son_fis_js_ts"] = ts_id
+                ham_b = base64.b64decode(veri["b64"])
+                st.session_state["secili_fis_foto"] = {
+                    "bytes": ham_b,
+                    "ad": veri.get("name", "fis.jpg"),
+                    "boyut_kb": round(len(ham_b) / 1024, 1)
+                }
+        except Exception:
+            pass
 
     if yuklenen_foto is not None:
         foto_bytes = yuklenen_foto.getvalue()
