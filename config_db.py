@@ -185,7 +185,7 @@ def onbellegi_temizle():
 
 
 # ---------------------------------------------------------------------------
-# GOOGLE DRIVE PDF & KARTELA GÖRSEL YÜKLEME / OKUMA
+# GOOGLE DRIVE PDF & YÜKSEK ÇÖZÜNÜRLÜKLÜ KARTELA GÖRSEL YÜKLEME / OKUMA
 # ---------------------------------------------------------------------------
 def pdf_drive_kaydet(pdf_bytes, dosya_adi, klasor_adi="Haccar_Ceki_Listeleri"):
     ana_klasor_id = _secrets_den_deger_bul([
@@ -223,10 +223,11 @@ def pdf_drive_kaydet(pdf_bytes, dosya_adi, klasor_adi="Haccar_Ceki_Listeleri"):
     return yuklenen.get("id", "")
 
 
-def _gorsel_jpeg_optimize_et(img_bytes, max_kenar=900, kalite=75):
+def _gorsel_yuksek_kalite_hazirla(img_bytes, max_kenar=2200, kalite=90):
     try:
         im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        im.thumbnail((max_kenar, max_kenar))
+        if max(im.size) > max_kenar:
+            im.thumbnail((max_kenar, max_kenar), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=kalite, optimize=True)
         return buf.getvalue()
@@ -238,7 +239,9 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
     if not img_bytes:
         return ""
 
-    # 1) Varsa Google Drive klasörüne dene
+    yuksek_bytes = _gorsel_yuksek_kalite_hazirla(img_bytes, max_kenar=2200, kalite=90)
+
+    # 1) Varsa Google Drive klasörüne orijinal yüksek çözünürlükte dene
     drive_folder_id = _secrets_den_deger_bul([
         "GOOGLE_DRIVE_FOLDER_ID", "DRIVE_FOLDER_ID", "FOLDER_ID"
     ])
@@ -246,7 +249,7 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
         try:
             dosya_adi = f"kartela_{etiket_adi}_{simdi_damga().replace(' ', '_').replace(':', '-')}.jpg"
             meta = {"name": dosya_adi, "parents": [drive_folder_id]}
-            media = MediaIoBaseUpload(io.BytesIO(img_bytes), mimetype="image/jpeg", resumable=False)
+            media = MediaIoBaseUpload(io.BytesIO(yuksek_bytes), mimetype="image/jpeg", resumable=False)
             yuklenen = _drive_service.files().create(
                 body=meta, media_body=media, fields="id", supportsAllDrives=True
             ).execute()
@@ -256,14 +259,12 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
         except Exception:
             pass
 
-    # 2) Drive yoksa/kota hatası varsa JPEG sıkıştır ve Sheets'e yaz
-    opt_bytes = _gorsel_jpeg_optimize_et(img_bytes, max_kenar=900, kalite=72)
-    b64_str = base64.b64encode(opt_bytes).decode("utf-8")
+    # 2) Drive yoksa/kota hatası varsa yüksek çözünürlüğü bozmadan 'kartela_gorseller' sayfasına parça parça kaydet
+    b64_str = base64.b64encode(yuksek_bytes).decode("utf-8")
     data_uri = f"data:image/jpeg;base64,{b64_str}"
     if len(data_uri) <= 45000:
         return data_uri
 
-    # 3) 45.000 karakterden büyükse 'kartela_gorseller' sayfasına parça parça (chunk) kaydet
     g_key = f"{etiket_adi}_{simdi_damga().replace(' ', '_').replace(':', '-')}"
     parca_boyutu = 42000
     parcalar = [b64_str[i:i + parca_boyutu] for i in range(0, len(b64_str), parca_boyutu)]
