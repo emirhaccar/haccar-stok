@@ -29,6 +29,14 @@ from pdf_service import (
     zarf_yazdir_butonu_ciz,
 )
 
+_TR_ALFABE = "0123456789abcçdefgğhıijklmnoöprsştuüvyzqwx"
+_TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
+
+
+def _tr_alfabetik_anahtar(metin):
+    s = tr_kucuk(str(metin or "").strip())
+    return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
+
 
 def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no, aktif_kullanici):
     tum_svk = ws_sevkiyat.get_all_values()
@@ -197,7 +205,8 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
     svk_tam["metre_num"] = svk_tam["metre"].apply(sayi_temizle)
     svk_tam["kg_num"] = svk_tam["kg"].apply(sayi_temizle)
     svk_tam["sevk_eden"] = svk_tam["sevk_eden"].fillna("").astype(str) if "sevk_eden" in svk_tam.columns else ""
-    svk_tam["islem_zamani"] = svk_tam["islem_zamani"].fillna("").astype(str) if "islem_zamani" in svk_tam.columns else ""
+    zaman_kolonu = "tarih_saat" if "tarih_saat" in svk_tam.columns else ("islem_zamani" if "islem_zamani" in svk_tam.columns else "")
+    svk_tam["islem_zamani"] = svk_tam[zaman_kolonu].fillna("").astype(str) if zaman_kolonu else ""
     svk_tam["top_id_str"] = svk_tam["top_id"].fillna("").astype(str).str.strip() if "top_id" in svk_tam.columns else ""
 
     top_barkod_map = {}
@@ -215,18 +224,19 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
     svk_tam["renk_adi"] = svk_tam["renk_adi"].fillna("")
 
     ozet_liste = []
-    for fis_no_grp, grp in svk_tam.groupby("fis_no", sort=False):
+    for sira_idx, (fis_no_grp, grp) in enumerate(svk_tam.groupby("fis_no", sort=False)):
         tarih_str = str(grp["tarih"].iloc[0])
         tarih_dt = pd.to_datetime(tarih_str, format="%d.%m.%Y", errors="coerce")
-        yapanlar = sorted({x.strip() for x in grp["sevk_eden"].tolist() if x.strip()})
+        yapanlar = sorted({x.strip() for x in grp["sevk_eden"].tolist() if x.strip()}, key=_tr_alfabetik_anahtar)
         zamanlar = [x.strip() for x in grp["islem_zamani"].tolist() if x.strip()]
         ozet_liste.append({
+            "SiraNo": sira_idx,
             "Tarih": tarih_dt if pd.notna(tarih_dt) else pd.NaT,
             "Tarih_Metin": tarih_str,
             "Fiş No": str(fis_no_grp),
-            "Müşteri / Firma": str(grp["firma"].iloc[0]),
-            "Kumaşlar": ", ".join(sorted(grp["kalite_ad"].unique().tolist())),
-            "Renkler": ", ".join(sorted(grp["renk_no"].unique().tolist())),
+            "Müşteri / Firma": str(grp["firma"].iloc[0]).strip(),
+            "Kumaşlar": ", ".join(sorted(grp["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar)),
+            "Renkler": ", ".join(sorted(grp["renk_no"].unique().tolist(), key=_tr_alfabetik_anahtar)),
             "Top": len(grp),
             "Metre (mt)": round(float(grp["metre_num"].sum()), 2),
             "Kilo (kg)": round(float(grp["kg_num"].sum()), 2),
@@ -235,24 +245,74 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
         })
 
     fis_ozet_df = pd.DataFrame(ozet_liste).iloc[::-1].reset_index(drop=True)
-    arama_metni = st.text_input("🔍 Çeki Listesi Ara (Müşteri, kumaş, renk, fiş no veya personel)", placeholder="Örn: İpekyol, Tafta, 5321, Emir...", key="ceki_arama")
+
+    cf1, cf2, cf3 = st.columns([1.6, 1.2, 1.2])
+    with cf1:
+        arama_metni = st.text_input(
+            "🔍 Çeki Listesi Ara",
+            placeholder="Müşteri, kumaş, renk, fiş no veya personel...",
+            key="ceki_arama",
+        )
+    with cf2:
+        musteri_secenekleri = ["Tümü"] + sorted(
+            [m for m in fis_ozet_df["Müşteri / Firma"].unique().tolist() if m],
+            key=_tr_alfabetik_anahtar,
+        )
+        secili_ceki_musteri = st.selectbox("Müşteri Filtrele", musteri_secenekleri, key="ceki_musteri_filtre")
+    with cf3:
+        ceki_sirala = st.selectbox(
+            "Sıralama",
+            [
+                "Tarih (Yeni → Eski)",
+                "Tarih (Eski → Yeni)",
+                "Müşteri / Firma (A → Z)",
+                "Müşteri / Firma (Z → A)",
+                "Metre (Çok → Az)",
+                "Fiş No (Yeni → Eski)",
+            ],
+            key="ceki_tablo_sirala",
+        )
+
+    gosterilen_fisler = fis_ozet_df.copy()
+
+    if secili_ceki_musteri != "Tümü":
+        gosterilen_fisler = gosterilen_fisler[gosterilen_fisler["Müşteri / Firma"] == secili_ceki_musteri]
 
     if arama_metni.strip():
         q = tr_kucuk(arama_metni.strip())
         maske_arama = (
-            fis_ozet_df["Müşteri / Firma"].apply(lambda x: q in tr_kucuk(x)) |
-            fis_ozet_df["Kumaşlar"].apply(lambda x: q in tr_kucuk(x)) |
-            fis_ozet_df["Renkler"].apply(lambda x: q in tr_kucuk(x)) |
-            fis_ozet_df["Fiş No"].apply(lambda x: q in tr_kucuk(x)) |
-            fis_ozet_df["Sevk Eden"].apply(lambda x: q in tr_kucuk(x))
+            gosterilen_fisler["Müşteri / Firma"].apply(lambda x: q in tr_kucuk(x)) |
+            gosterilen_fisler["Kumaşlar"].apply(lambda x: q in tr_kucuk(x)) |
+            gosterilen_fisler["Renkler"].apply(lambda x: q in tr_kucuk(x)) |
+            gosterilen_fisler["Fiş No"].apply(lambda x: q in tr_kucuk(x)) |
+            gosterilen_fisler["Sevk Eden"].apply(lambda x: q in tr_kucuk(x))
         )
-        gosterilen_fisler = fis_ozet_df[maske_arama].reset_index(drop=True)
+        gosterilen_fisler = gosterilen_fisler[maske_arama]
+
+    if ceki_sirala == "Tarih (Yeni → Eski)":
+        gosterilen_fisler = gosterilen_fisler.sort_values(by=["Tarih", "SiraNo"], ascending=[False, False], na_position="last")
+    elif ceki_sirala == "Tarih (Eski → Yeni)":
+        gosterilen_fisler = gosterilen_fisler.sort_values(by=["Tarih", "SiraNo"], ascending=[True, True], na_position="last")
+    elif ceki_sirala == "Müşteri / Firma (A → Z)":
+        gosterilen_fisler = gosterilen_fisler.sort_values(by="Müşteri / Firma", key=lambda s: s.map(_tr_alfabetik_anahtar))
+    elif ceki_sirala == "Müşteri / Firma (Z → A)":
+        gosterilen_fisler = gosterilen_fisler.sort_values(by="Müşteri / Firma", key=lambda s: s.map(_tr_alfabetik_anahtar), ascending=False)
+    elif ceki_sirala == "Metre (Çok → Az)":
+        gosterilen_fisler = gosterilen_fisler.sort_values(by="Metre (mt)", ascending=False)
     else:
-        gosterilen_fisler = fis_ozet_df.copy()
+        gosterilen_fisler = gosterilen_fisler.sort_values(by="Fiş No", key=lambda s: s.map(_tr_alfabetik_anahtar), ascending=False)
+
+    gosterilen_fisler = gosterilen_fisler.reset_index(drop=True)
 
     if gosterilen_fisler.empty:
-        st.warning("Aramanızla eşleşen çeki listesi bulunamadı.")
+        st.warning("Filtre veya aramanızla eşleşen çeki listesi bulunamadı.")
         return
+
+    cm1, cm2, cm3, cm4 = st.columns(4)
+    cm1.metric("Listelenen Fiş", f"{len(gosterilen_fisler)} Fiş")
+    cm2.metric("Toplam Top", f"{int(gosterilen_fisler['Top'].sum())} Top")
+    cm3.metric("Toplam Metre", f"{float(gosterilen_fisler['Metre (mt)'].sum()):.2f} mt")
+    cm4.metric("Toplam Kilo", f"{float(gosterilen_fisler['Kilo (kg)'].sum()):.2f} kg")
 
     secim_olayi = st.dataframe(
         gosterilen_fisler[["Tarih", "Fiş No", "Müşteri / Firma", "Kumaşlar", "Top", "Metre (mt)", "Sevk Eden"]],
@@ -266,7 +326,7 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
             "Metre (mt)": st.column_config.NumberColumn("Metre (mt)", format="%.2f", width="small"),
             "Sevk Eden": st.column_config.TextColumn("Sevk Eden", width="small"),
         },
-        key="ceki_tablosu_secim"
+        key=f"ceki_tablosu_secim_{ceki_sirala}_{secili_ceki_musteri}"
     )
 
     secili_indeksler = secim_olayi.selection.rows if secim_olayi and secim_olayi.selection else []
@@ -290,7 +350,8 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
     y_col1, y_col2 = st.columns(2)
     with y_col1:
         if st.button("✏️ Düzenle", use_container_width=True, key="btn_duzenle_tetik"):
-            if st.session_state.get("duzenleme_modu_fis") == sec_fis_no: del st.session_state["duzenleme_modu_fis"]
+            if st.session_state.get("duzenleme_modu_fis") == sec_fis_no:
+                del st.session_state["duzenleme_modu_fis"]
             else:
                 st.session_state["duzenleme_modu_fis"] = sec_fis_no
                 st.session_state.pop("iptal_onay_fis", None)
@@ -320,9 +381,12 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
         with st.container(border=True):
             st.markdown("#### ✏️ Çeki Listesi Düzenleme")
             dc1, dc2, dc3 = st.columns([2, 1, 1])
-            with dc1: duz_firma, duz_yeni_mi, duz_yeni_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, f"duz_{sec_fis_no}", "Müşteri / Firma", firma_adi_secili)
-            with dc2: duz_fis_no = st.text_input("Fiş No", value=sec_fis_no, key=f"duz_fis_no_{sec_fis_no}")
-            with dc3: duz_tarih = st.text_input("Tarih", value=tarih_secili, key=f"duz_tarih_{sec_fis_no}")
+            with dc1:
+                duz_firma, duz_yeni_mi, duz_yeni_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, f"duz_{sec_fis_no}", "Müşteri / Firma", firma_adi_secili)
+            with dc2:
+                duz_fis_no = st.text_input("Fiş No", value=sec_fis_no, key=f"duz_fis_no_{sec_fis_no}")
+            with dc3:
+                duz_tarih = st.text_input("Tarih", value=tarih_secili, key=f"duz_tarih_{sec_fis_no}")
 
             duz_tablo_ham = pd.DataFrame({
                 "svk_id": detay["id"].values,
@@ -337,7 +401,7 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                 duz_tablo_ham, num_rows="dynamic", use_container_width=True, hide_index=True,
                 disabled=["svk_id", "top_id", "Barkod", "Kalite Adı"],
                 column_config={
-                    "Renk No": st.column_config.SelectboxColumn("Renk No", options=k_map["renk_no"].tolist() if not k_map.empty else None),
+                    "Renk No": st.column_config.SelectboxColumn("Renk No", options=sorted(k_map["renk_no"].tolist(), key=_tr_alfabetik_anahtar) if not k_map.empty else None),
                     "Metre (mt)": st.column_config.NumberColumn("Metre (mt)", min_value=0.1, step=0.1, format="%.2f"),
                     "Kilo (kg)": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
                 },
@@ -350,6 +414,10 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                 depodaki_bos_toplar["renk_no"] = depodaki_bos_toplar["renk_no"].astype(str)
                 depodaki_bos_toplar = depodaki_bos_toplar.merge(k_map[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
                 depodaki_bos_toplar["kalite_ad"] = depodaki_bos_toplar["kalite_ad"].fillna("Tanımsız")
+                depodaki_bos_toplar = depodaki_bos_toplar.sort_values(
+                    by=["kalite_ad", "renk_no"],
+                    key=lambda s: s.map(_tr_alfabetik_anahtar),
+                )
                 depodaki_bos_toplar["etiket"] = "Top #" + depodaki_bos_toplar["id"].astype(str) + " | " + depodaki_bos_toplar["kalite_ad"] + " (" + depodaki_bos_toplar["renk_no"] + ") - " + depodaki_bos_toplar["metre"].astype(str) + " mt"
                 secilen_ek = st.multiselect("➕ Depodan Yeni Top Ekle (Opsiyonel)", options=depodaki_bos_toplar["etiket"].tolist(), key=f"ceki_ek_top_{sec_fis_no}")
                 eklenecek_top_idler = [e.split(" | ")[0].replace("Top #", "").strip() for e in secilen_ek]
@@ -373,13 +441,18 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                     del st.session_state["duzenleme_modu_fis"]
                     st.rerun()
 
+    detay_sirali = detay.sort_values(
+        by=["kalite_ad", "renk_no"],
+        key=lambda s: s.map(_tr_alfabetik_anahtar),
+    ).reset_index(drop=True)
+
     ceki_df = pd.DataFrame({
-        "Barkod": detay["barkod_str"].replace("", "-"),
-        "Kalite Adı": detay["kalite_ad"],
-        "Renk No": detay["renk_no"],
-        "Renk Adı": detay["renk_adi"],
-        "Metre (mt)": detay["metre_num"],
-        "Kilo (kg)": detay["kg_num"]
+        "Barkod": detay_sirali["barkod_str"].replace("", "-"),
+        "Kalite Adı": detay_sirali["kalite_ad"],
+        "Renk No": detay_sirali["renk_no"],
+        "Renk Adı": detay_sirali["renk_adi"],
+        "Metre (mt)": detay_sirali["metre_num"],
+        "Kilo (kg)": detay_sirali["kg_num"]
     })
     st.dataframe(ceki_df, use_container_width=True, hide_index=True)
 
@@ -397,7 +470,8 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
 
     st.markdown("#### Çeki Listesi İşlemleri")
     r1c1, r1c2 = st.columns(2)
-    with r1c1: pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, f"prev_{sec_fis_no}_{secili_format}")
+    with r1c1:
+        pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, f"prev_{sec_fis_no}_{secili_format}")
     with r1c2:
         if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
             try:
@@ -407,8 +481,10 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                 st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
 
     r2c1, r2c2 = st.columns(2)
-    with r2c1: st.download_button("📥 PDF İndir", pdf_bytes, dosya_adi_pdf, "application/pdf", type="primary", use_container_width=True, key="btn_indir")
-    with r2c2: whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}_{secili_format}")
+    with r2c1:
+        st.download_button("📥 PDF İndir", pdf_bytes, dosya_adi_pdf, "application/pdf", type="primary", use_container_width=True, key="btn_indir")
+    with r2c2:
+        whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}_{secili_format}")
 
     st.markdown("#### ✉️ Nakliyeci / Ambar Zarfı")
     ceki_ambar_adi = st.text_input("Ambar / Nakliyeci Adı (Zorunlu) *", placeholder="Örn: Bursa Anadolu Ambarı...", key=f"ceki_ambar_{sec_fis_no}")
