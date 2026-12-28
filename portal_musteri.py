@@ -23,6 +23,11 @@ def _tr_alfabetik_anahtar(metin):
     return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
 
 
+def _kalite_anahtar_normalize(metin):
+    s = " ".join(str(metin or "").strip().split())
+    return tr_kucuk(s)
+
+
 def _drive_id_ayikla(gorsel_ref):
     s = str(gorsel_ref or "").strip()
     if not s:
@@ -170,7 +175,7 @@ def musteri_katalog_portali_ciz():
     k_df["renk_adi"] = k_df["renk_adi"].fillna("").astype(str).str.strip()
     if "gorsel_url" not in k_df.columns:
         k_df["gorsel_url"] = ""
-    k_df["kalite_norm"] = k_df["kalite_ad"].apply(tr_kucuk)
+    k_df["kalite_norm"] = k_df["kalite_ad"].apply(_kalite_anahtar_normalize)
 
     if not df_toplar.empty:
         dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
@@ -187,18 +192,15 @@ def musteri_katalog_portali_ciz():
     k_stok_df["Top_Sayisi"] = k_stok_df["Top_Sayisi"].fillna(0).astype(int)
     k_stok_df["Toplam_Metre"] = k_stok_df["Toplam_Metre"].fillna(0.0)
 
-    f1, f2 = st.columns([2.5, 1])
-    with f1:
-        arama = st.text_input("🔍 Kumaş veya Renk Ara", placeholder="Örn: Krep Türlü, Tafta, Siyah, 5321...")
-    with f2:
-        sadece_stokta = st.checkbox("Sadece Stokta Olanlar", value=False)
+    arama = st.text_input("🔍 Kumaş veya Renk Ara", placeholder="Örn: Krep Türlü, Tafta, Siyah, 5321...")
+    sadece_stokta = st.checkbox("Sadece Stokta Olanlar", value=False)
 
     if arama.strip():
-        q = tr_kucuk(arama.strip())
+        q = _kalite_anahtar_normalize(arama.strip())
         maske = (
             k_stok_df["kalite_norm"].apply(lambda x: q in x)
-            | k_stok_df["renk_adi"].apply(lambda x: q in tr_kucuk(x))
-            | k_stok_df["renk_no"].apply(lambda x: q in tr_kucuk(x))
+            | k_stok_df["renk_adi"].apply(lambda x: q in _kalite_anahtar_normalize(x))
+            | k_stok_df["renk_no"].apply(lambda x: q in _kalite_anahtar_normalize(x))
         )
         k_stok_df = k_stok_df[maske]
 
@@ -210,7 +212,7 @@ def musteri_katalog_portali_ciz():
         return
 
     st.markdown("---")
-    st.caption("👇 İncelemek istediğiniz **kumaş kalitesinin üzerine dokunun**; kartela fotoğrafı ve tüm renk stokları açılacaktır.")
+    st.caption("👇 İncelemek istediğiniz **kumaş kalitesinin üzerine dokunun**; kartela fotoğrafı ve renk stokları tam ekran açılacaktır.")
 
     kalite_norm_listesi = sorted(
         [kn for kn in k_stok_df["kalite_norm"].unique() if kn],
@@ -237,35 +239,36 @@ def musteri_katalog_portali_ciz():
         renk_adedi = len(renkler_df)
 
         kartela_rozet = "🖼️ Kartelalı" if gorsel_ref else ""
-        baslik = f"🧵 {kalite_ismi} — {renk_adedi} Renk | {toplam_k_top} Top ({toplam_k_mt:,.1f} mt) {kartela_rozet}".strip()
+        if renk_adedi > 0:
+            baslik = f"🧵 {kalite_ismi} — {renk_adedi} Renk | {toplam_k_top} Top ({toplam_k_mt:,.1f} mt) {kartela_rozet}".strip()
+        else:
+            baslik = f"🧵 {kalite_ismi} {kartela_rozet}".strip()
 
         with st.expander(baslik, expanded=(idx == 0 and bool(arama.strip()))):
+            if renk_adedi > 0:
+                st.markdown(
+                    f"**Kayıtlı Renk Çeşidi:** {renk_adedi} Renk  •  "
+                    f"**Hazır Depo Stoğu:** {toplam_k_top} Top (**{toplam_k_mt:,.2f} mt**)"
+                )
+
             if gorsel_ref:
                 img_bytes = drive_gorsel_bytes_getir(gorsel_ref)
                 drive_id = _drive_id_ayikla(gorsel_ref)
                 yedek_url = f"https://drive.google.com/thumbnail?id={drive_id}&sz=w1600" if drive_id else gorsel_ref
 
-                ic1, ic2 = st.columns([1.3, 1.7])
-                with ic1:
-                    if img_bytes:
-                        st.image(img_bytes, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
-                    elif yedek_url:
-                        st.image(yedek_url, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
-                    else:
-                        st.warning("Kartela görseli yüklenemedi.")
-                with ic2:
-                    st.markdown(f"### {kalite_ismi}")
-                    st.write(f"**Kayıtlı Renk Çeşidi:** {renk_adedi} Renk")
-                    st.write(f"**Hazır Depo Stoğu:** {toplam_k_top} Top / **{toplam_k_mt:,.2f} mt**")
-                    st.info("💡 Karteladaki renk numaralarını aşağıdaki stok tablosundan kontrol edip sipariş talebi oluşturabilirsiniz.")
+                if img_bytes:
+                    st.image(img_bytes, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
+                elif yedek_url:
+                    st.image(yedek_url, caption=f"{kalite_ismi} — Renk Kartelası", use_container_width=True)
+                else:
+                    st.warning("Kartela görseli yüklenemedi.")
+
+                st.caption("💡 Karteladaki renk numarasını belirterek aşağıdan doğrudan sipariş veya bilgi talebi gönderebilirsiniz.")
             else:
-                st.markdown(f"### {kalite_ismi}")
                 st.caption("Bu kalite için henüz kartela fotoğrafı yüklenmemiştir.")
 
-            st.markdown("#### 🎨 Renk & Anlık Depo Stok Listesi")
-            if renkler_df.empty:
-                st.info("Bu kalite için henüz renk kartı tanımlanmamış.")
-            else:
+            if not renkler_df.empty:
+                st.markdown("#### 🎨 Renk & Anlık Depo Stok Listesi")
                 gosterim_rows = []
                 for _, r in renkler_df.iterrows():
                     t_sayi = int(r["Top_Sayisi"])
