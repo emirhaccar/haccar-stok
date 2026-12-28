@@ -13,15 +13,25 @@ def _sifre_normalize(val):
     return s
 
 
+def _sifre_kolonu_bul(df):
+    adaylar = ["portal_sifre", "portal_şifre", "katalog_sifresi", "katalog_şifresi", "sifre", "şifre"]
+    kolon_map = {tr_kucuk(str(c).strip()): c for c in df.columns}
+    for aday in adaylar:
+        if aday in kolon_map:
+            return kolon_map[aday]
+    for norm_ad, gercek_ad in kolon_map.items():
+        if "sifre" in norm_ad or "şifre" in norm_ad:
+            return gercek_ad
+    return None
+
+
 def musteri_katalog_portali_ciz():
     veriler = tum_verileri_yukle()
     df_kartela = veriler["kartela"]
     df_toplar = veriler["toplar"]
-    df_musteriler = veriler["musteriler"]
 
     st.title("🧵 Haccar Tekstil — Online Kumaş & Stok Kataloğu")
 
-    # Müşteri Giriş Kontrolü
     if "portal_musteri" not in st.session_state:
         st.info("Kumaş kartelalarımızı ve anlık depo stoklarımızı görüntülemek için müşteri şifrenizi girin.")
         with st.form("musteri_portal_giris"):
@@ -32,24 +42,31 @@ def musteri_katalog_portali_ciz():
                 if not s_temiz:
                     st.error("Lütfen şifrenizi girin.")
                 else:
-                    # Yeni tanımlanan şifrelerin anında çalışması için önbelleği tazele
                     onbellegi_temizle()
                     df_musteriler_guncel = tum_verileri_yukle()["musteriler"]
 
-                    if df_musteriler_guncel.empty or "portal_sifre" not in df_musteriler_guncel.columns:
-                        st.error("Sistemde tanımlı müşteri şifresi bulunamadı.")
+                    if df_musteriler_guncel.empty:
+                        st.error("Müşteri tablosu boş görünüyor.")
                     else:
-                        sifre_serisi = df_musteriler_guncel["portal_sifre"].apply(_sifre_normalize)
-                        eslesen_m = df_musteriler_guncel[(sifre_serisi != "") & (sifre_serisi == s_temiz)]
-                        if eslesen_m.empty:
-                            st.error("❌ Geçersiz katalog şifresi. Lütfen satış temsilcinizle iletişime geçin.")
+                        sifre_kolonu = _sifre_kolonu_bul(df_musteriler_guncel)
+                        if not sifre_kolonu:
+                            st.error(f"Tabloda şifre sütunu bulunamadı. Mevcut sütunlar: {list(df_musteriler_guncel.columns)}")
                         else:
-                            m_satir = eslesen_m.iloc[0]
-                            st.session_state["portal_musteri"] = {
-                                "firma_adi": str(m_satir.get("firma_adi", "Değerli Müşterimiz")).strip(),
-                                "telefon": str(m_satir.get("telefon", "")).strip(),
-                            }
-                            st.rerun()
+                            sifre_serisi = df_musteriler_guncel[sifre_kolonu].apply(_sifre_normalize)
+                            eslesen_m = df_musteriler_guncel[(sifre_serisi != "") & (sifre_serisi == s_temiz)]
+                            if eslesen_m.empty:
+                                tanimli_adet = int((sifre_serisi != "").sum())
+                                st.error(
+                                    f"❌ Geçersiz katalog şifresi. "
+                                    f"(Kontrol edilen sütun: `{sifre_kolonu}` | Sistemde kayıtlı şifreli müşteri sayısı: {tanimli_adet})"
+                                )
+                            else:
+                                m_satir = eslesen_m.iloc[0]
+                                st.session_state["portal_musteri"] = {
+                                    "firma_adi": str(m_satir.get("firma_adi", "Değerli Müşterimiz")).strip(),
+                                    "telefon": str(m_satir.get("telefon", "")).strip(),
+                                }
+                                st.rerun()
         return
 
     musteri_bilgi = st.session_state["portal_musteri"]
