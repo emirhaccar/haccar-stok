@@ -2,11 +2,16 @@ import streamlit as st
 import pandas as pd
 import urllib.parse
 
-from config_db import drive_gorsel_bytes_getir
+from config_db import tum_verileri_yukle, drive_gorsel_bytes_getir
 from utils import sayi_temizle, tr_kucuk
 
 
-def render_musteri_portali(df_kartela, df_toplar, df_musteriler):
+def musteri_katalog_portali_ciz():
+    veriler = tum_verileri_yukle()
+    df_kartela = veriler["kartela"]
+    df_toplar = veriler["toplar"]
+    df_musteriler = veriler["musteriler"]
+
     st.title("🧵 Haccar Tekstil — Online Kumaş & Stok Kataloğu")
 
     # Müşteri Giriş Kontrolü
@@ -101,7 +106,6 @@ def render_musteri_portali(df_kartela, df_toplar, df_musteriler):
         alt_df = k_stok_df[k_stok_df["kalite_norm"] == kn].copy()
         kalite_ismi = alt_df["kalite_ad"].iloc[0]
 
-        # Yer tutucu KRT- satırını renk listesinde gösterme ama kartela fotoğrafını ondan al
         gorsel_ref = ""
         dolu_gorseller = [str(g).strip() for g in alt_df["gorsel_url"].tolist() if str(g).strip()]
         if dolu_gorseller:
