@@ -165,7 +165,7 @@ OPERASYON_SEKMELERI = [
     "📦 Stok Yönetimi",
     "🚚 Sevkiyat Yap",
     "📄 Çeki Listesi",
-    "🔗 Renk Eşleştirme",
+    "🎨 Kartela & Renk Tanımlama",
     "📊 Özet, Kartela & Müşteriler"
 ]
 
@@ -275,7 +275,7 @@ elif aktif_sekme == "🚚 Sevkiyat Yap":
     render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI, aktif_sekme)
 elif aktif_sekme == "📄 Çeki Listesi":
     render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI)
-elif aktif_sekme == "🔗 Renk Eşleştirme":
-    render_renk_eslestirme(df_eslestirme)
+elif aktif_sekme == "🎨 Kartela & Renk Tanımlama":
+    render_renk_eslestirme(df_eslestirme, df_kartela)
 elif aktif_sekme == "📊 Özet, Kartela & Müşteriler":
-    render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, ADMIN_MI)
+    render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, df_katalog_giris, ADMIN_MI)
