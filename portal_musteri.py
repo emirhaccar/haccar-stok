@@ -47,13 +47,13 @@ def render_musteri_portali(df_kartela, df_toplar, df_musteriler):
         st.warning("Henüz katalogda yayınlanmış kumaş bulunmuyor.")
         return
 
-    # Stok hesaplama (Depoda olan toplar)
     k_df = df_kartela.copy()
     k_df["renk_no"] = k_df["renk_no"].astype(str).str.strip()
     k_df["kalite_ad"] = k_df["kalite_ad"].fillna("").astype(str).str.strip()
     k_df["renk_adi"] = k_df["renk_adi"].fillna("").astype(str).str.strip()
     if "gorsel_url" not in k_df.columns:
         k_df["gorsel_url"] = ""
+    k_df["kalite_norm"] = k_df["kalite_ad"].apply(tr_kucuk)
 
     if not df_toplar.empty:
         dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
@@ -70,7 +70,6 @@ def render_musteri_portali(df_kartela, df_toplar, df_musteriler):
     k_stok_df["Top_Sayisi"] = k_stok_df["Top_Sayisi"].fillna(0).astype(int)
     k_stok_df["Toplam_Metre"] = k_stok_df["Toplam_Metre"].fillna(0.0)
 
-    # Arama ve Filtreleme
     f1, f2 = st.columns([2.5, 1])
     with f1:
         arama = st.text_input("🔍 Kumaş veya Renk Ara", placeholder="Örn: Krep Türlü, Tafta, Siyah, 5321...")
@@ -80,7 +79,7 @@ def render_musteri_portali(df_kartela, df_toplar, df_musteriler):
     if arama.strip():
         q = tr_kucuk(arama.strip())
         maske = (
-            k_stok_df["kalite_ad"].apply(lambda x: q in tr_kucuk(x))
+            k_stok_df["kalite_norm"].apply(lambda x: q in x)
             | k_stok_df["renk_adi"].apply(lambda x: q in tr_kucuk(x))
             | k_stok_df["renk_no"].apply(lambda x: q in tr_kucuk(x))
         )
@@ -96,26 +95,30 @@ def render_musteri_portali(df_kartela, df_toplar, df_musteriler):
     st.markdown("---")
     st.caption("👇 İncelemek istediğiniz **kumaş kalitesinin üzerine tıklayın**; kartela fotoğrafı ve tüm renk stokları açılacaktır.")
 
-    # Kalite (Kumaş Adı) bazında grupla: Tek Kartela + Altında Renk Stokları
-    kaliteler = sorted([k for k in k_stok_df["kalite_ad"].unique() if k])
+    kalite_norm_listesi = sorted([kn for kn in k_stok_df["kalite_norm"].unique() if kn])
 
-    for idx, kalite_ismi in enumerate(kaliteler):
-        alt_df = k_stok_df[k_stok_df["kalite_ad"] == kalite_ismi].sort_values(by=["Top_Sayisi", "renk_no"], ascending=[False, True])
-        toplam_k_top = int(alt_df["Top_Sayisi"].sum())
-        toplam_k_mt = float(alt_df["Toplam_Metre"].sum())
-        renk_adedi = len(alt_df)
+    for idx, kn in enumerate(kalite_norm_listesi):
+        alt_df = k_stok_df[k_stok_df["kalite_norm"] == kn].copy()
+        kalite_ismi = alt_df["kalite_ad"].iloc[0]
 
-        # Bu kaliteye bağlı tek kartela görsel referansını bul
+        # Yer tutucu KRT- satırını renk listesinde gösterme ama kartela fotoğrafını ondan al
         gorsel_ref = ""
         dolu_gorseller = [str(g).strip() for g in alt_df["gorsel_url"].tolist() if str(g).strip()]
         if dolu_gorseller:
             gorsel_ref = dolu_gorseller[0]
 
+        renkler_df = alt_df[~alt_df["renk_no"].str.startswith("KRT-")].sort_values(
+            by=["Top_Sayisi", "renk_no"], ascending=[False, True]
+        )
+
+        toplam_k_top = int(renkler_df["Top_Sayisi"].sum())
+        toplam_k_mt = float(renkler_df["Toplam_Metre"].sum())
+        renk_adedi = len(renkler_df)
+
         kartela_rozet = "🖼️ Kartelalı" if gorsel_ref else ""
         baslik = f"🧵 {kalite_ismi}  —  {renk_adedi} Renk  |  Stok: {toplam_k_top} Top ({toplam_k_mt:,.1f} mt)  {kartela_rozet}"
 
         with st.expander(baslik, expanded=(idx == 0 and bool(arama.strip()))):
-            # 1. Üst Bölüm: Kumaşın Tek Kartela Fotoğrafı
             if gorsel_ref:
                 img_bytes = drive_gorsel_bytes_getir(gorsel_ref)
                 if img_bytes:
@@ -133,28 +136,29 @@ def render_musteri_portali(df_kartela, df_toplar, df_musteriler):
                 st.markdown(f"### {kalite_ismi}")
                 st.caption("Bu kalite için henüz kartela fotoğrafı yüklenmemiştir.")
 
-            # 2. Alt Bölüm: O Kumaşın Tüm Renkleri ve Stokları
             st.markdown("#### 🎨 Renk & Anlık Depo Stok Listesi")
-            gosterim_rows = []
-            for _, r in alt_df.iterrows():
-                t_sayi = int(r["Top_Sayisi"])
-                m_val = float(r["Toplam_Metre"])
-                durum_ikon = f"✅ {t_sayi} Top ({m_val:,.1f} mt)" if t_sayi > 0 else "⏳ Stokta Yok (Sipariş Üzerine)"
-                gosterim_rows.append({
-                    "Renk No": r["renk_no"],
-                    "Renk Adı": r["renk_adi"] if r["renk_adi"] else "-",
-                    "Depo Stok Durumu": durum_ikon,
-                    "Hazır Top": t_sayi,
-                    "Hazır Metre (mt)": round(m_val, 2),
-                })
+            if renkler_df.empty:
+                st.info("Bu kalite için henüz renk kartı tanımlanmamış.")
+            else:
+                gosterim_rows = []
+                for _, r in renkler_df.iterrows():
+                    t_sayi = int(r["Top_Sayisi"])
+                    m_val = float(r["Toplam_Metre"])
+                    durum_ikon = f"✅ {t_sayi} Top ({m_val:,.1f} mt)" if t_sayi > 0 else "⏳ Stokta Yok (Sipariş Üzerine)"
+                    gosterim_rows.append({
+                        "Renk No": r["renk_no"],
+                        "Renk Adı": r["renk_adi"] if r["renk_adi"] else "-",
+                        "Depo Stok Durumu": durum_ikon,
+                        "Hazır Top": t_sayi,
+                        "Hazır Metre (mt)": round(m_val, 2),
+                    })
 
-            st.dataframe(
-                pd.DataFrame(gosterim_rows),
-                use_container_width=True,
-                hide_index=True,
-            )
+                st.dataframe(
+                    pd.DataFrame(gosterim_rows),
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
-            # Müşterinin bu kumaş için tek tıkla WhatsApp'tan sipariş / numune talebi göndermesi
             wa_metin = (
                 f"Merhaba Haccar Tekstil, ben {musteri_bilgi['firma_adi']}.\n"
                 f"Online katalogdan *{kalite_ismi}* kumaşı için bilgi / sipariş talebim var."
