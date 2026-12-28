@@ -312,7 +312,7 @@ def drive_gorsel_bytes_getir(gorsel_ref):
 
 
 # ---------------------------------------------------------------------------
-# MÜŞTERİ SEÇİCİ & KAYIT BİLEŞENLERİ
+# MÜŞTERİ SEÇİCİ & KAYIT BİLEŞENLERİ (VARSAYILAN BOŞ AÇILIR)
 # ---------------------------------------------------------------------------
 def musteri_secici_bileseni(
     df_musteriler,
@@ -348,14 +348,23 @@ def musteri_secici_bileseni(
     mevcut_isimler = sorted(list(dict.fromkeys(mevcut_isimler)))
     secenekler = ["➕ Yeni Müşteri Yaz..."] + mevcut_isimler
 
-    varsayilan_idx = 1 if len(secenekler) > 1 else 0
+    varsayilan_idx = None
     if varsayilan_temiz:
         for i, s_ad in enumerate(secenekler):
             if tr_kucuk(s_ad) == tr_kucuk(varsayilan_temiz):
                 varsayilan_idx = i
                 break
 
-    secim = st.selectbox(etiket, secenekler, index=varsayilan_idx, key=f"{key_prefix}_mus_sel")
+    secim = st.selectbox(
+        etiket,
+        secenekler,
+        index=varsayilan_idx,
+        placeholder="Müşteri adını yazarak arayın veya seçin...",
+        key=f"{key_prefix}_mus_sel",
+    )
+
+    if not secim:
+        return "", False, {}
 
     if secim == "➕ Yeni Müşteri Yaz...":
         yeni_ad = st.text_input("Yeni Müşteri / Firma Adı", key=f"{key_prefix}_yeni_mus_ad").strip()
