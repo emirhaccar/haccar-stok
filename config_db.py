@@ -1,384 +1,309 @@
-import streamlit as st
-import pandas as pd
 import io
 import json
-import re
-import time
-import urllib.request
-from PIL import Image, ImageOps
+import base64
+import pandas as pd
+import streamlit as st
 import gspread
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload
+from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
 
-from utils import simdi_damga, tr_kucuk, musteri_telefon_bul
+from utils import (
+    simdi_damga,
+    tr_kucuk,
+    metin_hucre_temizle,
+)
+
+# ---------------------------------------------------------------------------
+# GOOGLE SHEETS & DRIVE BAĞLANTISI
+# ---------------------------------------------------------------------------
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive",
+]
 
 KARTELA_KOLONLARI = ["renk_no", "kalite_ad", "renk_adi", "gorsel_url"]
-MUSTERI_KOLONLARI = [    "firma_adi", "telefon", "eposta", "adres", "il", "ilce",
-    "vergi_dairesi", "vergi_no", "not", "portal_sifre", "portal_durum"]
-TOPLAR_KOLONLARI = ["id", "renk_no", "boyahane", "boyahane_kodu", "metre", "kg", "durum", "barkod", "ekleyen", "ekleme_tarihi", "raf_no", "konum_notu"]
-SEVKIYAT_KOLONLARI = ["id", "fis_no", "tarih", "firma", "renk_no", "metre", "kg", "top_id", "sevk_eden", "islem_zamani"]
+ESLESTIRME_KOLONLARI = ["boyahane", "boyahane_kodu", "renk_no"]
+TOPLAR_KOLONLARI = [
+    "id", "renk_no", "boyahane", "boyahane_kodu",
+    "metre", "kg", "durum", "barkod",
+    "ekleyen", "tarih_saat", "raf_no", "konum_notu",
+]
+SEVKIYAT_KOLONLARI = [
+    "id", "fis_no", "tarih", "firma", "renk_no",
+    "metre", "kg", "top_id", "sevk_eden", "tarih_saat",
+]
+MUSTERI_KOLONLARI = [
+    "firma_adi", "telefon", "eposta", "adres",
+    "il", "ilce", "vergi_dairesi", "vergi_no",
+    "portal_sifre", "not",
+]
 KULLANICI_KOLONLARI = ["kullanici_adi", "sifre", "rol", "durum"]
-KATALOG_GIRIS_KOLONLARI = ["giris_id", "tarih_saat", "firma_adi", "telefon", "kayitli_cari_durumu"]
-
-
-def kolonlari_tamamla(ws, beklenen_kolonlar):
-    basliklar = ws.row_values(1)
-    if not basliklar:
-        ws.append_row(beklenen_kolonlar, value_input_option="USER_ENTERED")
-    else:
-        eksikler = [k for k in beklenen_kolonlar if k not in basliklar]
-        if eksikler:
-            if ws.col_count < len(basliklar) + len(eksikler):
-                ws.resize(cols=len(basliklar) + len(eksikler))
-            for idx, k in enumerate(eksikler, start=len(basliklar) + 1):
-                ws.update_cell(1, idx, k)
 
 
 @st.cache_resource
-def baglan_google():
-    scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
-    if "gcp_json_raw" in st.secrets:
-        bilgi = json.loads(st.secrets["gcp_json_raw"])
+def _google_baglantilari_kur():
+    creds_dict = dict(st.secrets["gcp_service_account"])
+    creds = Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
+    gc = gspread.authorize(creds)
+    drive_service = build("drive", "v3", credentials=creds, cache_discovery=False)
+
+    sheet_id = st.secrets.get("GOOGLE_SHEET_ID", "").strip()
+    if sheet_id:
+        sh = gc.open_by_key(sheet_id)
     else:
-        bilgi = dict(st.secrets["gcp_service_account"])
-    if "private_key" in bilgi:
-        pk = str(bilgi["private_key"]).replace("\\n", "\n").strip()
-        bilgi["private_key"] = pk + "\n" if not pk.endswith("\n") else pk
-    creds = Credentials.from_service_account_info(bilgi, scopes=scopes)
-    client = gspread.authorize(creds)
-    drive_service = build("drive", "v3", credentials=creds)
-
-    sh = client.open("Isletme_Stok_DB")
-    mevcut_sayfalar = {ws.title: ws for ws in sh.worksheets()}
-
-    ws_kartela = mevcut_sayfalar["kartela"]
-    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
-
-    ws_eslestirme = mevcut_sayfalar["eslestirme"]
-    ws_toplar = mevcut_sayfalar["toplar"]
-    kolonlari_tamamla(ws_toplar, TOPLAR_KOLONLARI)
-    ws_sevkiyat = mevcut_sayfalar["sevkiyatlar"]
-
-    if "musteriler" in mevcut_sayfalar:
-        ws_musteriler = mevcut_sayfalar["musteriler"]
-        kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
-    else:
-        ws_musteriler = sh.add_worksheet(title="musteriler", rows=1000, cols=len(MUSTERI_KOLONLARI))
-        ws_musteriler.append_row(MUSTERI_KOLONLARI, value_input_option="USER_ENTERED")
-
-    if "kullanicilar" in mevcut_sayfalar:
-        ws_kullanicilar = mevcut_sayfalar["kullanicilar"]
-        kolonlari_tamamla(ws_kullanicilar, KULLANICI_KOLONLARI)
-    else:
-        ws_kullanicilar = sh.add_worksheet(title="kullanicilar", rows=200, cols=len(KULLANICI_KOLONLARI))
-        ws_kullanicilar.append_row(KULLANICI_KOLONLARI, value_input_option="USER_ENTERED")
-        varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
-        ws_kullanicilar.append_row(["Emir", varsayilan_sifre, "Admin", "Aktif"], value_input_option="USER_ENTERED")
-
-    if "katalog_girisleri" in mevcut_sayfalar:
-        ws_katalog_giris = mevcut_sayfalar["katalog_girisleri"]
-        kolonlari_tamamla(ws_katalog_giris, KATALOG_GIRIS_KOLONLARI)
-    else:
-        ws_katalog_giris = sh.add_worksheet(title="katalog_girisleri", rows=2000, cols=len(KATALOG_GIRIS_KOLONLARI))
-        ws_katalog_giris.append_row(KATALOG_GIRIS_KOLONLARI, value_input_option="USER_ENTERED")
-
-    return sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar, ws_katalog_giris
+        sheet_adi = st.secrets.get("GOOGLE_SHEET_NAME", "Haccar_Stok_DB")
+        sh = gc.open(sheet_adi)
+    return gc, sh, drive_service
 
 
-try:
-    sh, drive_service, ws_kartela, ws_eslestirme, ws_toplar, ws_sevkiyat, ws_musteriler, ws_kullanicilar, ws_katalog_giris = baglan_google()
-except Exception as e:
-    st.error(f"Google Bağlantı Hatası: {type(e).__name__} — {str(e)}")
-    st.stop()
+_gc, _sh, _drive_service = _google_baglantilari_kur()
+
+
+def _sayfa_getir_veya_olustur(sayfa_adi, basliklar):
+    try:
+        ws = _sh.worksheet(sayfa_adi)
+    except gspread.WorksheetNotFound:
+        ws = _sh.add_worksheet(title=sayfa_adi, rows=1000, cols=max(15, len(basliklar) + 2))
+        ws.append_row(basliklar, value_input_option="USER_ENTERED")
+    return ws
+
+
+ws_kartela = _sayfa_getir_veya_olustur("kartela", KARTELA_KOLONLARI)
+ws_eslestirme = _sayfa_getir_veya_olustur("eslestirme", ESLESTIRME_KOLONLARI)
+ws_toplar = _sayfa_getir_veya_olustur("toplar", TOPLAR_KOLONLARI)
+ws_sevkiyat = _sayfa_getir_veya_olustur("sevkiyat", SEVKIYAT_KOLONLARI)
+ws_musteriler = _sayfa_getir_veya_olustur("musteriler", MUSTERI_KOLONLARI)
+ws_kullanicilar = _sayfa_getir_veya_olustur("kullanicilar", KULLANICI_KOLONLARI)
+
+
+# ---------------------------------------------------------------------------
+# TABLO BAŞLIK & VERİ OKUMA YARDIMCILARI
+# ---------------------------------------------------------------------------
+def kolonlari_tamamla(ws, gerekli_kolonlar):
+    mevcut = ws.row_values(1)
+    if not mevcut:
+        ws.update("A1", [gerekli_kolonlar], value_input_option="USER_ENTERED")
+        return
+    eksikler = [k for k in gerekli_kolonlar if k not in mevcut]
+    if eksikler:
+        yeni_basliklar = mevcut + eksikler
+        ws.update("A1", [yeni_basliklar], value_input_option="USER_ENTERED")
 
 
 def toplar_baslik_kontrol():
-    if st.session_state.get("toplar_baslik_ok"):
-        return
     kolonlari_tamamla(ws_toplar, TOPLAR_KOLONLARI)
-    st.session_state["toplar_baslik_ok"] = True
 
 
 def sevkiyat_baslik_kontrol():
-    if st.session_state.get("svk_baslik_ok"):
-        return
     kolonlari_tamamla(ws_sevkiyat, SEVKIYAT_KOLONLARI)
-    st.session_state["svk_baslik_ok"] = True
 
 
-def drive_klasor_bul_veya_olustur(klasor_adi):
-    sorgu = f"name='{klasor_adi}' and mimeType='application/vnd.google-apps.folder' and trashed=false"
-    sonuc = drive_service.files().list(q=sorgu, spaces="drive", fields="files(id, name)").execute()
-    klasorler = sonuc.get("files", [])
-    if klasorler:
-        return klasorler[0]["id"]
-    klasor_meta = {"name": klasor_adi, "mimeType": "application/vnd.google-apps.folder"}
-    yeni_klasor = drive_service.files().create(body=klasor_meta, fields="id").execute()
-    return yeni_klasor.get("id")
-
-
-def kartela_gorseli_drive_yukle(image_bytes, renk_no):
-    klasor_id = drive_klasor_bul_veya_olustur("Haccar_Kartela_Gorselleri")
-    img = Image.open(io.BytesIO(image_bytes))
-    img = ImageOps.exif_transpose(img)
-    img.thumbnail((900, 900))
-    if img.mode in ("RGBA", "P", "LA"):
-        arka_plan = Image.new("RGB", img.size, (255, 255, 255))
-        if img.mode == "P":
-            img = img.convert("RGBA")
-        arka_plan.paste(img, mask=img.split()[-1])
-        img = arka_plan
-    elif img.mode != "RGB":
-        img = img.convert("RGB")
-
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=85)
-    buf.seek(0)
-
-    temiz_r = "".join([c if c.isalnum() or c in ("-", "_") else "_" for c in str(renk_no).strip()])
-    dosya_adi = f"kartela_{temiz_r}.jpg"
-    dosya_sorgu = f"name='{dosya_adi}' and '{klasor_id}' in parents and trashed=false"
-    mevcut = drive_service.files().list(q=dosya_sorgu, spaces="drive", fields="files(id)").execute().get("files", [])
-
-    media = MediaIoBaseUpload(buf, mimetype="image/jpeg", resumable=True)
-    if mevcut:
-        dosya_id = mevcut[0]["id"]
-        drive_service.files().update(fileId=dosya_id, media_body=media, fields="id").execute()
-    else:
-        dosya_meta = {"name": dosya_adi, "parents": [klasor_id]}
-        olusan = drive_service.files().create(body=dosya_meta, media_body=media, fields="id").execute()
-        dosya_id = olusan.get("id")
-
+def _ws_to_df(ws, beklenen_kolonlar):
     try:
-        drive_service.permissions().create(
-            fileId=dosya_id,
-            body={"type": "anyone", "role": "reader"},
-            fields="id"
-        ).execute()
+        kayitlar = ws.get_all_values()
     except Exception:
-        pass
-
-    return f"drive:{dosya_id}"
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def drive_gorsel_bytes_getir(gorsel_ref):
-    ref = str(gorsel_ref or "").strip()
-    if not ref:
-        return None
-    try:
-        if ref.startswith("drive:"):
-            file_id = ref.split("drive:", 1)[1].strip()
-            return drive_service.files().get_media(fileId=file_id).execute()
-        if "drive.google.com" in ref:
-            m = re.search(r"[?&]id=([a-zA-Z0-9_-]+)", ref) or re.search(r"/d/([a-zA-Z0-9_-]+)", ref)
-            if m:
-                return drive_service.files().get_media(fileId=m.group(1)).execute()
-        if ref.startswith("http://") or ref.startswith("https://"):
-            req = urllib.request.Request(ref, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                return resp.read()
-    except Exception:
-        return None
-    return None
-
-
-def kartela_gorsel_kolonu_guncelle(renk_no, gorsel_ref):
-    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
-    tum = ws_kartela.get_all_values()
-    if len(tum) <= 1:
-        return False
-    baslik = tum[0]
-    r_idx = baslik.index("renk_no") if "renk_no" in baslik else 0
-    g_idx = baslik.index("gorsel_url") if "gorsel_url" in baslik else len(baslik) - 1
-    for satir_no, row in enumerate(tum[1:], start=2):
-        if len(row) > r_idx and str(row[r_idx]).strip() == str(renk_no).strip():
-            ws_kartela.update_cell(satir_no, g_idx + 1, gorsel_ref)
-            return True
-    return False
-
-
-def pdf_drive_kaydet(pdf_bytes, dosya_adi):
-    klasor_id = drive_klasor_bul_veya_olustur("Haccar_Ceki_Listeleri")
-    dosya_sorgu = f"name='{dosya_adi}' and '{klasor_id}' in parents and trashed=false"
-    mevcut_dosyalar = drive_service.files().list(q=dosya_sorgu, spaces="drive", fields="files(id)").execute().get("files", [])
-
-    media = MediaIoBaseUpload(io.BytesIO(pdf_bytes), mimetype="application/pdf", resumable=True)
-    if mevcut_dosyalar:
-        dosya_id = mevcut_dosyalar[0]["id"]
-        guncel = drive_service.files().update(fileId=dosya_id, media_body=media, fields="id, webViewLink").execute()
-        return guncel.get("webViewLink", "")
+        return pd.DataFrame(columns=beklenen_kolonlar)
+    if not kayitlar:
+        return pd.DataFrame(columns=beklenen_kolonlar)
+    basliklar = [str(b).strip() for b in kayitlar[0]]
+    satirlar = kayitlar[1:]
+    if not satirlar:
+        df = pd.DataFrame(columns=basliklar)
     else:
-        dosya_meta = {"name": dosya_adi, "parents": [klasor_id]}
-        olusan = drive_service.files().create(body=dosya_meta, media_body=media, fields="id, webViewLink").execute()
-        return olusan.get("webViewLink", "")
-
-
-@st.cache_data(ttl=120, show_spinner=False)
-def tum_verileri_yukle():
-    sayfalar = {
-        "kartela": (ws_kartela, KARTELA_KOLONLARI),
-        "eslestirme": (ws_eslestirme, ["boyahane", "boyahane_kodu", "renk_no"]),
-        "toplar": (ws_toplar, TOPLAR_KOLONLARI),
-        "sevkiyat": (ws_sevkiyat, SEVKIYAT_KOLONLARI),
-        "musteriler": (ws_musteriler, MUSTERI_KOLONLARI),
-        "kullanicilar": (ws_kullanicilar, KULLANICI_KOLONLARI),
-        "katalog_giris": (ws_katalog_giris, KATALOG_GIRIS_KOLONLARI),
-    }
-    sonuc = {}
-    for ad, (ws, kolonlar) in sayfalar.items():
-        for deneme in range(4):
-            try:
-                tum_satirlar = ws.get_all_values()
-                if len(tum_satirlar) <= 1:
-                    df = pd.DataFrame(columns=kolonlar)
-                else:
-                    basliklar = tum_satirlar[0]
-                    veri_satirlari = [
-                        r + [""] * (len(basliklar) - len(r)) if len(r) < len(basliklar) else r[:len(basliklar)]
-                        for r in tum_satirlar[1:]
-                    ]
-                    df = pd.DataFrame(veri_satirlari, columns=basliklar)
-                    for k in kolonlar:
-                        if k not in df.columns:
-                            df[k] = ""
-                sonuc[ad] = df
-                break
-            except Exception as e:
-                if deneme == 3:
-                    raise e
-                time.sleep(3 * (deneme + 1))
-    return sonuc
-
-
-@st.cache_data(ttl=120, show_spinner=False)
-def kullanicilari_getir_cached():
-    satirlar = ws_kullanicilar.get_all_values()
-    if len(satirlar) <= 1:
-        varsayilan_sifre = str(st.secrets.get("APP_PASSWORD", "1234")).strip()
-        ws_kullanicilar.append_row(["Emir", varsayilan_sifre, "Admin", "Aktif"], value_input_option="USER_ENTERED")
-        return pd.DataFrame([{"kullanici_adi": "Emir", "sifre": varsayilan_sifre, "rol": "Admin", "durum": "Aktif"}])
-    baslik = satirlar[0]
-    veri = [r + [""] * (len(baslik) - len(r)) if len(r) < len(baslik) else r[:len(baslik)] for r in satirlar[1:]]
-    df = pd.DataFrame(veri, columns=baslik)
-    for k in KULLANICI_KOLONLARI:
-        if k not in df.columns:
-            df[k] = ""
+        max_len = len(basliklar)
+        duz_satirlar = []
+        for s in satirlar:
+            if len(s) < max_len:
+                s = s + [""] * (max_len - len(s))
+            elif len(s) > max_len:
+                s = s[:max_len]
+            duz_satirlar.append(s)
+        df = pd.DataFrame(duz_satirlar, columns=basliklar)
+    for col in beklenen_kolonlar:
+        if col not in df.columns:
+            df[col] = ""
     return df
+
+
+@st.cache_data(ttl=25, show_spinner=False)
+def tum_verileri_yukle():
+    return {
+        "kartela": _ws_to_df(ws_kartela, KARTELA_KOLONLARI),
+        "eslestirme": _ws_to_df(ws_eslestirme, ESLESTIRME_KOLONLARI),
+        "toplar": _ws_to_df(ws_toplar, TOPLAR_KOLONLARI),
+        "sevkiyat": _ws_to_df(ws_sevkiyat, SEVKIYAT_KOLONLARI),
+        "musteriler": _ws_to_df(ws_musteriler, MUSTERI_KOLONLARI),
+        "kullanicilar": _ws_to_df(ws_kullanicilar, KULLANICI_KOLONLARI),
+    }
 
 
 def onbellegi_temizle():
     tum_verileri_yukle.clear()
-    kullanicilari_getir_cached.clear()
 
 
-def musteri_portal_sifre_kaydet(firma_adi, yeni_sifre):
-    kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
-    tum = ws_musteriler.get_all_values()
-    if len(tum) <= 1:
+# ---------------------------------------------------------------------------
+# KARTELA GÖRSEL YÜKLEME, GÜNCELLEME VE OKUMA (DRIVE + SHEETS YEDEK)
+# ---------------------------------------------------------------------------
+def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
+    """
+    Görseli önce Google Drive klasörüne yükler; Drive klasörü tanımlı değilse
+    veya yetki/kota hatası verirse 50.000 karakter sınırına uygun Base64 data URI döndürür.
+    """
+    if not img_bytes:
+        return ""
+    drive_folder_id = str(st.secrets.get("GOOGLE_DRIVE_FOLDER_ID", "")).strip()
+    if drive_folder_id:
+        try:
+            dosya_adi = f"kartela_{etiket_adi}_{simdi_damga().replace(' ', '_').replace(':', '-')}.jpg"
+            meta = {"name": dosya_adi, "parents": [drive_folder_id]}
+            media = MediaIoBaseUpload(io.BytesIO(img_bytes), mimetype="image/jpeg", resumable=False)
+            yuklenen = _drive_service.files().create(
+                body=meta, media_body=media, fields="id", supportsAllDrives=True
+            ).execute()
+            file_id = yuklenen.get("id", "")
+            if file_id:
+                return f"drive:{file_id}"
+        except Exception:
+            pass
+
+    b64_str = base64.b64encode(img_bytes).decode("utf-8")
+    data_uri = f"data:image/jpeg;base64,{b64_str}"
+    if len(data_uri) <= 49500:
+        return data_uri
+    return ""
+
+
+def kartela_gorsel_kolonu_guncelle(renk_no, gorsel_ref):
+    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+    tum_satirlar = ws_kartela.get_all_values()
+    if len(tum_satirlar) <= 1:
         return False
-    baslik = tum[0]
-    f_idx = baslik.index("firma_adi") if "firma_adi" in baslik else 0
-    s_idx = baslik.index("portal_sifre") if "portal_sifre" in baslik else len(baslik) - 1
-    hedef = tr_kucuk(str(firma_adi).strip())
-    for satir_no, row in enumerate(tum[1:], start=2):
-        if len(row) > f_idx and tr_kucuk(str(row[f_idx]).strip()) == hedef:
-            ws_musteriler.update_cell(satir_no, s_idx + 1, str(yeni_sifre).strip())
-            tum_verileri_yukle.clear()
+    basliklar = [h.strip() for h in tum_satirlar[0]]
+    renk_idx = basliklar.index("renk_no") if "renk_no" in basliklar else 0
+    gorsel_idx = basliklar.index("gorsel_url") if "gorsel_url" in basliklar else 3
+    hedef = str(renk_no).strip()
+    for r_idx in range(1, len(tum_satirlar)):
+        satir = tum_satirlar[r_idx]
+        mevcut_r = str(satir[renk_idx]).strip() if len(satir) > renk_idx else ""
+        if mevcut_r == hedef:
+            ws_kartela.update_cell(r_idx + 1, gorsel_idx + 1, gorsel_ref)
             return True
     return False
 
 
-def katalog_giris_log_yaz(firma_temiz, tel_temiz, durum_metni):
-    kolonlari_tamamla(ws_katalog_giris, KATALOG_GIRIS_KOLONLARI)
-    mevcut_girisler = ws_katalog_giris.get_all_values()
-    yeni_giris_id = 1
-    if len(mevcut_girisler) > 1:
-        idler = [int(r[0]) for r in mevcut_girisler[1:] if len(r) > 0 and str(r[0]).strip().isdigit()]
-        if idler:
-            yeni_giris_id = max(idler) + 1
-    ws_katalog_giris.append_row(
-        [str(yeni_giris_id), simdi_damga(), firma_temiz, tel_temiz, durum_metni],
-        value_input_option="USER_ENTERED"
-    )
-    tum_verileri_yukle.clear()
+def kalite_kartela_gorseli_guncelle(kalite_adi, gorsel_ref):
+    """
+    Belirtilen kalite_ad değerine sahip TÜM kartela satırlarının gorsel_url kolonunu günceller.
+    Böylece aynı kumaşın tüm renkleri tek kartela fotoğrafına bağlanır.
+    """
+    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+    tum_satirlar = ws_kartela.get_all_values()
+    if len(tum_satirlar) <= 1:
+        return 0
+    basliklar = [h.strip() for h in tum_satirlar[0]]
+    kalite_idx = basliklar.index("kalite_ad") if "kalite_ad" in basliklar else 1
+    gorsel_idx = basliklar.index("gorsel_url") if "gorsel_url" in basliklar else 3
+
+    hedef_temiz = str(kalite_adi).strip().lower()
+    guncellenen = 0
+    for r_idx in range(1, len(tum_satirlar)):
+        satir = tum_satirlar[r_idx]
+        mevcut_kalite = str(satir[kalite_idx]).strip().lower() if len(satir) > kalite_idx else ""
+        if mevcut_kalite == hedef_temiz:
+            ws_kartela.update_cell(r_idx + 1, gorsel_idx + 1, gorsel_ref)
+            guncellenen += 1
+    return guncellenen
 
 
-def yeni_musteri_sisteme_kaydet(df_musteriler, firma_adi, detay_dict, aktif_kullanici):
-    temiz_ad = str(firma_adi or "").strip()
-    if not temiz_ad or not detay_dict.get("kaydet_onay", False):
+@st.cache_data(ttl=3600, show_spinner=False)
+def drive_gorsel_bytes_getir(gorsel_ref):
+    ref = str(gorsel_ref or "").strip()
+    if not ref:
+        return None
+    if ref.startswith("data:image") and "," in ref:
+        try:
+            return base64.b64decode(ref.split(",", 1)[1])
+        except Exception:
+            return None
+    if ref.startswith("drive:"):
+        file_id = ref.split("drive:", 1)[1].strip()
+        try:
+            req = _drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, req)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            return buf.getvalue()
+        except Exception:
+            return None
+    return None
+
+
+# ---------------------------------------------------------------------------
+# MÜŞTERİ SEÇİCİ & KAYIT BİLEŞENLERİ
+# ---------------------------------------------------------------------------
+def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin veya Adını Yazın"):
+    mevcut_isimler = []
+    detay_haritasi = {}
+
+    if not df_musteriler.empty and "firma_adi" in df_musteriler.columns:
+        for _, r in df_musteriler.iterrows():
+            f_ad = metin_hucre_temizle(r.get("firma_adi", ""))
+            if f_ad:
+                mevcut_isimler.append(f_ad)
+                detay_haritasi[tr_kucuk(f_ad)] = {
+                    k: metin_hucre_temizle(r.get(k, "")) for k in MUSTERI_KOLONLARI
+                }
+
+    if not df_sevkiyat.empty and "firma" in df_sevkiyat.columns:
+        for f_raw in df_sevkiyat["firma"].dropna().unique():
+            f_ad = metin_hucre_temizle(f_raw)
+            if f_ad and tr_kucuk(f_ad) not in detay_haritasi:
+                mevcut_isimler.append(f_ad)
+                detay_haritasi[tr_kucuk(f_ad)] = {"firma_adi": f_ad}
+
+    mevcut_isimler = sorted(list(dict.fromkeys(mevcut_isimler)))
+    secenekler = ["➕ Yeni Müşteri Yaz..."] + mevcut_isimler
+    secim = st.selectbox(etiket, secenekler, index=1 if len(secenekler) > 1 else 0, key=f"{key_prefix}_mus_sel")
+
+    if secim == "➕ Yeni Müşteri Yaz...":
+        yeni_ad = st.text_input("Yeni Müşteri / Firma Adı", key=f"{key_prefix}_yeni_mus_ad").strip()
+        yeni_tel = st.text_input("WhatsApp Telefon No (Opsiyonel)", key=f"{key_prefix}_yeni_mus_tel").strip()
+        return yeni_ad, True, {"firma_adi": yeni_ad, "telefon": yeni_tel}
+
+    detay = detay_haritasi.get(tr_kucuk(secim), {"firma_adi": secim})
+    return secim, False, detay
+
+
+def yeni_musteri_sisteme_kaydet(df_musteriler, firma_adi, detay_sozluk=None, ekleyen=""):
+    ad_temiz = metin_hucre_temizle(firma_adi)
+    if not ad_temiz:
         return False
-    mevcut_m = {tr_kucuk(str(x).strip()) for x in df_musteriler["firma_adi"].dropna().tolist()} if not df_musteriler.empty else set()
-    if tr_kucuk(temiz_ad) in mevcut_m:
+    mevcutlar = set()
+    if not df_musteriler.empty and "firma_adi" in df_musteriler.columns:
+        mevcutlar = {tr_kucuk(metin_hucre_temizle(x)) for x in df_musteriler["firma_adi"].tolist() if metin_hucre_temizle(x)}
+    if tr_kucuk(ad_temiz) in mevcutlar:
         return False
+
     kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
-    ws_musteriler.append_row([
-        temiz_ad,
-        str(detay_dict.get("telefon", "")).strip(),
-        str(detay_dict.get("eposta", "")).strip(),
-        str(detay_dict.get("adres", "")).strip(),
-        str(detay_dict.get("il", "")).strip(),
-        str(detay_dict.get("ilce", "")).strip(),
-        str(detay_dict.get("vergi_dairesi", "")).strip(),
-        str(detay_dict.get("vergi_no", "")).strip(),
-        f"Ekleyen: {aktif_kullanici}",
-        ""
-    ], value_input_option="USER_ENTERED")
+    d = detay_sozluk or {}
+    not_metni = metin_hucre_temizle(d.get("not", ""))
+    if not not_metni and ekleyen:
+        not_metni = f"Sevkiyatta eklendi ({ekleyen})"
+
+    satir = [
+        ad_temiz,
+        metin_hucre_temizle(d.get("telefon", "")),
+        metin_hucre_temizle(d.get("eposta", "")),
+        metin_hucre_temizle(d.get("adres", "")),
+        metin_hucre_temizle(d.get("il", "")),
+        metin_hucre_temizle(d.get("ilce", "")),
+        metin_hucre_temizle(d.get("vergi_dairesi", "")),
+        metin_hucre_temizle(d.get("vergi_no", "")),
+        metin_hucre_temizle(d.get("portal_sifre", "")),
+        not_metni,
+    ]
+    ws_musteriler.append_row(satir, value_input_option="USER_ENTERED")
     return True
-
-
-def musteri_secici_bileseni(df_musteriler, df_sevkiyat, key_prefix, etiket="Müşteri / Firma Seçin veya Adını Yazın", varsayilan_firma=""):
-    kayitli_set = {str(x).strip() for x in df_musteriler["firma_adi"].dropna().tolist() if str(x).strip()} if not df_musteriler.empty else set()
-    kayitli_kucuk = {tr_kucuk(x) for x in kayitli_set}
-    gecmis_set = {str(x).strip() for x in df_sevkiyat["firma"].dropna().tolist() if str(x).strip()} if not df_sevkiyat.empty else set()
-    tum_firmalar = sorted(list(kayitli_set | gecmis_set))
-
-    secenekler = tum_firmalar
-    baslangic_idx = secenekler.index(varsayilan_firma) if varsayilan_firma in secenekler else None
-
-    secim = st.selectbox(
-        etiket,
-        options=secenekler,
-        index=baslangic_idx,
-        placeholder="Müşteri adını yazın veya listeden seçin...",
-        accept_new_options=True,
-        key=f"{key_prefix}_select"
-    )
-
-    girilen_firma = str(secim or "").strip()
-    if not girilen_firma:
-        return "", False, {"kaydet_onay": False, "telefon": "", "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
-
-    if tr_kucuk(girilen_firma) not in kayitli_kucuk:
-        st.warning(f"🆕 **'{girilen_firma}'** sistemde kayıtlı değil. Yeni müşteri olarak eklensin mi?")
-        ekle_karar = st.radio(
-            "Yeni müşteri kaydı",
-            ["✅ Evet, yeni müşteri olarak sisteme eklensin", "❌ Hayır, müşteri listesine ekleme"],
-            horizontal=True,
-            label_visibility="collapsed",
-            key=f"{key_prefix}_yeni_onay"
-        )
-        kaydet_onay = ekle_karar.startswith("✅")
-        if kaydet_onay:
-            yc1, yc2 = st.columns(2)
-            with yc1:
-                yeni_tel = st.text_input("Telefon / WhatsApp No (Opsiyonel)", key=f"{key_prefix}_yeni_tel").strip()
-                yeni_il = st.text_input("İl (Opsiyonel)", key=f"{key_prefix}_yeni_il").strip()
-            with yc2:
-                yeni_adres = st.text_input("Açık Adres (Zarf için - Opsiyonel)", key=f"{key_prefix}_yeni_adres").strip()
-                yeni_ilce = st.text_input("İlçe (Opsiyonel)", key=f"{key_prefix}_yeni_ilce").strip()
-            return girilen_firma, True, {
-                "kaydet_onay": True,
-                "telefon": yeni_tel,
-                "adres": yeni_adres,
-                "il": yeni_il,
-                "ilce": yeni_ilce,
-                "eposta": "",
-                "vergi_dairesi": "",
-                "vergi_no": ""
-            }
-        return girilen_firma, False, {"kaydet_onay": False, "telefon": "", "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
-
-    mevcut_tel = musteri_telefon_bul(df_musteriler, girilen_firma)
-    return girilen_firma, False, {"kaydet_onay": False, "telefon": mevcut_tel, "adres": "", "il": "", "ilce": "", "eposta": "", "vergi_dairesi": "", "vergi_no": ""}
