@@ -345,29 +345,15 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         df_tam = df_tam.merge(df_k_map[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
         df_tam["kalite_ad"] = df_tam["kalite_ad"].fillna("Tanımsız Kalite")
         df_tam["renk_adi"] = df_tam["renk_adi"].fillna("")
+        df_tam = df_tam.sort_values("id", ascending=False).reset_index(drop=True)
 
-        fc1, fc2, fc3, fc4 = st.columns([1.3, 0.9, 1.3, 1.2])
+        fc1, fc2, fc3 = st.columns([1.4, 1.0, 1.4])
         with fc1:
             secili_kalite = st.selectbox("Kalite Filtrele", ["Tümü"] + sorted(df_tam["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar))
         with fc2:
             secili_durum = st.selectbox("Durum Filtrele", ["Depoda", "Tümü", "Sevk Edildi"])
         with fc3:
             raf_palet_ara = st.text_input("🗄️ Raf / Palet / Barkod Ara", placeholder="Örn: A-12, Palet 2, barkod...", key="stok_raf_ara")
-        with fc4:
-            stok_sirala = st.selectbox(
-                "Sıralama",
-                ["Top ID (Yeni → Eski)", "Kalite & Renk (A → Z)", "Metre (Büyük → Küçük)", "Raf No (A → Z)"],
-                key="stok_tablo_sirala"
-            )
-
-        if stok_sirala == "Top ID (Yeni → Eski)":
-            df_tam = df_tam.sort_values("id", ascending=False).reset_index(drop=True)
-        elif stok_sirala == "Kalite & Renk (A → Z)":
-            df_tam = df_tam.sort_values(by=["kalite_ad", "renk_no"], key=lambda s: s.map(_tr_alfabetik_anahtar)).reset_index(drop=True)
-        elif stok_sirala == "Metre (Büyük → Küçük)":
-            df_tam = df_tam.sort_values("metre", ascending=False).reset_index(drop=True)
-        else:
-            df_tam = df_tam.sort_values(by=["raf_no", "kalite_ad"], key=lambda s: s.map(_tr_alfabetik_anahtar)).reset_index(drop=True)
 
         maske = pd.Series(True, index=df_tam.index)
         if secili_kalite != "Tümü":
@@ -389,13 +375,18 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         m2.metric("Toplam Metre", f"{float(gorunen_df['metre'].sum()):.2f} mt")
         m3.metric("Toplam Kilo", f"{float(gorunen_df['kg'].sum()):.2f} kg")
 
+        st.caption("↕️ Sıralamak için tablo sütun başlıklarına dokunun.")
         duzenlenecek_kolonlar = [
             "kalite_ad", "renk_adi", "renk_no", "metre",
             "boyahane", "boyahane_kodu", "raf_no", "konum_notu",
             "kg", "barkod", "durum", "id", "ekleyen", "ekleme_tarihi"
         ]
         duzenlenen = st.data_editor(
-            gorunen_df[duzenlenecek_kolonlar], num_rows="dynamic" if admin_mi else "fixed", use_container_width=True, hide_index=True,
+            gorunen_df[duzenlenecek_kolonlar],
+            num_rows="dynamic" if admin_mi else "fixed",
+            use_container_width=True,
+            hide_index=True,
+            height=540,
             disabled=["id", "kalite_ad", "renk_adi", "ekleyen", "ekleme_tarihi"],
             column_config={
                 "kalite_ad": st.column_config.TextColumn("Kalite Adı"),
@@ -413,7 +404,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 "ekleyen": st.column_config.TextColumn("Giriş Yapan"),
                 "ekleme_tarihi": st.column_config.TextColumn("Giriş Zamanı"),
             },
-            key=f"stok_editor_{stok_sirala}_{secili_kalite}_{secili_durum}"
+            key=f"stok_editor_{secili_kalite}_{secili_durum}"
         )
 
         if st.button("💾 Değişiklikleri Google Sheets'e Kaydet", type="primary", use_container_width=True):
