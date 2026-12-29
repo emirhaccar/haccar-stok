@@ -105,21 +105,36 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             ]
             depoda_hazir_df = tmp_dep.sort_values("id_int", ascending=False).reset_index(drop=True)
 
-    stok_sekmeler = [
-        f"📋 Depo Stok Listesi ({len(depoda_hazir_df)})",
-        "➕ Manuel Yeni Top Ekle",
-        "✂️ Numune / Fire Düşümü",
-        "🖼️ Hazır Stok Görseli",
-    ]
+    # st.tabs yerine kalıcı alt menü: Yazarken veya sayfa yenilenirken sekme asla sola kaymaz
+    secenek_kodlari = ["liste", "ekle", "kesim", "gorsel"]
     if admin_mi:
-        stok_sekmeler.append("🗑️ Toplu Top Sil")
+        secenek_kodlari.append("sil")
 
-    tabs_stok = st.tabs(stok_sekmeler)
+    secenek_etiketleri = {
+        "liste": f"📋 Depo Stok Listesi ({len(depoda_hazir_df)})",
+        "ekle": "➕ Manuel Yeni Top Ekle",
+        "kesim": "✂️ Numune / Fire Düşümü",
+        "gorsel": "🖼️ Hazır Stok Görseli",
+        "sil": "🗑️ Toplu Top Sil",
+    }
+
+    if st.session_state.get("stok_alt_sekme_kod") not in secenek_kodlari:
+        st.session_state["stok_alt_sekme_kod"] = "liste"
+
+    aktif_alt_sekme = st.radio(
+        "Stok Yönetimi İşlemi",
+        options=secenek_kodlari,
+        format_func=lambda x: secenek_etiketleri[x],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="stok_alt_sekme_kod",
+    )
+    st.markdown("---")
 
     # -----------------------------------------------------------------------
-    # 1. SEKME: DEPO STOK LİSTESİ
+    # 1. BÖLÜM: DEPO STOK LİSTESİ
     # -----------------------------------------------------------------------
-    with tabs_stok[0]:
+    if aktif_alt_sekme == "liste":
         if df_toplar.empty:
             st.info("Henüz kayıtlı top bulunmuyor.")
         else:
@@ -244,16 +259,15 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 st.rerun()
 
     # -----------------------------------------------------------------------
-    # 2. SEKME: MANUEL YENİ TOP EKLE (AYRI KALİTE VE RENK + YENİ EKLEME)
+    # 2. BÖLÜM: MANUEL YENİ TOP EKLE (ÇOKLU TOP GİRİŞİ + AYRI KALİTE/RENK)
     # -----------------------------------------------------------------------
-    with tabs_stok[1]:
-        st.markdown("#### ➕ Manuel Yeni Top Ekle")
+    elif aktif_alt_sekme == "ekle":
+        st.markdown("#### ➕ Manuel Yeni Top Ekle (Tekli / Çoklu)")
         if "manuel_k_sayac" not in st.session_state:
             st.session_state["manuel_k_sayac"] = 0
 
         sayac_m = st.session_state["manuel_k_sayac"]
 
-        # Mevcut kaliteleri hazırla
         k_df_hazir = df_kartela.copy() if not df_kartela.empty else pd.DataFrame(columns=["kalite_ad", "renk_no", "renk_adi"])
         if not k_df_hazir.empty:
             k_df_hazir["kalite_ad"] = k_df_hazir["kalite_ad"].fillna("").astype(str).str.strip()
@@ -267,7 +281,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         )
         mevcut_kalite_norm_map = {_metin_norm(k): k for k in mevcut_kaliteler}
 
-        st.caption("Listeden seçebilir veya kayıtlı değilse **doğrudan kutuya yazıp** yeni kalite / yeni renk olarak ekleyebilirsiniz.")
+        st.caption("Kalite ve rengi seçin (kayıtlı değilse doğrudan kutuya yazıp Enter'a basın), ardından aşağıdaki tablodan aynı renkten birden fazla topu tek seferde girin.")
 
         kr_c1, kr_c2 = st.columns(2)
         with kr_c1:
@@ -291,7 +305,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 kesin_kalite_adi = ham_k_temiz
                 yeni_kalite_mi = True
 
-        # Seçilen kaliteye ait mevcut renkleri hazırla
         kalite_renk_secenekleri = []
         mevcut_renk_etiket_map = {}
         if kesin_kalite_adi and not yeni_kalite_mi and not k_df_hazir.empty:
@@ -329,7 +342,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 kesin_renk_no, kesin_renk_adi = mevcut_renk_etiket_map[ham_r_temiz]
             else:
                 kesin_renk_no, kesin_renk_adi = _yeni_renk_ayristir(ham_r_temiz)
-                # Aynı renk_no kartelada başka isimle varsa kontrol et
                 if not k_df_hazir.empty and kesin_renk_no:
                     eslesen_r = k_df_hazir[
                         (k_df_hazir["kalite_norm"] == _metin_norm(kesin_kalite_adi))
@@ -343,55 +355,73 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 else:
                     yeni_renk_mi = True
 
-        # Yeni kalite / renk eklenecekse kullanıcıya net rozet göster
         if yeni_kalite_mi or yeni_renk_mi:
             eklenecek_bilgiler = []
             if yeni_kalite_mi and kesin_kalite_adi:
-                eklenecek_bilgiler.append(f"➕ **{kesin_kalite_adi}** yeni kalite olarak eklenecek")
+                eklenecek_bilgiler.append(f"➕ **{kesin_kalite_adi}** yeni kalite olarak kartelaya eklenecek")
             if yeni_renk_mi and kesin_renk_no:
                 renk_etiket_goster = f"{kesin_renk_no} ({kesin_renk_adi})" if kesin_renk_adi else kesin_renk_no
-                eklenecek_bilgiler.append(f"➕ **{renk_etiket_goster}** yeni renk olarak eklenecek")
+                eklenecek_bilgiler.append(f"➕ **{renk_etiket_goster}** yeni renk olarak kartelaya eklenecek")
             if eklenecek_bilgiler:
                 st.info("  •  ".join(eklenecek_bilgiler))
 
         with st.form(key=f"form_manuel_top_ekle_{sayac_m}", clear_on_submit=False):
-            mc_b1, mc_b2 = st.columns(2)
+            mc_b1, mc_raf, mc_not = st.columns([1.2, 1, 1.5])
             with mc_b1:
-                m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş")
-            with mc_b2:
-                m_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...")
-            mc_mt, mc_kg = st.columns(2)
-            with mc_mt:
-                m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f")
-            with mc_kg:
-                m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f")
-            mc_raf, mc_not = st.columns([1, 2])
+                m_boyahane = st.text_input("Boyahane / Kaynak (Tümü için)", value="Manuel Giriş")
             with mc_raf:
-                m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...")
+                m_raf = st.text_input("🗄️ Raf Numarası (Tümü için)", placeholder="Örn: A-12, Raf 3...")
             with mc_not:
-                m_konum_notu = st.text_input("🪵 Palet / Konum Notu (Rafta değilse)", placeholder="Örn: Palet 2 üzeri, Giriş sağ palet...")
+                m_konum_notu = st.text_input("🪵 Palet / Konum Notu (Opsiyonel)", placeholder="Örn: Palet 2 üzeri...")
+
+            st.markdown("**Top Listesi (Aynı renkten birden fazla topu alt alta girin — boş satırlar yok sayılır)**")
+            baslangic_top_df = pd.DataFrame({
+                "Metre (mt) *": [0.0, 0.0, 0.0, 0.0, 0.0],
+                "Kilo (kg)": [0.0, 0.0, 0.0, 0.0, 0.0],
+                "Barkod No (Varsa)": ["", "", "", "", ""],
+            })
+
+            girilen_toplar_df = st.data_editor(
+                baslangic_top_df,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Metre (mt) *": st.column_config.NumberColumn("Metre (mt) *", min_value=0.0, step=0.5, format="%.2f"),
+                    "Kilo (kg)": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
+                    "Barkod No (Varsa)": st.column_config.TextColumn("Barkod No (Varsa)", width="medium"),
+                },
+                key=f"manuel_coklu_editor_{sayac_m}",
+            )
 
             manuel_mukerrer_onay = st.checkbox(
                 "Aynı barkod sistemde varsa bile yeni top olarak ekle",
                 value=False,
             )
-            form_gonderildi = st.form_submit_button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True)
+            form_gonderildi = st.form_submit_button("✅ Topları Stoğa Ekle", type="primary", use_container_width=True)
 
         if form_gonderildi:
-            temiz_m_barkod_on = barkod_temizle(m_barkod)
+            gecerli_toplar = []
+            for _, r in girilen_toplar_df.iterrows():
+                mt_val = sayi_temizle(r.get("Metre (mt) *", 0))
+                kg_val = sayi_temizle(r.get("Kilo (kg)", 0))
+                bk_val = barkod_temizle(r.get("Barkod No (Varsa)", ""))
+                if mt_val > 0:
+                    gecerli_toplar.append((mt_val, kg_val, bk_val))
+
             mevcut_barkodlar_on = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
-            manuel_mukerrer_var = bool(temiz_m_barkod_on and temiz_m_barkod_on in mevcut_barkodlar_on)
+            cakisan_barkodlar = [bk for _, _, bk in gecerli_toplar if bk and bk in mevcut_barkodlar_on]
 
             if not kesin_kalite_adi:
                 st.error("⚠️ Lütfen önce '1. Kumaş Kalitesi' kutusundan kalite seçin veya yeni kalite adını yazın!")
             elif not kesin_renk_no:
                 st.error("⚠️ Lütfen '2. Renk No / Renk Adı' kutusundan renk seçin veya yeni renk yazın!")
-            elif m_mt <= 0:
-                st.error("⚠️ Metre 0'dan büyük olmalı.")
-            elif manuel_mukerrer_var and not manuel_mukerrer_onay:
-                st.warning(f"⚠️ **{temiz_m_barkod_on}** barkodlu top sistemde zaten kayıtlı. Eklemek için onay kutusunu işaretleyip tekrar basın.")
+            elif not gecerli_toplar:
+                st.error("⚠️ En az 1 top için 0'dan büyük bir Metre değeri girmelisiniz.")
+            elif cakisan_barkodlar and not manuel_mukerrer_onay:
+                st.warning(f"⚠️ **{', '.join(cakisan_barkodlar)}** barkodları sistemde zaten kayıtlı. Eklemek için onay kutusunu işaretleyip tekrar basın.")
             else:
-                with st.spinner("Top stoğa kaydediliyor..."):
+                with st.spinner(f"{len(gecerli_toplar)} top stoğa kaydediliyor..."):
                     kartela_ek_not = ""
                     if yeni_kalite_mi or yeni_renk_mi:
                         _kartela_yeni_kayit_ekle(
@@ -404,24 +434,42 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                         kartela_ek_not = " (🆕 Kartelaya da eklendi)"
 
                     toplar_baslik_kontrol()
-                    yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
-                    ws_toplar.append_row([
-                        yeni_id, kesin_renk_no, m_boyahane.strip(), "-",
-                        tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda",
-                        temiz_m_barkod_on, aktif_kullanici, simdi_damga(),
-                        m_raf.strip(), m_konum_notu.strip()
-                    ], value_input_option="USER_ENTERED")
+                    yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) if not df_toplar.empty else 0
+                    zaman = simdi_damga()
+                    eklenecek_satirlar = []
+                    for mt_val, kg_val, bk_val in gecerli_toplar:
+                        yeni_id += 1
+                        eklenecek_satirlar.append([
+                            yeni_id,
+                            kesin_renk_no,
+                            m_boyahane.strip() or "Manuel Giriş",
+                            "-",
+                            tr_sayi_yaz(mt_val),
+                            tr_sayi_yaz(kg_val),
+                            "Depoda",
+                            bk_val,
+                            aktif_kullanici,
+                            zaman,
+                            m_raf.strip(),
+                            m_konum_notu.strip(),
+                        ])
+
+                    ws_toplar.append_rows(eklenecek_satirlar, value_input_option="USER_ENTERED")
 
                 st.session_state["manuel_k_sayac"] += 1
                 onbellegi_temizle()
+                toplam_eklenen_mt = sum(x[0] for x in gecerli_toplar)
                 renk_gosterim = f"{kesin_renk_no} {kesin_renk_adi}".strip()
-                st.session_state["basari_mesaji"] = f"✅ **{kesin_kalite_adi} — {renk_gosterim}** ({m_mt:.2f} mt) **{aktif_kullanici}** tarafından stoğa eklendi!{kartela_ek_not}"
+                st.session_state["basari_mesaji"] = (
+                    f"✅ **{kesin_kalite_adi} — {renk_gosterim}** için **{len(gecerli_toplar)} top** "
+                    f"(Toplam **{toplam_eklenen_mt:.2f} mt**) **{aktif_kullanici}** tarafından stoğa eklendi!{kartela_ek_not}"
+                )
                 st.rerun()
 
     # -----------------------------------------------------------------------
-    # 3. SEKME: KARTELA / NUMUNE / FİRE METRE DÜŞÜMÜ
+    # 3. BÖLÜM: KARTELA / NUMUNE / FİRE METRE DÜŞÜMÜ
     # -----------------------------------------------------------------------
-    with tabs_stok[2]:
+    elif aktif_alt_sekme == "kesim":
         st.markdown("#### ✂️ Kartela / Numune Kesimi & Fire Metre Düşümü")
         if depoda_hazir_df.empty:
             st.info("Depoda metre düşümü yapılabilecek top bulunmuyor.")
@@ -508,9 +556,9 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                     st.rerun()
 
     # -----------------------------------------------------------------------
-    # 4. SEKME: HAZIR STOK LİSTESİ GÖRSELİ
+    # 4. BÖLÜM: HAZIR STOK LİSTESİ GÖRSELİ
     # -----------------------------------------------------------------------
-    with tabs_stok[3]:
+    elif aktif_alt_sekme == "gorsel":
         st.markdown("#### 🖼️ Hazır Stok Listesi Görseli (Ürün & Renk Bazlı)")
         if not df_toplar.empty:
             dep_stok = df_toplar[df_toplar["durum"] == "Depoda"].copy()
@@ -563,72 +611,71 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             st.info("Henüz stok kaydı bulunmuyor.")
 
     # -----------------------------------------------------------------------
-    # 5. SEKME: TOPLU TOP SİLME (YALNIZCA ADMIN)
+    # 5. BÖLÜM: TOPLU TOP SİLME (YALNIZCA ADMIN)
     # -----------------------------------------------------------------------
-    if admin_mi:
-        with tabs_stok[4]:
-            st.markdown("#### 🗑️ Yanlış Girilen Topları Toplu Sil (Admin)")
-            if depoda_hazir_df.empty:
-                st.info("Depoda silinebilecek top bulunmuyor.")
-            else:
-                st.caption("Yanlış veya mükerrer girilen fişlerdeki topları seçerek tek seferde silebilirsiniz. (Sevk edilmiş toplar güvenlik gereği burada listelenmez.)")
+    elif aktif_alt_sekme == "sil" and admin_mi:
+        st.markdown("#### 🗑️ Yanlış Girilen Topları Toplu Sil (Admin)")
+        if depoda_hazir_df.empty:
+            st.info("Depoda silinebilecek top bulunmuyor.")
+        else:
+            st.caption("Yanlış veya mükerrer girilen fişlerdeki topları seçerek tek seferde silebilirsiniz. (Sevk edilmiş toplar güvenlik gereği burada listelenmez.)")
 
-                if "toplu_sil_secilen_etiketler" not in st.session_state:
+            if "toplu_sil_secilen_etiketler" not in st.session_state:
+                st.session_state["toplu_sil_secilen_etiketler"] = []
+            gecerli_etiket_set = set(depoda_hazir_df["etiket"].tolist())
+            st.session_state["toplu_sil_secilen_etiketler"] = [
+                e for e in st.session_state["toplu_sil_secilen_etiketler"] if e in gecerli_etiket_set
+            ]
+
+            hs1, hs2, hs3 = st.columns([1.2, 1.2, 1])
+            with hs1:
+                son_kac_adet = st.number_input("Son eklenen kaç top seçilsin?", min_value=1, max_value=min(100, len(depoda_hazir_df)), value=min(5, len(depoda_hazir_df)), step=1, key="toplu_sil_son_n")
+            with hs2:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button(f"⚡ Son {int(son_kac_adet)} Topu İşaretle", use_container_width=True, key="btn_son_n_sec"):
+                    st.session_state["toplu_sil_secilen_etiketler"] = depoda_hazir_df["etiket"].head(int(son_kac_adet)).tolist()
+                    st.rerun()
+            with hs3:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("🧹 Seçimi Temizle", use_container_width=True, key="btn_toplu_sil_temizle"):
                     st.session_state["toplu_sil_secilen_etiketler"] = []
-                gecerli_etiket_set = set(depoda_hazir_df["etiket"].tolist())
-                st.session_state["toplu_sil_secilen_etiketler"] = [
-                    e for e in st.session_state["toplu_sil_secilen_etiketler"] if e in gecerli_etiket_set
-                ]
+                    st.rerun()
 
-                hs1, hs2, hs3 = st.columns([1.2, 1.2, 1])
-                with hs1:
-                    son_kac_adet = st.number_input("Son eklenen kaç top seçilsin?", min_value=1, max_value=min(100, len(depoda_hazir_df)), value=min(5, len(depoda_hazir_df)), step=1, key="toplu_sil_son_n")
-                with hs2:
-                    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                    if st.button(f"⚡ Son {int(son_kac_adet)} Topu İşaretle", use_container_width=True, key="btn_son_n_sec"):
-                        st.session_state["toplu_sil_secilen_etiketler"] = depoda_hazir_df["etiket"].head(int(son_kac_adet)).tolist()
-                        st.rerun()
-                with hs3:
-                    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                    if st.button("🧹 Seçimi Temizle", use_container_width=True, key="btn_toplu_sil_temizle"):
-                        st.session_state["toplu_sil_secilen_etiketler"] = []
-                        st.rerun()
+            secilen_sil_etiketler = st.multiselect(
+                "Silinecek Topları Seçin",
+                options=depoda_hazir_df["etiket"].tolist(),
+                key="toplu_sil_secilen_etiketler"
+            )
 
-                secilen_sil_etiketler = st.multiselect(
-                    "Silinecek Topları Seçin",
-                    options=depoda_hazir_df["etiket"].tolist(),
-                    key="toplu_sil_secilen_etiketler"
+            if secilen_sil_etiketler:
+                silinecek_ozet_df = depoda_hazir_df[depoda_hazir_df["etiket"].isin(secilen_sil_etiketler)]
+                sil_top_say = len(silinecek_ozet_df)
+                sil_top_mt = float(silinecek_ozet_df["metre_num"].sum())
+                sil_top_kg = float(silinecek_ozet_df["kg_num"].sum())
+
+                st.error(f"⚠️ **Silinecek Seçim:** **{sil_top_say} Top**  |  **{sil_top_mt:.2f} mt**  |  **{sil_top_kg:.2f} kg** (Bu işlem geri alınamaz!)")
+                silme_onayi = st.checkbox(
+                    f"⚠️ Seçili {sil_top_say} topu kalıcı olarak silmek istediğime eminim",
+                    value=False,
+                    key="toplu_sil_onay_chk"
                 )
+                if st.button(f"🗑️ Seçili {sil_top_say} Topu Kalıcı Olarak Sil", type="primary", use_container_width=True, key="btn_toplu_top_sil_onay"):
+                    if not silme_onayi:
+                        st.warning("⚠️ Silme işlemini tamamlamak için yukarıdaki onay kutucuğunu işaretleyin.")
+                    else:
+                        silinecek_id_set = {str(int(x)) for x in silinecek_ozet_df["id_int"].tolist()}
+                        with st.spinner("Seçili toplar Google Sheets'ten siliniyor..."):
+                            toplar_baslik_kontrol()
+                            tum_top_degerler = ws_toplar.get_all_values()
+                            t_baslik = tum_top_degerler[0]
+                            kalan_satirlar = [t_baslik] + [
+                                r for r in tum_top_degerler[1:]
+                                if str(r[0]).strip() not in silinecek_id_set
+                            ]
+                            ws_toplar.clear()
+                            ws_toplar.update("A1", kalan_satirlar, value_input_option="USER_ENTERED")
 
-                if secilen_sil_etiketler:
-                    silinecek_ozet_df = depoda_hazir_df[depoda_hazir_df["etiket"].isin(secilen_sil_etiketler)]
-                    sil_top_say = len(silinecek_ozet_df)
-                    sil_top_mt = float(silinecek_ozet_df["metre_num"].sum())
-                    sil_top_kg = float(silinecek_ozet_df["kg_num"].sum())
-
-                    st.error(f"⚠️ **Silinecek Seçim:** **{sil_top_say} Top**  |  **{sil_top_mt:.2f} mt**  |  **{sil_top_kg:.2f} kg** (Bu işlem geri alınamaz!)")
-                    silme_onayi = st.checkbox(
-                        f"⚠️ Seçili {sil_top_say} topu kalıcı olarak silmek istediğime eminim",
-                        value=False,
-                        key="toplu_sil_onay_chk"
-                    )
-                    if st.button(f"🗑️ Seçili {sil_top_say} Topu Kalıcı Olarak Sil", type="primary", use_container_width=True, key="btn_toplu_top_sil_onay"):
-                        if not silme_onayi:
-                            st.warning("⚠️ Silme işlemini tamamlamak için yukarıdaki onay kutucuğunu işaretleyin.")
-                        else:
-                            silinecek_id_set = {str(int(x)) for x in silinecek_ozet_df["id_int"].tolist()}
-                            with st.spinner("Seçili toplar Google Sheets'ten siliniyor..."):
-                                toplar_baslik_kontrol()
-                                tum_top_degerler = ws_toplar.get_all_values()
-                                t_baslik = tum_top_degerler[0]
-                                kalan_satirlar = [t_baslik] + [
-                                    r for r in tum_top_degerler[1:]
-                                    if str(r[0]).strip() not in silinecek_id_set
-                                ]
-                                ws_toplar.clear()
-                                ws_toplar.update("A1", kalan_satirlar, value_input_option="USER_ENTERED")
-
-                            st.session_state["toplu_sil_secilen_etiketler"] = []
-                            onbellegi_temizle()
-                            st.session_state["basari_mesaji"] = f"🗑️ **{sil_top_say} top** ({sil_top_mt:.2f} mt) **{aktif_kullanici}** tarafından kalıcı olarak silindi!"
-                            st.rerun()
+                        st.session_state["toplu_sil_secilen_etiketler"] = []
+                        onbellegi_temizle()
+                        st.session_state["basari_mesaji"] = f"🗑️ **{sil_top_say} top** ({sil_top_mt:.2f} mt) **{aktif_kullanici}** tarafından kalıcı olarak silindi!"
+                        st.rerun()
