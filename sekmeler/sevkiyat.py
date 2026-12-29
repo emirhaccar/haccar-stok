@@ -21,6 +21,7 @@ from utils import (
     sonraki_fis_no_getir,
 )
 from pdf_service import pdf_olustur
+from email_service import ceki_listesi_otomatik_mail_gonder
 
 _TR_ALFABE = "0123456789abcçdefgğhıijklmnoöprsştuüvyzqwx"
 _TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
@@ -487,7 +488,7 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
             st.error("Müşteri seçimi ve en az 1 top eklenmesi zorunludur.")
         else:
             yeni_musteri_eklendi_notu = ""
-            with st.spinner("Sevkiyat işleniyor..."):
+            with st.spinner("Sevkiyat işleniyor ve çeki listesi gönderiliyor..."):
                 sevkiyat_baslik_kontrol()
                 if firma and yeni_musteri_sisteme_kaydet(df_musteriler, firma, svk_musteri_detay, aktif_kullanici):
                     yeni_musteri_eklendi_notu = f" (🆕 '{firma}' yeni müşteri olarak sisteme eklendi!)"
@@ -523,16 +524,36 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
                     ws_toplar.update_cells(guncellenecek_hucreler, value_input_option="USER_ENTERED")
                 ws_sevkiyat.append_rows(svk_rows, value_input_option="USER_ENTERED")
 
+                ceki_df_anlik = pd.DataFrame(pdf_satirlari)
+                pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, fis_no.strip(), firma, tarih)
+                guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma]).strip()
+                dosya_adi_anlik = f"Ceki_Listesi_{fis_no.strip()}_{guvenli_f}.pdf"
+
+                # Müşteri e-postasını bul ve hem müşteriye hem muhasebe@haccartekstil.com'a PDF gönder
+                musteri_eposta = str(svk_musteri_detay.get("eposta", "")).strip()
+                if not musteri_eposta and not df_musteriler.empty and "eposta" in df_musteriler.columns:
+                    eslesen_m = df_musteriler[df_musteriler["firma_adi"].astype(str).apply(lambda x: tr_kucuk(x.strip()) == tr_kucuk(firma.strip()))]
+                    if not eslesen_m.empty:
+                        musteri_eposta = str(eslesen_m.iloc[0]["eposta"]).strip()
+
+                mail_ok, mail_bilgi = ceki_listesi_otomatik_mail_gonder(
+                    musteri_eposta=musteri_eposta,
+                    firma_adi=firma,
+                    fis_no=fis_no.strip(),
+                    tarih=tarih,
+                    top_sayisi=len(ceki_df_anlik),
+                    toplam_mt=float(ceki_df_anlik["Metre (mt)"].sum()),
+                    toplam_kg=float(ceki_df_anlik["Kilo (kg)"].sum()),
+                    pdf_bytes=pdf_bytes_anlik,
+                    dosya_adi=dosya_adi_anlik,
+                    ambar_adi=svk_ambar_adi.strip(),
+                )
+
             onbellegi_temizle()
             st.session_state["svk_sepet_idler"] = []
             st.session_state["svk_mus_sayac"] += 1
             if "svk_aktif_filtre" in st.session_state:
                 del st.session_state["svk_aktif_filtre"]
-
-            ceki_df_anlik = pd.DataFrame(pdf_satirlari)
-            pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, fis_no.strip(), firma, tarih)
-            guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma]).strip()
-            dosya_adi_anlik = f"Ceki_Listesi_{fis_no.strip()}_{guvenli_f}.pdf"
 
             st.session_state["son_sevkiyat_wa"] = {
                 "sekme": aktif_sekme,
@@ -545,5 +566,6 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
                 "pdf_bytes": pdf_bytes_anlik,
                 "dosya_adi": dosya_adi_anlik
             }
-            st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) **{aktif_kullanici}** tarafından tamamlandı!{yeni_musteri_eklendi_notu}"
+            mail_ozet_notu = f" | 📧 {mail_bilgi}" if mail_ok else f" | ⚠️ {mail_bilgi}"
+            st.session_state["basari_mesaji"] = f"✅ Sevkiyat (Fiş No: {fis_no.strip()} → {firma}) **{aktif_kullanici}** tarafından tamamlandı!{yeni_musteri_eklendi_notu}{mail_ozet_notu}"
             st.rerun()
