@@ -98,26 +98,25 @@ def _kartela_yeni_kayit_ekle(df_kartela, kalite_ad, renk_no, renk_adi, aktif_kul
 def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
-    # Yatay kayar sekme görünümü + asla başa atmayan kilitli sekme çubuğu CSS'i
+    # Yatay kayar sekme çubuğu görünümü (asla başa atmayan kilitli yapı)
     st.markdown("""
     <style>
-        div[data-testid="stRadio"]:has(input[aria-label*="StokSekmeSecici"]) > div[role="radiogroup"],
-        div[aria-label="StokSekmeSecici"] {
+        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
             overflow-x: auto !important;
             -webkit-overflow-scrolling: touch !important;
-            gap: 6px !important;
+            gap: 4px !important;
             border-bottom: 1px solid rgba(128, 128, 128, 0.25) !important;
-            padding-bottom: 4px !important;
-            margin-bottom: 12px !important;
+            padding-bottom: 2px !important;
+            margin-bottom: 14px !important;
             scrollbar-width: none !important;
         }
-        div[aria-label="StokSekmeSecici"]::-webkit-scrollbar {
+        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"]::-webkit-scrollbar {
             display: none !important;
         }
-        div[aria-label="StokSekmeSecici"] label {
+        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] label {
             flex: 0 0 auto !important;
             white-space: nowrap !important;
             background: transparent !important;
@@ -131,10 +130,10 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             font-weight: 500 !important;
             opacity: 0.72 !important;
         }
-        div[aria-label="StokSekmeSecici"] label > div:first-child {
+        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] label > div:first-child {
             display: none !important;
         }
-        div[aria-label="StokSekmeSecici"] label:has(input:checked) {
+        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] label:has(input:checked) {
             border-bottom: 2px solid #ff4b4b !important;
             color: #ff4b4b !important;
             font-weight: 600 !important;
@@ -175,15 +174,15 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
     if admin_mi:
         sekme_basliklari.append("🗑️ Toplu Top Sil")
 
-    if st.session_state.get("stok_aktif_sekme_kilit") not in sekme_basliklari:
-        st.session_state["stok_aktif_sekme_kilit"] = sekme_basliklari[0]
+    if "stok_secili_alt_sekme" not in st.session_state or st.session_state["stok_secili_alt_sekme"] not in sekme_basliklari:
+        st.session_state["stok_secili_alt_sekme"] = sekme_basliklari[0]
 
     secili_sekme = st.radio(
-        "StokSekmeSecici",
+        "Stok Alt Sekmeleri",
         options=sekme_basliklari,
         horizontal=True,
         label_visibility="collapsed",
-        key="stok_aktif_sekme_kilit",
+        key="stok_secili_alt_sekme",
     )
 
     # -----------------------------------------------------------------------
