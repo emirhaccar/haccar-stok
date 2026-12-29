@@ -105,7 +105,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             ]
             depoda_hazir_df = tmp_dep.sort_values("id_int", ascending=False).reset_index(drop=True)
 
-    # st.tabs yerine kalıcı alt menü: Yazarken veya sayfa yenilenirken sekme asla sola kaymaz
+    # Kilitli Alt Menü: Yazarken veya sayfa yenilenirken sekme asla kapanıp sola kaymaz
     secenek_kodlari = ["liste", "ekle", "kesim", "gorsel"]
     if admin_mi:
         secenek_kodlari.append("sil")
@@ -259,7 +259,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 st.rerun()
 
     # -----------------------------------------------------------------------
-    # 2. BÖLÜM: MANUEL YENİ TOP EKLE (ÇOKLU TOP GİRİŞİ + AYRI KALİTE/RENK)
+    # 2. BÖLÜM: MANUEL YENİ TOP EKLE (AYRI KALİTE/RENK + ÇOKLU TOP GİRİŞİ)
     # -----------------------------------------------------------------------
     elif aktif_alt_sekme == "ekle":
         st.markdown("#### ➕ Manuel Yeni Top Ekle (Tekli / Çoklu)")
