@@ -130,23 +130,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
     if admin_mi:
         sekme_basliklari.append("🗑️ Toplu Top Sil")
 
-    if st.session_state.get("stok_kaydir_sekme_adi") not in sekme_basliklari:
-        st.session_state["stok_kaydir_sekme_adi"] = sekme_basliklari[0]
-
-    def _sekme_degisti():
-        secilen = st.session_state.get("stok_kayar_tabs_key")
-        if secilen in sekme_basliklari:
-            st.session_state["stok_kaydir_sekme_adi"] = secilen
-
-    try:
-        sekmeler = st.tabs(
-            sekme_basliklari,
-            default=st.session_state["stok_kaydir_sekme_adi"],
-            key="stok_kayar_tabs_key",
-            on_change=_sekme_degisti,
-        )
-    except TypeError:
-        sekmeler = st.tabs(sekme_basliklari)
+    sekmeler = st.tabs(sekme_basliklari)
 
     # -----------------------------------------------------------------------
     # 1. SEKME: DEPO STOK LİSTESİ
@@ -276,7 +260,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 st.rerun()
 
     # -----------------------------------------------------------------------
-    # 2. SEKME: MANUEL YENİ TOP EKLE (TEKLİ / ÇOKLU HIZLI GİRİŞ)
+    # 2. SEKME: MANUEL YENİ TOP EKLE
     # -----------------------------------------------------------------------
     with sekmeler[1]:
         st.markdown("#### ➕ Manuel Yeni Top Ekle")
@@ -380,13 +364,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             if eklenecek_bilgiler:
                 st.info("  •  ".join(eklenecek_bilgiler))
 
-        giris_modu = st.radio(
-            "Giriş Şekli Seçin",
-            options=["🔢 Çoklu Top Girişi (Aynı Renk)", "1️⃣ Tek Top Girişi"],
-            horizontal=True,
-            key=f"manuel_giris_modu_{sayac_m}",
-        )
-
         with st.form(key=f"form_manuel_top_ekle_{sayac_m}", clear_on_submit=False):
             mc_b1, mc_raf, mc_not = st.columns([1.2, 1, 1.5])
             with mc_b1:
@@ -396,16 +373,14 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             with mc_not:
                 m_konum_notu = st.text_input("🪵 Palet / Konum Notu", placeholder="Örn: Palet 2 üzeri...")
 
-            if giris_modu.startswith("🔢"):
-                st.markdown("##### 📦 Çoklu Top Girişi (Aynı Renkten Birden Fazla Top)")
-                hizli_metre_metni = st.text_area(
-                    "⚡ Hızlı Metre Listesi (Virgül veya alt alta yazarak onlarca topu tek seferde girin)",
-                    placeholder="Örn: 52.4, 48.1, 55.0, 50.2\nveya her satıra bir metre yazın...",
-                    height=95,
-                    key=f"manuel_hizli_metre_{sayac_m}",
-                )
+            hizli_metre_metni = st.text_area(
+                "Metre Girişi *",
+                placeholder="1 top veya birden fazla top girebilirsiniz — Örn: 52.4 veya 52.4, 48.1, 55.0 (virgülle veya alt alta yazın)",
+                height=90,
+                key=f"manuel_hizli_metre_{sayac_m}",
+            )
 
-                st.caption("Veya kilo / barkod da girecekseniz aşağıdaki tabloyu doldurun:")
+            with st.expander("📋 Kilo veya Barkod ile Satır Satır Girmek İçin Açın (Opsiyonel)"):
                 baslangic_top_df = pd.DataFrame({
                     "Metre (mt) *": [0.0, 0.0, 0.0, 0.0, 0.0],
                     "Kilo (kg)": [0.0, 0.0, 0.0, 0.0, 0.0],
@@ -423,35 +398,23 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                     },
                     key=f"manuel_coklu_editor_{sayac_m}",
                 )
-            else:
-                tek_c1, tek_c2, tek_c3 = st.columns([1, 1, 1.3])
-                with tek_c1:
-                    tek_mt = st.number_input("Metre (mt) *", min_value=0.1, step=0.5, value=50.0, format="%.2f")
-                with tek_c2:
-                    tek_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, value=0.0, format="%.2f")
-                with tek_c3:
-                    tek_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...")
 
             manuel_mukerrer_onay = st.checkbox(
                 "Aynı barkod sistemde varsa bile yeni top olarak ekle",
                 value=False,
             )
-            form_gonderildi = st.form_submit_button("✅ Topları Stoğa Ekle", type="primary", use_container_width=True)
+            form_gonderildi = st.form_submit_button("✅ Stoğa Ekle", type="primary", use_container_width=True)
 
         if form_gonderildi:
             gecerli_toplar = []
-            if giris_modu.startswith("🔢"):
-                for h_mt in _hizli_metre_ayristir(hizli_metre_metni):
-                    gecerli_toplar.append((h_mt, 0.0, ""))
-                for _, r in girilen_toplar_df.iterrows():
-                    mt_val = sayi_temizle(r.get("Metre (mt) *", 0))
-                    kg_val = sayi_temizle(r.get("Kilo (kg)", 0))
-                    bk_val = barkod_temizle(r.get("Barkod No (Varsa)", ""))
-                    if mt_val > 0:
-                        gecerli_toplar.append((mt_val, kg_val, bk_val))
-            else:
-                if float(tek_mt) > 0:
-                    gecerli_toplar.append((round(float(tek_mt), 2), round(float(tek_kg), 2), barkod_temizle(tek_barkod)))
+            for h_mt in _hizli_metre_ayristir(hizli_metre_metni):
+                gecerli_toplar.append((h_mt, 0.0, ""))
+            for _, r in girilen_toplar_df.iterrows():
+                mt_val = sayi_temizle(r.get("Metre (mt) *", 0))
+                kg_val = sayi_temizle(r.get("Kilo (kg)", 0))
+                bk_val = barkod_temizle(r.get("Barkod No (Varsa)", ""))
+                if mt_val > 0:
+                    gecerli_toplar.append((mt_val, kg_val, bk_val))
 
             mevcut_barkodlar_on = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
             cakisan_barkodlar = [bk for _, _, bk in gecerli_toplar if bk and bk in mevcut_barkodlar_on]
@@ -501,7 +464,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                     ws_toplar.append_rows(eklenecek_satirlar, value_input_option="USER_ENTERED")
 
                 st.session_state["manuel_k_sayac"] += 1
-                st.session_state["stok_kaydir_sekme_adi"] = "➕ Manuel Yeni Top Ekle"
                 onbellegi_temizle()
                 toplam_eklenen_mt = sum(x[0] for x in gecerli_toplar)
                 renk_gosterim = f"{kesin_renk_no} {kesin_renk_adi}".strip()
