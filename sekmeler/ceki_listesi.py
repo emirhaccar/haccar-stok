@@ -4,6 +4,7 @@ import pandas as pd
 from config_db import (
     ws_toplar,
     ws_sevkiyat,
+    ws_musteriler,
     TOPLAR_KOLONLARI,
     SEVKIYAT_KOLONLARI,
     sevkiyat_baslik_kontrol,
@@ -56,6 +57,65 @@ def _musteri_eposta_bul(df_musteriler, firma_adi):
     if not eslesen.empty:
         return str(eslesen.iloc[0][eposta_kol]).strip()
     return ""
+
+
+def _musteri_eposta_kaydet(firma_adi, yeni_eposta, aktif_kullanici):
+    try:
+        eposta_temiz = str(yeni_eposta or "").strip()
+        firma_temiz = str(firma_adi or "").strip()
+        if not eposta_temiz or not firma_temiz:
+            return False
+
+        tum_degerler = ws_musteriler.get_all_values()
+        if not tum_degerler:
+            baslik = ["id", "firma_adi", "yetkili", "telefon", "eposta", "adres", "notlar", "ekleyen", "ekleme_tarihi"]
+            ws_musteriler.update("A1", [baslik], value_input_option="USER_ENTERED")
+            tum_degerler = [baslik]
+
+        baslik = tum_degerler[0]
+        kolon_map = {tr_kucuk(str(c).strip()): idx for idx, c in enumerate(baslik)}
+
+        eposta_idx = None
+        for aday in ["eposta", "e-posta", "e_posta", "email", "mail"]:
+            if aday in kolon_map:
+                eposta_idx = kolon_map[aday]
+                break
+
+        if eposta_idx is None:
+            baslik.append("eposta")
+            eposta_idx = len(baslik) - 1
+            ws_musteriler.update_cell(1, eposta_idx + 1, "eposta")
+
+        firma_idx = kolon_map.get("firma_adi", 1)
+        hedef_norm = tr_kucuk(firma_temiz)
+
+        for satir_no, satir in enumerate(tum_degerler[1:], start=2):
+            mevcut_firma = str(satir[firma_idx]).strip() if len(satir) > firma_idx else ""
+            if tr_kucuk(mevcut_firma) == hedef_norm:
+                ws_musteriler.update_cell(satir_no, eposta_idx + 1, eposta_temiz)
+                return True
+
+        # Firma tabloda hiç yoksa yeni satır olarak ekle
+        son_id = 0
+        for r in tum_degerler[1:]:
+            if r and str(r[0]).strip().isdigit():
+                son_id = max(son_id, int(str(r[0]).strip()))
+
+        yeni_satir = [""] * len(baslik)
+        if "id" in kolon_map:
+            yeni_satir[kolon_map["id"]] = str(son_id + 1)
+        if firma_idx < len(yeni_satir):
+            yeni_satir[firma_idx] = firma_temiz
+        yeni_satir[eposta_idx] = eposta_temiz
+        if "ekleyen" in kolon_map:
+            yeni_satir[kolon_map["ekleyen"]] = str(aktif_kullanici).strip()
+        if "ekleme_tarihi" in kolon_map:
+            yeni_satir[kolon_map["ekleme_tarihi"]] = simdi_damga()
+
+        ws_musteriler.append_row(yeni_satir, value_input_option="USER_ENTERED")
+        return True
+    except Exception:
+        return False
 
 
 def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no, aktif_kullanici):
@@ -217,7 +277,6 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
 def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici):
     st.subheader("📄 Müşteri Çeki Listeleri")
 
-    # Mail gönderim sonucu varsa EN ÜSTTE göster (sayfa yenilense bile kaybolmasın)
     if "mail_sonucu" in st.session_state:
         durum_tip, durum_metin = st.session_state["mail_sonucu"]
         if durum_tip == "success":
@@ -504,19 +563,23 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
 
     if st.session_state.get(f"mail_manuel_sor_{sec_fis_no}"):
         with st.container(border=True):
-            st.warning(f"⚠️ **{firma_adi_secili}** kartında kayıtlı e-posta adresi bulunamadı. Göndermek için adresi aşağıya yazın:")
+            st.warning(f"⚠️ **{firma_adi_secili}** kartında kayıtlı e-posta adresi bulunamadı. Göndermek için adresi aşağıya yazın (otomatik müşteri kartına kaydedilir):")
             mc1, mc2 = st.columns([2.2, 1])
             with mc1:
                 manuel_alici_mail = st.text_input("Müşteri E-posta Adresi", placeholder="ornek@firma.com", key=f"manuel_mail_in_{sec_fis_no}")
             with mc2:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
                 if st.button("📤 Gönder", type="primary", use_container_width=True, key=f"btn_manuel_mail_gonder_{sec_fis_no}"):
-                    if not manuel_alici_mail.strip() or "@" not in manuel_alici_mail:
+                    girilen_mail = manuel_alici_mail.strip()
+                    if not girilen_mail or "@" not in girilen_mail:
                         st.error("Lütfen geçerli bir e-posta adresi girin.")
                     else:
-                        with st.spinner(f"Çeki listesi {manuel_alici_mail.strip()} adresine gönderiliyor..."):
+                        with st.spinner(f"Çeki listesi {girilen_mail} adresine gönderiliyor ve müşteri kartına kaydediliyor..."):
+                            kayit_ok = _musteri_eposta_kaydet(firma_adi_secili, girilen_mail, aktif_kullanici)
+                            if kayit_ok:
+                                onbellegi_temizle()
                             mail_ok, mail_mesaj = ceki_listesi_otomatik_mail_gonder(
-                                musteri_eposta=manuel_alici_mail.strip(),
+                                musteri_eposta=girilen_mail,
                                 firma_adi=firma_adi_secili,
                                 fis_no=sec_fis_no,
                                 tarih=tarih_secili,
@@ -527,7 +590,11 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                                 dosya_adi=dosya_adi_pdf,
                                 sadece_musteri=True,
                             )
-                        st.session_state["mail_sonucu"] = ("success" if mail_ok else "error", f"{'✅' if mail_ok else '⚠️'} {mail_mesaj}")
+                        kayit_notu = " (💾 E-posta müşteri kartına kaydedildi)" if kayit_ok else ""
+                        st.session_state["mail_sonucu"] = (
+                            "success" if mail_ok else "error",
+                            f"{'✅' if mail_ok else '⚠️'} {mail_mesaj}{kayit_notu}"
+                        )
                         st.session_state.pop(f"mail_manuel_sor_{sec_fis_no}", None)
                         st.rerun()
 
