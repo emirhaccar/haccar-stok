@@ -7,7 +7,6 @@ from config_db import (
     TOPLAR_KOLONLARI,
     SEVKIYAT_KOLONLARI,
     sevkiyat_baslik_kontrol,
-    pdf_drive_kaydet,
     onbellegi_temizle,
     musteri_secici_bileseni,
     yeni_musteri_sisteme_kaydet,
@@ -28,6 +27,7 @@ from pdf_service import (
     pdf_zarf_olustur,
     zarf_yazdir_butonu_ciz,
 )
+from email_service import ceki_listesi_otomatik_mail_gonder
 
 _TR_ALFABE = "0123456789abcçdefgğhıijklmnoöprsştuüvyzqwx"
 _TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
@@ -36,6 +36,26 @@ _TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
 def _tr_alfabetik_anahtar(metin):
     s = tr_kucuk(str(metin or "").strip())
     return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
+
+
+def _musteri_eposta_bul(df_musteriler, firma_adi):
+    if df_musteriler is None or df_musteriler.empty or not firma_adi:
+        return ""
+    kolon_map = {tr_kucuk(str(c).strip()): c for c in df_musteriler.columns}
+    eposta_kol = None
+    for aday in ["eposta", "e-posta", "e_posta", "email", "mail"]:
+        if aday in kolon_map:
+            eposta_kol = kolon_map[aday]
+            break
+    if not eposta_kol or "firma_adi" not in df_musteriler.columns:
+        return ""
+    hedef = tr_kucuk(str(firma_adi).strip())
+    eslesen = df_musteriler[
+        df_musteriler["firma_adi"].fillna("").astype(str).apply(lambda x: tr_kucuk(x.strip()) == hedef)
+    ]
+    if not eslesen.empty:
+        return str(eslesen.iloc[0][eposta_kol]).strip()
+    return ""
 
 
 def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no, aktif_kullanici):
@@ -320,6 +340,7 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
     sevk_eden_secili = secili_fis_satiri["Sevk Eden"]
     zaman_secili = secili_fis_satiri["İşlem Zamanı"]
     musteri_adres_secili, musteri_tel_secili = musteri_tam_adres_bul(df_musteriler, firma_adi_secili)
+    musteri_eposta_secili = _musteri_eposta_bul(df_musteriler, firma_adi_secili)
 
     st.markdown("---")
     st.markdown(f"#### 📋 Fiş #{sec_fis_no} — **{firma_adi_secili}** ({tarih_secili})")
@@ -451,12 +472,54 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
     with r1c1:
         pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi_pdf, f"prev_{sec_fis_no}_{secili_format}")
     with r1c2:
-        if st.button("💾 Kaydet", use_container_width=True, key="btn_kaydet"):
-            try:
-                pdf_drive_kaydet(pdf_bytes, dosya_adi_pdf)
-                st.session_state["kayit_sonucu"] = f"✅ Google Drive → **Haccar_Ceki_Listeleri/{dosya_adi_pdf}** olarak kaydedildi!"
-            except Exception as e:
-                st.session_state["kayit_sonucu"] = f"⚠️ Drive kayıt hatası: {e}"
+        if st.button("📧 Müşteriye Mail At", use_container_width=True, key=f"btn_musteri_mail_{sec_fis_no}"):
+            if musteri_eposta_secili and "@" in musteri_eposta_secili:
+                with st.spinner(f"Çeki listesi {musteri_eposta_secili} adresine gönderiliyor..."):
+                    mail_ok, mail_mesaj = ceki_listesi_otomatik_mail_gonder(
+                        musteri_eposta=musteri_eposta_secili,
+                        firma_adi=firma_adi_secili,
+                        fis_no=sec_fis_no,
+                        tarih=tarih_secili,
+                        top_sayisi=len(ceki_df),
+                        toplam_mt=float(ceki_df["Metre (mt)"].sum()),
+                        toplam_kg=float(ceki_df["Kilo (kg)"].sum()),
+                        pdf_bytes=pdf_bytes,
+                        dosya_adi=dosya_adi_pdf,
+                        sadece_musteri=True,
+                    )
+                st.session_state["mail_sonucu"] = ("success" if mail_ok else "error", f"{'✅' if mail_ok else '⚠️'} {mail_mesaj}")
+            else:
+                st.session_state[f"mail_manuel_sor_{sec_fis_no}"] = True
+
+    if st.session_state.get(f"mail_manuel_sor_{sec_fis_no}"):
+        with st.container(border=True):
+            st.warning(f"⚠️ **{firma_adi_secili}** kartında kayıtlı e-posta adresi bulunamadı. Göndermek için adresi aşağıya yazın:")
+            mc1, mc2 = st.columns([2.2, 1])
+            with mc1:
+                manuel_alici_mail = st.text_input("Müşteri E-posta Adresi", placeholder="ornek@firma.com", key=f"manuel_mail_in_{sec_fis_no}")
+            with mc2:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("📤 Gönder", type="primary", use_container_width=True, key=f"btn_manuel_mail_gonder_{sec_fis_no}"):
+                    if not manuel_alici_mail.strip() or "@" not in manuel_alici_mail:
+                        st.error("Lütfen geçerli bir e-posta adresi girin.")
+                    else:
+                        with st.spinner(f"Çeki listesi {manuel_alici_mail.strip()} adresine gönderiliyor..."):
+                            mail_ok, mail_mesaj = ceki_listesi_otomatik_mail_gonder(
+                                musteri_eposta=manuel_alici_mail.strip(),
+                                firma_adi=firma_adi_secili,
+                                fis_no=sec_fis_no,
+                                tarih=tarih_secili,
+                                top_sayisi=len(ceki_df),
+                                toplam_mt=float(ceki_df["Metre (mt)"].sum()),
+                                toplam_kg=float(ceki_df["Kilo (kg)"].sum()),
+                                pdf_bytes=pdf_bytes,
+                                dosya_adi=dosya_adi_pdf,
+                                sadece_musteri=True,
+                            )
+                        st.session_state["mail_sonucu"] = ("success" if mail_ok else "error", f"{'✅' if mail_ok else '⚠️'} {mail_mesaj}")
+                        if mail_ok:
+                            st.session_state.pop(f"mail_manuel_sor_{sec_fis_no}", None)
+                        st.rerun()
 
     r2c1, r2c2 = st.columns(2)
     with r2c1:
@@ -477,8 +540,18 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
         zarf_dosya_ceki = f"Zarf_{sec_fis_no}_{guvenli_firma}.pdf"
         zarf_yazdir_butonu_ciz(zarf_pdf_ceki, zarf_dosya_ceki, "✉️ Zarf Yazdır", f"ceki_zarf_{sec_fis_no}")
 
-    if musteri_tel_secili:
-        st.caption(f"📞 Müşteri Telefon / WhatsApp No: **{musteri_tel_secili}**")
-    if "kayit_sonucu" in st.session_state:
-        st.info(st.session_state["kayit_sonucu"])
-        del st.session_state["kayit_sonucu"]
+    if musteri_tel_secili or musteri_eposta_secili:
+        bilgi_parcalari = []
+        if musteri_tel_secili:
+            bilgi_parcalari.append(f"📞 Tel / WhatsApp: **{musteri_tel_secili}**")
+        if musteri_eposta_secili:
+            bilgi_parcalari.append(f"📧 E-posta: **{musteri_eposta_secili}**")
+        st.caption("  |  ".join(bilgi_parcalari))
+
+    if "mail_sonucu" in st.session_state:
+        durum_tip, durum_metin = st.session_state["mail_sonucu"]
+        if durum_tip == "success":
+            st.success(durum_metin)
+        else:
+            st.error(durum_metin)
+        del st.session_state["mail_sonucu"]
