@@ -309,7 +309,7 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
             del st.session_state["barkod_uyari"]
 
     st.markdown("#### 📋 Manuel Top Seçimi")
-    sc1, sc2, sc3, sc4 = st.columns([1.4, 1.3, 1.1, 1.1])
+    sc1, sc2 = st.columns([1.4, 1.3])
     with sc1:
         sec_svk_kalite = st.selectbox(
             "Kumaş Kalitesi",
@@ -330,39 +330,15 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
                 ["Tümü"] + sorted(kalite_stok["renk_secenek"].unique().tolist(), key=_tr_alfabetik_anahtar),
                 key="svk_renk_sec",
             )
-        with sc3:
-            svk_raf_ara = st.text_input("🗄️ Raf / Barkod Ara", placeholder="Örn: A-12, barkod...", key="svk_manuel_raf_ara")
-        with sc4:
-            svk_top_sirala = st.selectbox(
-                "Sıralama",
-                ["Raf / Konum (A → Z)", "Metre (Büyük → Küçük)", "Metre (Küçük → Büyük)", "Top ID (Yeni → Eski)"],
-                key="svk_manuel_top_sirala",
-            )
 
         filtrelenmis_stok = kalite_stok[kalite_stok["renk_no"] == sec_svk_renk.split(" (")[0].strip()].copy() if sec_svk_renk != "Tümü" else kalite_stok.copy()
-        if svk_raf_ara.strip():
-            rq = tr_kucuk(svk_raf_ara.strip())
-            filtrelenmis_stok = filtrelenmis_stok[
-                filtrelenmis_stok["raf_no"].apply(lambda x: rq in tr_kucuk(x)) |
-                filtrelenmis_stok["konum_notu"].apply(lambda x: rq in tr_kucuk(x)) |
-                filtrelenmis_stok["barkod_temiz"].apply(lambda x: rq in tr_kucuk(x)) |
-                filtrelenmis_stok["id_str"].apply(lambda x: rq in tr_kucuk(x))
-            ].copy()
-
         filtrelenmis_stok["id_num"] = pd.to_numeric(filtrelenmis_stok["id"], errors="coerce").fillna(0).astype(int)
-        if svk_top_sirala == "Raf / Konum (A → Z)":
-            filtrelenmis_stok = filtrelenmis_stok.sort_values(
-                by=["raf_no", "renk_no", "id_num"],
-                key=lambda s: s.map(_tr_alfabetik_anahtar) if s.name != "id_num" else s,
-            )
-        elif svk_top_sirala == "Metre (Büyük → Küçük)":
-            filtrelenmis_stok = filtrelenmis_stok.sort_values("metre", ascending=False)
-        elif svk_top_sirala == "Metre (Küçük → Büyük)":
-            filtrelenmis_stok = filtrelenmis_stok.sort_values("metre", ascending=True)
-        else:
-            filtrelenmis_stok = filtrelenmis_stok.sort_values("id_num", ascending=False)
+        filtrelenmis_stok = filtrelenmis_stok.sort_values(
+            by=["raf_no", "renk_no", "id_num"],
+            key=lambda s: s.map(_tr_alfabetik_anahtar) if s.name != "id_num" else s,
+        )
 
-        filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}_{svk_raf_ara.strip()}_{svk_top_sirala}"
+        filtre_anahtari = f"{sec_svk_kalite}_{sec_svk_renk}"
         mevcut_idler_listesi = filtrelenmis_stok["id_num"].tolist()
         sepet_int_set = {int(x) for x in st.session_state["svk_sepet_idler"] if str(x).isdigit()}
 
@@ -529,7 +505,6 @@ def render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kul
                 guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in firma]).strip()
                 dosya_adi_anlik = f"Ceki_Listesi_{fis_no.strip()}_{guvenli_f}.pdf"
 
-                # Müşteri e-postasını bul ve hem müşteriye hem muhasebe@haccartekstil.com'a PDF gönder
                 musteri_eposta = str(svk_musteri_detay.get("eposta", "")).strip()
                 if not musteri_eposta and not df_musteriler.empty and "eposta" in df_musteriler.columns:
                     eslesen_m = df_musteriler[df_musteriler["firma_adi"].astype(str).apply(lambda x: tr_kucuk(x.strip()) == tr_kucuk(firma.strip()))]
