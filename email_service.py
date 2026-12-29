@@ -21,17 +21,21 @@ def _smtp_ile_gonder(server_host, port, user, password, msg):
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
 
-    if int(port) == 465:
+    p = int(port)
+    if p == 465:
         with smtplib.SMTP_SSL(server_host, 465, context=context, timeout=20) as server:
             server.ehlo("haccartekstil.com")
             server.login(user, password)
             server.send_message(msg)
     else:
-        with smtplib.SMTP(server_host, int(port), timeout=20) as server:
+        with smtplib.SMTP(server_host, p, timeout=20) as server:
             server.ehlo("haccartekstil.com")
             if server.has_extn("STARTTLS"):
-                server.starttls(context=context)
-                server.ehlo("haccartekstil.com")
+                try:
+                    server.starttls(context=context)
+                    server.ehlo("haccartekstil.com")
+                except Exception:
+                    pass
             server.login(user, password)
             server.send_message(msg)
 
@@ -47,29 +51,32 @@ def ceki_listesi_otomatik_mail_gonder(
     pdf_bytes,
     dosya_adi,
     ambar_adi="",
+    sadece_musteri=False,
 ):
     smtp_server = _secret_al(["SMTP_SERVER", "EMAIL_HOST"], "")
     smtp_port = int(_secret_al(["SMTP_PORT", "EMAIL_PORT"], "587"))
     smtp_user = _secret_al(["SMTP_USER", "EMAIL_USER", "SENDER_EMAIL"], "")
-    smtp_pass = _secret_al(["SMTP_PASSWORD", "EMAIL_PASSWORD", "SENDER_PASSWORD"], "").replace(" ", "")
+    smtp_pass = _secret_al(["SMTP_PASSWORD", "EMAIL_PASSWORD", "SENDER_PASSWORD"], "")
     muhasebe_mail = _secret_al(["MUHASEBE_EMAIL"], "muhasebe@haccartekstil.com")
 
     if not smtp_user or not smtp_pass:
-        return False, "SMTP mail ayarları (Secrets) henüz tanımlanmamış."
+        return False, "SMTP_USER veya SMTP_PASSWORD Secrets içinde bulunamadı."
 
     if not smtp_server and "@" in smtp_user:
         domain = smtp_user.split("@", 1)[1].strip()
-        smtp_server = "smtp.gmail.com" if domain.lower() == "gmail.com" else f"mail.{domain}"
+        smtp_server = f"mail.{domain}"
 
     alicilar = []
     m_temiz = str(musteri_eposta or "").strip()
     if m_temiz and "@" in m_temiz:
         alicilar.append(m_temiz)
-    if muhasebe_mail and "@" in muhasebe_mail and muhasebe_mail.lower() != m_temiz.lower():
-        alicilar.append(muhasebe_mail)
+
+    if not sadece_musteri:
+        if muhasebe_mail and "@" in muhasebe_mail and muhasebe_mail.lower() != m_temiz.lower():
+            alicilar.append(muhasebe_mail)
 
     if not alicilar:
-        return False, "Geçerli alıcı e-posta adresi bulunamadı."
+        return False, "Müşterinin geçerli bir e-posta adresi bulunamadı."
 
     ambar_satir = f"Ambar / Nakliye: {ambar_adi}\n" if str(ambar_adi or "").strip() else ""
     govde = (
