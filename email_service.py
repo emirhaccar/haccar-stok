@@ -16,6 +16,27 @@ def _secret_al(anahtarlar, varsayilan=""):
     return varsayilan
 
 
+def _smtp_ile_gonder(server_host, port, user, password, msg):
+    # Hosting mail sunucularında sertifika adı farkı yüzünden bağlantı kopmasını önlemek için esnek SSL context
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+    if int(port) == 465:
+        with smtplib.SMTP_SSL(server_host, 465, context=context, timeout=20) as server:
+            server.ehlo()
+            server.login(user, password)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(server_host, int(port), timeout=20) as server:
+            server.ehlo()
+            if server.has_extn("STARTTLS"):
+                server.starttls(context=context)
+                server.ehlo()
+            server.login(user, password)
+            server.send_message(msg)
+
+
 def ceki_listesi_otomatik_mail_gonder(
     musteri_eposta,
     firma_adi,
@@ -28,14 +49,22 @@ def ceki_listesi_otomatik_mail_gonder(
     dosya_adi,
     ambar_adi="",
 ):
-    smtp_server = _secret_al(["SMTP_SERVER", "EMAIL_HOST"], "smtp.gmail.com")
-    smtp_port = int(_secret_al(["SMTP_PORT", "EMAIL_PORT"], "465"))
+    smtp_server = _secret_al(["SMTP_SERVER", "EMAIL_HOST"], "")
+    smtp_port = int(_secret_al(["SMTP_PORT", "EMAIL_PORT"], "587"))
     smtp_user = _secret_al(["SMTP_USER", "EMAIL_USER", "SENDER_EMAIL"], "")
     smtp_pass = _secret_al(["SMTP_PASSWORD", "EMAIL_PASSWORD", "SENDER_PASSWORD"], "")
     muhasebe_mail = _secret_al(["MUHASEBE_EMAIL"], "muhasebe@haccartekstil.com")
 
     if not smtp_user or not smtp_pass:
         return False, "SMTP mail ayarları (Secrets) henüz tanımlanmamış."
+
+    # Sunucu yazılmadıysa kullanıcı mail adresinin domaininden otomatik üret (örn: mail.haccartekstil.com)
+    if not smtp_server and "@" in smtp_user:
+        domain = smtp_user.split("@", 1)[1].strip()
+        if domain.lower() == "gmail.com":
+            smtp_server = "smtp.gmail.com"
+        else:
+            smtp_server = f"mail.{domain}"
 
     alicilar = []
     m_temiz = str(musteri_eposta or "").strip()
@@ -75,17 +104,15 @@ def ceki_listesi_otomatik_mail_gonder(
         filename=dosya_adi,
     )
 
-    try:
-        context = ssl.create_default_context()
-        if smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_server, smtp_port, context=context, timeout=15) as server:
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(smtp_server, smtp_port, timeout=15) as server:
-                server.starttls(context=context)
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-        return True, f"E-posta gönderildi: {', '.join(alicilar)}"
-    except Exception as e:
-        return False, f"Mail gönderim hatası: {e}"
+    # Önce tanımlı portu dene, bağlantı koparsa alternatif portu (587 <-> 465) otomatik dene
+    denenecek_portlar = [smtp_port, 587 if smtp_port == 465 else 465]
+    son_hata = ""
+
+    for p in denenecek_portlar:
+        try:
+            _smtp_ile_gonder(smtp_server, p, smtp_user, smtp_pass, msg)
+            return True, f"E-posta gönderildi: {', '.join(alicilar)}"
+        except Exception as e:
+            son_hata = f"{smtp_server}:{p} -> {e}"
+
+    return False, f"Mail gönderim hatası ({son_hata})"
