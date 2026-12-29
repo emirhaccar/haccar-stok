@@ -216,6 +216,16 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
 
 def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici):
     st.subheader("📄 Müşteri Çeki Listeleri")
+
+    # Mail gönderim sonucu varsa EN ÜSTTE göster (sayfa yenilense bile kaybolmasın)
+    if "mail_sonucu" in st.session_state:
+        durum_tip, durum_metin = st.session_state["mail_sonucu"]
+        if durum_tip == "success":
+            st.success(durum_metin)
+        else:
+            st.error(durum_metin)
+        del st.session_state["mail_sonucu"]
+
     if df_sevkiyat.empty:
         st.info("Henüz kesilmiş sevkiyat fişi yok.")
         return
@@ -488,6 +498,7 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                         sadece_musteri=True,
                     )
                 st.session_state["mail_sonucu"] = ("success" if mail_ok else "error", f"{'✅' if mail_ok else '⚠️'} {mail_mesaj}")
+                st.rerun()
             else:
                 st.session_state[f"mail_manuel_sor_{sec_fis_no}"] = True
 
@@ -517,8 +528,7 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                                 sadece_musteri=True,
                             )
                         st.session_state["mail_sonucu"] = ("success" if mail_ok else "error", f"{'✅' if mail_ok else '⚠️'} {mail_mesaj}")
-                        if mail_ok:
-                            st.session_state.pop(f"mail_manuel_sor_{sec_fis_no}", None)
+                        st.session_state.pop(f"mail_manuel_sor_{sec_fis_no}", None)
                         st.rerun()
 
     r2c1, r2c2 = st.columns(2)
@@ -547,11 +557,3 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
         if musteri_eposta_secili:
             bilgi_parcalari.append(f"📧 E-posta: **{musteri_eposta_secili}**")
         st.caption("  |  ".join(bilgi_parcalari))
-
-    if "mail_sonucu" in st.session_state:
-        durum_tip, durum_metin = st.session_state["mail_sonucu"]
-        if durum_tip == "success":
-            st.success(durum_metin)
-        else:
-            st.error(durum_metin)
-        del st.session_state["mail_sonucu"]
