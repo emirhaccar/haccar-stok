@@ -4,8 +4,11 @@ from datetime import datetime
 
 from config_db import (
     ws_toplar,
+    ws_kartela,
     TOPLAR_KOLONLARI,
+    KARTELA_KOLONLARI,
     toplar_baslik_kontrol,
+    kolonlari_tamamla,
     onbellegi_temizle,
 )
 from utils import (
@@ -30,10 +33,55 @@ def _tr_alfabetik_anahtar(metin):
     return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
 
 
+def _metin_norm(metin):
+    return tr_kucuk(" ".join(str(metin or "").strip().split()))
+
+
+def _yeni_renk_ayristir(girilen_metin):
+    temiz = " ".join(str(girilen_metin or "").strip().split())
+    if not temiz:
+        return "", ""
+    if " | " in temiz:
+        parcalar = temiz.split(" | ", 1)
+        return parcalar[0].strip(), parcalar[1].strip()
+    if " - " in temiz:
+        parcalar = temiz.split(" - ", 1)
+        return parcalar[0].strip(), parcalar[1].strip()
+    parcalar = temiz.split(" ", 1)
+    if len(parcalar) == 2:
+        return parcalar[0].strip(), parcalar[1].strip()
+    return temiz, ""
+
+
+def _kartela_yeni_kayit_ekle(df_kartela, kalite_ad, renk_no, renk_adi, aktif_kullanici):
+    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+    mevcut_degerler = ws_kartela.get_all_values()
+    baslik = mevcut_degerler[0] if mevcut_degerler else list(KARTELA_KOLONLARI)
+    for k in KARTELA_KOLONLARI:
+        if k not in baslik:
+            baslik.append(k)
+
+    son_id = 0
+    for r in mevcut_degerler[1:]:
+        if r and str(r[0]).strip().isdigit():
+            son_id = max(son_id, int(str(r[0]).strip()))
+
+    yeni_satir_map = {
+        "id": str(son_id + 1),
+        "kalite_ad": str(kalite_ad).strip(),
+        "renk_no": str(renk_no).strip(),
+        "renk_adi": str(renk_adi).strip(),
+        "gorsel_url": "",
+        "ekleyen": str(aktif_kullanici).strip(),
+        "ekleme_tarihi": simdi_damga(),
+    }
+    satir_listesi = [yeni_satir_map.get(kol, "") for kol in baslik]
+    ws_kartela.append_row(satir_listesi, value_input_option="USER_ENTERED")
+
+
 def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
-    # Depodaki topları ortak hazırlama (Numune Düşümü ve Toplu Silme sekmeleri için)
     depoda_hazir_df = pd.DataFrame()
     if not df_toplar.empty:
         tmp_dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
@@ -196,75 +244,179 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 st.rerun()
 
     # -----------------------------------------------------------------------
-    # 2. SEKME: MANUEL YENİ TOP EKLE
+    # 2. SEKME: MANUEL YENİ TOP EKLE (AYRI KALİTE VE RENK + YENİ EKLEME)
     # -----------------------------------------------------------------------
     with tabs_stok[1]:
         st.markdown("#### ➕ Manuel Yeni Top Ekle")
-        if df_kartela.empty:
-            st.warning("Önce '🎨 Kartela & Renk Tanımlama' sekmesinden en az bir kartela kartı oluşturun.")
-        else:
-            if "manuel_k_sayac" not in st.session_state:
-                st.session_state["manuel_k_sayac"] = 0
+        if "manuel_k_sayac" not in st.session_state:
+            st.session_state["manuel_k_sayac"] = 0
 
-            kartela_secenekleri = sorted(
-                (df_kartela["renk_no"].astype(str) + " | " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")").tolist(),
-                key=_tr_alfabetik_anahtar
+        sayac_m = st.session_state["manuel_k_sayac"]
+
+        # Mevcut kaliteleri hazırla
+        k_df_hazir = df_kartela.copy() if not df_kartela.empty else pd.DataFrame(columns=["kalite_ad", "renk_no", "renk_adi"])
+        if not k_df_hazir.empty:
+            k_df_hazir["kalite_ad"] = k_df_hazir["kalite_ad"].fillna("").astype(str).str.strip()
+            k_df_hazir["renk_no"] = k_df_hazir["renk_no"].fillna("").astype(str).str.strip()
+            k_df_hazir["renk_adi"] = k_df_hazir["renk_adi"].fillna("").astype(str).str.strip()
+            k_df_hazir["kalite_norm"] = k_df_hazir["kalite_ad"].apply(_metin_norm)
+
+        mevcut_kaliteler = sorted(
+            [k for k in k_df_hazir["kalite_ad"].unique().tolist() if k] if not k_df_hazir.empty else [],
+            key=_tr_alfabetik_anahtar,
+        )
+        mevcut_kalite_norm_map = {_metin_norm(k): k for k in mevcut_kaliteler}
+
+        st.caption("Listeden seçebilir veya kayıtlı değilse **doğrudan kutuya yazıp** yeni kalite / yeni renk olarak ekleyebilirsiniz.")
+
+        kr_c1, kr_c2 = st.columns(2)
+        with kr_c1:
+            secilen_kalite_ham = st.selectbox(
+                "1. Kumaş Kalitesi *",
+                options=mevcut_kaliteler,
+                index=None,
+                accept_new_options=True,
+                placeholder="Kalite seçin veya yeni kalite adı yazın...",
+                key=f"manuel_kalite_kutusu_{sayac_m}",
             )
 
-            with st.form(key=f"form_manuel_top_ekle_{st.session_state['manuel_k_sayac']}", clear_on_submit=False):
-                m_kartela = st.selectbox(
-                    "Kalite & Renk Seç *",
-                    options=kartela_secenekleri,
-                    index=None,
-                    placeholder="Kumaş kalitesi veya renk numarası yazarak arayın...",
-                )
-                mc_b1, mc_b2 = st.columns(2)
-                with mc_b1:
-                    m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş")
-                with mc_b2:
-                    m_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...")
-                mc_mt, mc_kg = st.columns(2)
-                with mc_mt:
-                    m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f")
-                with mc_kg:
-                    m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f")
-                mc_raf, mc_not = st.columns([1, 2])
-                with mc_raf:
-                    m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...")
-                with mc_not:
-                    m_konum_notu = st.text_input("🪵 Palet / Konum Notu (Rafta değilse)", placeholder="Örn: Palet 2 üzeri, Giriş sağ palet...")
+        yeni_kalite_mi = False
+        kesin_kalite_adi = ""
+        if secilen_kalite_ham and str(secilen_kalite_ham).strip():
+            ham_k_temiz = " ".join(str(secilen_kalite_ham).strip().split())
+            norm_k = _metin_norm(ham_k_temiz)
+            if norm_k in mevcut_kalite_norm_map:
+                kesin_kalite_adi = mevcut_kalite_norm_map[norm_k]
+            else:
+                kesin_kalite_adi = ham_k_temiz
+                yeni_kalite_mi = True
 
-                manuel_mukerrer_onay = st.checkbox(
-                    "Aynı barkod sistemde varsa bile yeni top olarak ekle",
-                    value=False,
-                )
-                form_gonderildi = st.form_submit_button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True)
+        # Seçilen kaliteye ait mevcut renkleri hazırla
+        kalite_renk_secenekleri = []
+        mevcut_renk_etiket_map = {}
+        if kesin_kalite_adi and not yeni_kalite_mi and not k_df_hazir.empty:
+            alt_renk_df = k_df_hazir[
+                (k_df_hazir["kalite_norm"] == _metin_norm(kesin_kalite_adi))
+                & (~k_df_hazir["renk_no"].str.startswith("KRT-"))
+                & (k_df_hazir["renk_no"] != "")
+            ].copy()
+            alt_renk_df["_sira"] = alt_renk_df["renk_no"].map(_tr_alfabetik_anahtar)
+            alt_renk_df = alt_renk_df.sort_values("_sira")
+            for _, rr in alt_renk_df.iterrows():
+                r_no = rr["renk_no"]
+                r_ad = rr["renk_adi"]
+                etiket = f"{r_no} | {r_ad}" if r_ad else r_no
+                if etiket not in mevcut_renk_etiket_map:
+                    kalite_renk_secenekleri.append(etiket)
+                    mevcut_renk_etiket_map[etiket] = (r_no, r_ad)
 
-            if form_gonderildi:
-                temiz_m_barkod_on = barkod_temizle(m_barkod)
-                mevcut_barkodlar_on = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
-                manuel_mukerrer_var = bool(temiz_m_barkod_on and temiz_m_barkod_on in mevcut_barkodlar_on)
+        with kr_c2:
+            secilen_renk_ham = st.selectbox(
+                "2. Renk No / Renk Adı *",
+                options=kalite_renk_secenekleri,
+                index=None,
+                accept_new_options=True,
+                placeholder="Renk seçin veya yeni yazın (Örn: 8895 Siyah)...",
+                key=f"manuel_renk_kutusu_{sayac_m}_{_metin_norm(kesin_kalite_adi)}",
+            )
 
-                if not m_kartela:
-                    st.error("⚠️ Lütfen önce 'Kalite & Renk Seç' kutusundan kumaş ve renk seçin!")
-                elif m_mt <= 0:
-                    st.error("⚠️ Metre 0'dan büyük olmalı.")
-                elif manuel_mukerrer_var and not manuel_mukerrer_onay:
-                    st.warning(f"⚠️ **{temiz_m_barkod_on}** barkodlu top sistemde zaten kayıtlı. Eklemek için onay kutusunu işaretleyip tekrar basın.")
+        yeni_renk_mi = False
+        kesin_renk_no = ""
+        kesin_renk_adi = ""
+        if secilen_renk_ham and str(secilen_renk_ham).strip():
+            ham_r_temiz = str(secilen_renk_ham).strip()
+            if ham_r_temiz in mevcut_renk_etiket_map:
+                kesin_renk_no, kesin_renk_adi = mevcut_renk_etiket_map[ham_r_temiz]
+            else:
+                kesin_renk_no, kesin_renk_adi = _yeni_renk_ayristir(ham_r_temiz)
+                # Aynı renk_no kartelada başka isimle varsa kontrol et
+                if not k_df_hazir.empty and kesin_renk_no:
+                    eslesen_r = k_df_hazir[
+                        (k_df_hazir["kalite_norm"] == _metin_norm(kesin_kalite_adi))
+                        & (k_df_hazir["renk_no"].apply(_metin_norm) == _metin_norm(kesin_renk_no))
+                    ]
+                    if not eslesen_r.empty:
+                        kesin_renk_no = str(eslesen_r.iloc[0]["renk_no"]).strip()
+                        kesin_renk_adi = str(eslesen_r.iloc[0]["renk_adi"]).strip()
+                    else:
+                        yeni_renk_mi = True
                 else:
+                    yeni_renk_mi = True
+
+        # Yeni kalite / renk eklenecekse kullanıcıya net rozet göster
+        if yeni_kalite_mi or yeni_renk_mi:
+            eklenecek_bilgiler = []
+            if yeni_kalite_mi and kesin_kalite_adi:
+                eklenecek_bilgiler.append(f"➕ **{kesin_kalite_adi}** yeni kalite olarak eklenecek")
+            if yeni_renk_mi and kesin_renk_no:
+                renk_etiket_goster = f"{kesin_renk_no} ({kesin_renk_adi})" if kesin_renk_adi else kesin_renk_no
+                eklenecek_bilgiler.append(f"➕ **{renk_etiket_goster}** yeni renk olarak eklenecek")
+            if eklenecek_bilgiler:
+                st.info("  •  ".join(eklenecek_bilgiler))
+
+        with st.form(key=f"form_manuel_top_ekle_{sayac_m}", clear_on_submit=False):
+            mc_b1, mc_b2 = st.columns(2)
+            with mc_b1:
+                m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş")
+            with mc_b2:
+                m_barkod = st.text_input("Barkod No (Varsa)", placeholder="Okutun veya yazın...")
+            mc_mt, mc_kg = st.columns(2)
+            with mc_mt:
+                m_mt = st.number_input("Metre (mt)", min_value=0.0, step=0.5, format="%.2f")
+            with mc_kg:
+                m_kg = st.number_input("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f")
+            mc_raf, mc_not = st.columns([1, 2])
+            with mc_raf:
+                m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...")
+            with mc_not:
+                m_konum_notu = st.text_input("🪵 Palet / Konum Notu (Rafta değilse)", placeholder="Örn: Palet 2 üzeri, Giriş sağ palet...")
+
+            manuel_mukerrer_onay = st.checkbox(
+                "Aynı barkod sistemde varsa bile yeni top olarak ekle",
+                value=False,
+            )
+            form_gonderildi = st.form_submit_button("✅ Topu Stoğa Ekle", type="primary", use_container_width=True)
+
+        if form_gonderildi:
+            temiz_m_barkod_on = barkod_temizle(m_barkod)
+            mevcut_barkodlar_on = set(df_toplar["barkod"].apply(barkod_temizle).tolist()) if (not df_toplar.empty and "barkod" in df_toplar.columns) else set()
+            manuel_mukerrer_var = bool(temiz_m_barkod_on and temiz_m_barkod_on in mevcut_barkodlar_on)
+
+            if not kesin_kalite_adi:
+                st.error("⚠️ Lütfen önce '1. Kumaş Kalitesi' kutusundan kalite seçin veya yeni kalite adını yazın!")
+            elif not kesin_renk_no:
+                st.error("⚠️ Lütfen '2. Renk No / Renk Adı' kutusundan renk seçin veya yeni renk yazın!")
+            elif m_mt <= 0:
+                st.error("⚠️ Metre 0'dan büyük olmalı.")
+            elif manuel_mukerrer_var and not manuel_mukerrer_onay:
+                st.warning(f"⚠️ **{temiz_m_barkod_on}** barkodlu top sistemde zaten kayıtlı. Eklemek için onay kutusunu işaretleyip tekrar basın.")
+            else:
+                with st.spinner("Top stoğa kaydediliyor..."):
+                    kartela_ek_not = ""
+                    if yeni_kalite_mi or yeni_renk_mi:
+                        _kartela_yeni_kayit_ekle(
+                            df_kartela,
+                            kesin_kalite_adi,
+                            kesin_renk_no,
+                            kesin_renk_adi,
+                            aktif_kullanici,
+                        )
+                        kartela_ek_not = " (🆕 Kartelaya da eklendi)"
+
                     toplar_baslik_kontrol()
-                    sec_r = m_kartela.split(" | ")[0].strip()
                     yeni_id = int(pd.to_numeric(df_toplar["id"]).max()) + 1 if not df_toplar.empty else 1
                     ws_toplar.append_row([
-                        yeni_id, sec_r, m_boyahane.strip(), "-",
+                        yeni_id, kesin_renk_no, m_boyahane.strip(), "-",
                         tr_sayi_yaz(m_mt), tr_sayi_yaz(m_kg), "Depoda",
                         temiz_m_barkod_on, aktif_kullanici, simdi_damga(),
                         m_raf.strip(), m_konum_notu.strip()
                     ], value_input_option="USER_ENTERED")
-                    st.session_state["manuel_k_sayac"] += 1
-                    onbellegi_temizle()
-                    st.session_state["basari_mesaji"] = f"✅ **{m_kartela}** ({m_mt:.2f} mt) **{aktif_kullanici}** tarafından stoğa eklendi!"
-                    st.rerun()
+
+                st.session_state["manuel_k_sayac"] += 1
+                onbellegi_temizle()
+                renk_gosterim = f"{kesin_renk_no} {kesin_renk_adi}".strip()
+                st.session_state["basari_mesaji"] = f"✅ **{kesin_kalite_adi} — {renk_gosterim}** ({m_mt:.2f} mt) **{aktif_kullanici}** tarafından stoğa eklendi!{kartela_ek_not}"
+                st.rerun()
 
     # -----------------------------------------------------------------------
     # 3. SEKME: KARTELA / NUMUNE / FİRE METRE DÜŞÜMÜ
