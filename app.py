@@ -188,9 +188,14 @@ with st.sidebar:
     aktif_sekme = st.radio("Sayfalar", SEKMELER, label_visibility="collapsed", key="aktif_sekme", on_change=sekme_degisti_otomatik_kapat)
     st.markdown("---")
     if not df_toplar.empty:
-        dep_sayac = df_toplar[df_toplar["durum"] == "Depoda"]
+        dep_sayac = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"]
         dep_mt_ozet = float(dep_sayac["metre"].apply(sayi_temizle).sum()) if not dep_sayac.empty else 0.0
         st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
+
+        hatali_sayac = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Hatalı"]
+        if not hatali_sayac.empty:
+            hatali_mt_ozet = float(hatali_sayac["metre"].apply(sayi_temizle).sum())
+            st.caption(f"⚠️ **Hatalı Havuz:** {len(hatali_sayac)} Top  |  {hatali_mt_ozet:,.2f} mt")
     if not df_katalog_giris.empty:
         onayli_sayisi = sum(1 for x in df_katalog_giris["kayitli_cari_durumu"].astype(str) if x.startswith("✅"))
         st.caption(f"👁️ **Katalog Girişi:** {onayli_sayisi} onaylı / {len(df_katalog_giris)} toplam")
@@ -293,7 +298,7 @@ if ADMIN_MI and aktif_sekme == "📈 Yönetim Özeti":
 elif aktif_sekme == "📸 Boyahane Fişi Yükle":
     render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI, aktif_sekme)
 elif aktif_sekme == "📦 Stok Yönetimi":
-    render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, AKTIF_KULLANICI, ADMIN_MI)
+    render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, AKTIF_KULLANICI, ADMIN_MI, df_sevkiyat=df_sevkiyat)
 elif aktif_sekme == "🚚 Sevkiyat Yap":
     render_sevkiyat(df_kartela, df_toplar, df_sevkiyat, df_musteriler, AKTIF_KULLANICI, aktif_sekme)
 elif aktif_sekme == "📄 Çeki Listesi":
