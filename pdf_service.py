@@ -1,15 +1,20 @@
 import streamlit as st
 import streamlit.components.v1 as components
 from fpdf import FPDF
+from PIL import Image, ImageDraw, ImageFont
+import io
 import pandas as pd
 import os
 import base64
 import urllib.request
+from datetime import datetime
 from utils import sayi_temizle, tr_kucuk, telefon_whatsapp_formatla
 
 
 def sabit_logo_yol_getir():
     adaylar = [
+        "logo_hd.png", "logo_hd.jpg", "logo_hd.jpeg",
+        "LOGO_HD.png", "LOGO_HD.jpg",
         "logo.png", "logo.jpg", "logo.jpeg",
         "LOGO.png", "LOGO.jpg", "LOGO.jpeg",
         "haccar_logo.png", "haccar_logo.jpg",
@@ -87,7 +92,6 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
     sayfa_w = 210 if is_a4 else 148
     icerik_w = sayfa_w - (margin_x * 2)
 
-    # Üst Başlık & Logo
     ust_y = 11 if is_a4 else 8
     if logo_path and os.path.exists(logo_path):
         logo_w = 34 if is_a4 else 26
@@ -104,7 +108,6 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
     pdf.set_font(font_adi, "", 9.5 if is_a4 else 8)
     pdf.cell(icerik_w - (baslik_x - margin_x), 5, tr_temizle("SEVKİYAT ÇEKİ LİSTESİ"), ln=True, align="L")
 
-    # Sağ Üst Fiş & Tarih Kutusu
     pdf.set_xy(margin_x, ust_y + (15 if is_a4 else 12))
     pdf.set_draw_color(180, 180, 180)
     pdf.set_line_width(0.3)
@@ -117,7 +120,6 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
     pdf.cell(icerik_w * 0.35, 5.5, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
     pdf.ln(2)
 
-    # Tablo Kolon Genişlikleri
     has_barkod = "Barkod" in ceki_df.columns
     if has_barkod:
         oranlar = [0.07, 0.16, 0.28, 0.12, 0.17, 0.10, 0.10]
@@ -185,7 +187,6 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
             pdf.cell(col_widths[i], row_h, tr_temizle(h_val), border=1, align=align, fill=fill_row)
         pdf.ln()
 
-    # Genel Toplam Satırı
     pdf.set_x(margin_x)
     pdf.set_fill_color(226, 232, 240)
     pdf.set_font(font_adi, "B", 8.8 if is_a4 else 7.5)
@@ -195,7 +196,6 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
     pdf.cell(col_widths[-1], row_h + 1, f"{toplam_kg:.2f}", border=1, align="R", fill=True)
     pdf.ln(row_h + 4)
 
-    # Kumaş Kalite Bazlı Özet
     if "Kalite Adı" in ceki_df.columns and not ceki_df.empty:
         pdf.set_x(margin_x)
         pdf.set_font(font_adi, "B", 8.5 if is_a4 else 7.2)
@@ -278,6 +278,113 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
     pdf.cell(kutu_w, 9.5, tr_temizle(f"TOPLAM: {int(top_sayisi)} TOP"), border=1, align="C")
 
     return bytes(pdf.output())
+
+
+def stok_katalog_gorseli_olustur(hazir_stok_ozet_df):
+    font_path = font_hazirla()
+    font_bold_path = font_bold_hazirla()
+
+    def yukle_font(boyut, kalin=False):
+        yol = (font_bold_path if kalin else font_path) or font_path
+        if yol and os.path.exists(yol):
+            try:
+                return ImageFont.truetype(yol, boyut)
+            except Exception:
+                pass
+        return ImageFont.load_default()
+
+    f_baslik = yukle_font(34, kalin=True)
+    f_alt_baslik = yukle_font(20, kalin=False)
+    f_kalite = yukle_font(24, kalin=True)
+    f_kolon = yukle_font(18, kalin=True)
+    f_satir = yukle_font(19, kalin=False)
+    f_satir_bold = yukle_font(19, kalin=True)
+    f_ozet = yukle_font(21, kalin=True)
+
+    df = hazir_stok_ozet_df.copy()
+    df["kalite_ad"] = df["kalite_ad"].fillna("Diğer Kumaşlar").astype(str)
+    df["renk_no"] = df["renk_no"].fillna("-").astype(str)
+    df["renk_adi"] = df["renk_adi"].fillna("").astype(str)
+
+    kalite_gruplari = list(df.groupby("kalite_ad", sort=False))
+    toplam_satir = len(df)
+    toplam_grup = len(kalite_gruplari)
+
+    genislik = 1080
+    yukseklik = max(560, 260 + (toplam_grup * 96) + (toplam_satir * 46) + 120)
+
+    img = Image.new("RGB", (genislik, yukseklik), color=(248, 250, 252))
+    draw = ImageDraw.Draw(img)
+
+    # Üst Lacivert Bant
+    draw.rectangle([(0, 0), (genislik, 155)], fill=(15, 23, 42))
+    logo_path = sabit_logo_yol_getir()
+    sol_x = 44
+    if logo_path and os.path.exists(logo_path):
+        try:
+            logo = Image.open(logo_path).convert("RGBA")
+            oran = 95 / float(logo.height)
+            yeni_w = int(logo.width * oran)
+            logo = logo.resize((yeni_w, 95))
+            img.paste(logo, (44, 30), logo)
+            sol_x = 44 + yeni_w + 24
+        except Exception:
+            pass
+
+    tarih_bugun = datetime.now().strftime("%d.%m.%Y")
+    draw.text((sol_x, 36), "HACCAR TEKSTİL — HAZIR STOK LİSTESİ", fill=(255, 255, 255), font=f_baslik)
+    draw.text((sol_x, 86), f"Güncel Depo Durumu  |  Tarih: {tarih_bugun}", fill=(148, 163, 184), font=f_alt_baslik)
+
+    y = 185
+    pad_x = 44
+    kutu_w = genislik - (pad_x * 2)
+
+    for kal_ad, grp in kalite_gruplari:
+        grp_top = int(grp["Top"].sum())
+        grp_mt = float(grp["Metre"].sum())
+
+        # Kalite Başlık Şeridi
+        draw.rounded_rectangle([(pad_x, y), (pad_x + kutu_w, y + 48)], radius=8, fill=(30, 41, 59))
+        draw.text((pad_x + 18, y + 10), f"🧵 {kal_ad.upper()}", fill=(255, 255, 255), font=f_kalite)
+        ozet_sag = f"{grp_top} Top  |  {grp_mt:,.2f} mt"
+        draw.text((pad_x + kutu_w - 310, y + 12), ozet_sag, fill=(125, 211, 252), font=f_kolon)
+        y += 54
+
+        # Alt Kolon Başlığı
+        draw.rectangle([(pad_x, y), (pad_x + kutu_w, y + 36)], fill=(226, 232, 240))
+        draw.text((pad_x + 18, y + 7), "Renk Kodu", fill=(51, 65, 85), font=f_kolon)
+        draw.text((pad_x + 210, y + 7), "Renk Adı", fill=(51, 65, 85), font=f_kolon)
+        draw.text((pad_x + 630, y + 7), "Top", fill=(51, 65, 85), font=f_kolon)
+        draw.text((pad_x + 760, y + 7), "Hazır Metre", fill=(51, 65, 85), font=f_kolon)
+        y += 38
+
+        for idx, (_, r) in enumerate(grp.iterrows()):
+            bg = (255, 255, 255) if idx % 2 == 0 else (241, 245, 249)
+            draw.rectangle([(pad_x, y), (pad_x + kutu_w, y + 42)], fill=bg, outline=(226, 232, 240))
+            draw.text((pad_x + 18, y + 9), str(r["renk_no"]), fill=(15, 23, 42), font=f_satir_bold)
+            draw.text((pad_x + 210, y + 9), str(r["renk_adi"])[:28], fill=(51, 65, 85), font=f_satir)
+            draw.text((pad_x + 630, y + 9), f"{int(r['Top'])} Top", fill=(15, 23, 42), font=f_satir)
+            draw.text((pad_x + 760, y + 9), f"{float(r['Metre']):,.2f} mt", fill=(15, 118, 110), font=f_satir_bold)
+            y += 42
+
+        y += 18
+
+    # Alt Genel Toplam Bandı
+    genel_top = int(df["Top"].sum())
+    genel_mt = float(df["Metre"].sum())
+    draw.rounded_rectangle([(pad_x, y + 6), (pad_x + kutu_w, y + 64)], radius=10, fill=(15, 118, 110))
+    draw.text(
+        (pad_x + 24, y + 20),
+        f"GENEL TOPLAM HAZIR STOK:   {genel_top} TOP   |   {genel_mt:,.2f} METRE",
+        fill=(255, 255, 255),
+        font=f_ozet,
+    )
+
+    son_yukseklik = y + 92
+    img_kirpilmis = img.crop((0, 0, genislik, son_yukseklik))
+    buf = io.BytesIO()
+    img_kirpilmis.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, benzersiz_key):
@@ -393,6 +500,54 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, but
         a.click();
 
         const hedef = "{wa_url}" + encodeURIComponent("{mesaj_enc}");
+        window.open(hedef, "_blank");
+      }};
+    </script>
+    """
+    components.html(html_kod, height=46)
+
+
+def whatsapp_gorsel_gonder_butonu_ciz(png_bytes, dosya_adi, buton_etiketi, benzersiz_key):
+    b64 = base64.b64encode(png_bytes).decode("utf-8")
+    mesaj = "Haccar Tekstil güncel hazır stok listemiz ektedir."
+    mesaj_enc = mesaj.replace('"', '\\"')
+
+    html_kod = f"""
+    <div style="margin:0; padding:0;">
+      <button id="btn_{benzersiz_key}" style="
+        width: 100%; height: 44px; background-color: #16a34a; color: #ffffff;
+        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
+        cursor: pointer; font-family: sans-serif;">
+        {buton_etiketi}
+      </button>
+    </div>
+    <script>
+      document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
+        const byteChars = atob("{b64}");
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {{
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }}
+        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "image/png" }});
+        const file = new File([blob], "{dosya_adi}", {{ type: "image/png" }});
+
+        if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+          try {{
+            await navigator.share({{
+              files: [file],
+              title: "{dosya_adi}",
+              text: "{mesaj_enc}"
+            }});
+            return;
+          }} catch (err) {{}}
+        }}
+
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "{dosya_adi}";
+        a.click();
+
+        const hedef = "https://wa.me/?text=" + encodeURIComponent("{mesaj_enc}");
         window.open(hedef, "_blank");
       }};
     </script>
