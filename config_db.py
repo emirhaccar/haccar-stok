@@ -37,7 +37,7 @@ SEVKIYAT_KOLONLARI = [
 MUSTERI_KOLONLARI = [
     "firma_adi", "telefon", "eposta", "adres",
     "il", "ilce", "vergi_dairesi", "vergi_no",
-    "portal_sifre", "portal_durum", "not",
+    "portal_sifre", "portal_durum", "izinli_kaliteler", "not",
 ]
 KULLANICI_KOLONLARI = ["kullanici_adi", "sifre", "rol", "durum"]
 KATALOG_GIRIS_KOLONLARI = ["giris_id", "tarih_saat", "firma_adi", "telefon", "kayitli_cari_durumu"]
@@ -241,7 +241,6 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
 
     yuksek_bytes = _gorsel_yuksek_kalite_hazirla(img_bytes, max_kenar=2200, kalite=90)
 
-    # 1) Varsa Google Drive klasörüne orijinal yüksek çözünürlükte dene
     drive_folder_id = _secrets_den_deger_bul([
         "GOOGLE_DRIVE_FOLDER_ID", "DRIVE_FOLDER_ID", "FOLDER_ID"
     ])
@@ -259,7 +258,6 @@ def kartela_gorseli_drive_yukle(img_bytes, etiket_adi):
         except Exception:
             pass
 
-    # 2) Drive yoksa/kota hatası varsa yüksek çözünürlüğü bozmadan 'kartela_gorseller' sayfasına parça parça kaydet
     b64_str = base64.b64encode(yuksek_bytes).decode("utf-8")
     data_uri = f"data:image/jpeg;base64,{b64_str}"
     if len(data_uri) <= 45000:
@@ -459,6 +457,7 @@ def yeni_musteri_sisteme_kaydet(df_musteriler, firma_adi, detay_sozluk=None, ekl
         metin_hucre_temizle(d.get("vergi_no", "")),
         metin_hucre_temizle(d.get("portal_sifre", "")),
         metin_hucre_temizle(d.get("portal_durum", "")),
+        metin_hucre_temizle(d.get("izinli_kaliteler", "")),
         not_metni,
     ]
     ws_musteriler.append_row(satir, value_input_option="USER_ENTERED")
