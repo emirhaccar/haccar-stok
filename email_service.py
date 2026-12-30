@@ -1,6 +1,7 @@
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 import streamlit as st
 
 
@@ -24,20 +25,39 @@ def _smtp_ile_gonder(server_host, port, user, password, msg):
     p = int(port)
     if p == 465:
         with smtplib.SMTP_SSL(server_host, 465, context=context, timeout=20) as server:
-            server.ehlo("haccartekstil.com")
+            server.ehlo()
             server.login(user, password)
             server.send_message(msg)
     else:
         with smtplib.SMTP(server_host, p, timeout=20) as server:
-            server.ehlo("haccartekstil.com")
+            server.ehlo()
             if server.has_extn("STARTTLS"):
                 try:
                     server.starttls(context=context)
-                    server.ehlo("haccartekstil.com")
+                    server.ehlo()
                 except Exception:
                     pass
             server.login(user, password)
             server.send_message(msg)
+
+
+def _tek_mail_olustur(smtp_user, alici_eposta, konu, govde, pdf_bytes, dosya_adi):
+    domain = smtp_user.split("@", 1)[1].strip() if "@" in smtp_user else "haccartekstil.com"
+    msg = EmailMessage()
+    msg["Subject"] = konu
+    msg["From"] = f"Haccar Tekstil Sevkiyat <{smtp_user}>"
+    msg["Reply-To"] = smtp_user
+    msg["To"] = alici_eposta
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=domain)
+    msg.set_content(govde)
+    msg.add_attachment(
+        pdf_bytes,
+        maintype="application",
+        subtype="pdf",
+        filename=dosya_adi,
+    )
+    return msg
 
 
 def ceki_listesi_otomatik_mail_gonder(
@@ -67,13 +87,14 @@ def ceki_listesi_otomatik_mail_gonder(
         smtp_server = f"mail.{domain}"
 
     alicilar = []
-    m_temiz = str(musteri_eposta or "").strip()
+    m_temiz = str(musteri_eposta or "").strip().lower()
     if m_temiz and "@" in m_temiz:
         alicilar.append(m_temiz)
 
     if not sadece_musteri:
-        if muhasebe_mail and "@" in muhasebe_mail and muhasebe_mail.lower() != m_temiz.lower():
-            alicilar.append(muhasebe_mail)
+        muh_temiz = str(muhasebe_mail or "").strip().lower()
+        if muh_temiz and "@" in muh_temiz and muh_temiz != m_temiz:
+            alicilar.append(muh_temiz)
 
     if not alicilar:
         return False, "Müşterinin geçerli bir e-posta adresi bulunamadı."
@@ -94,26 +115,31 @@ def ceki_listesi_otomatik_mail_gonder(
         f"Haccar Tekstil San. Tic. Ltd. Şti."
     )
 
-    msg = EmailMessage()
-    msg["Subject"] = f"Haccar Tekstil — Çeki Listesi (Fiş #{fis_no} | {firma_adi})"
-    msg["From"] = f"Haccar Tekstil Sevkiyat <{smtp_user}>"
-    msg["To"] = ", ".join(alicilar)
-    msg.set_content(govde)
-    msg.add_attachment(
-        pdf_bytes,
-        maintype="application",
-        subtype="pdf",
-        filename=dosya_adi,
-    )
-
+    konu = f"Haccar Tekstil — Çeki Listesi (Fiş #{fis_no} | {firma_adi})"
     denenecek_portlar = [smtp_port, 465 if smtp_port == 587 else 587]
-    son_hata = ""
 
-    for p in denenecek_portlar:
-        try:
-            _smtp_ile_gonder(smtp_server, p, smtp_user, smtp_pass, msg)
-            return True, f"E-posta gönderildi: {', '.join(alicilar)}"
-        except Exception as e:
-            son_hata = f"{smtp_server}:{p} -> {e}"
+    gonderilenler = []
+    hatalar = []
 
-    return False, f"Mail gönderim hatası ({son_hata})"
+    for alici in alicilar:
+        msg = _tek_mail_olustur(smtp_user, alici, konu, govde, pdf_bytes, dosya_adi)
+        gonderildi = False
+        son_hata = ""
+        for p in denenecek_portlar:
+            try:
+                _smtp_ile_gonder(smtp_server, p, smtp_user, smtp_pass, msg)
+                gonderildi = True
+                break
+            except Exception as e:
+                son_hata = f"{smtp_server}:{p} -> {e}"
+        if gonderildi:
+            gonderilenler.append(alici)
+        else:
+            hatalar.append(f"{alici} ({son_hata})")
+
+    if gonderilenler and not hatalar:
+        return True, f"E-posta gönderildi: {', '.join(gonderilenler)}"
+    elif gonderilenler and hatalar:
+        return True, f"Gönderildi: {', '.join(gonderilenler)} | Gönderilemedi: {', '.join(hatalar)}"
+    else:
+        return False, f"Mail gönderim hatası: {' | '.join(hatalar)}"
