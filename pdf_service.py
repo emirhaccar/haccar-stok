@@ -5,6 +5,7 @@ from PIL import Image, ImageDraw, ImageFont
 import io
 import pandas as pd
 import os
+import sys
 import base64
 import urllib.request
 from datetime import datetime
@@ -26,48 +27,91 @@ def sabit_logo_yol_getir():
     return None
 
 
-def font_hazirla():
-    adaylar = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-        "DejaVuSans.ttf",
-        "/tmp/DejaVuSans.ttf",
+def _yerel_paket_font_bul(kalin=False):
+    hedef_isimler = (
+        ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf", "NotoSans-Bold.ttf"]
+        if kalin
+        else ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "FreeSans.ttf", "NotoSans-Regular.ttf"]
+    )
+    arama_kokleri = [
+        ".",
+        "assets",
+        "fonts",
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        os.path.dirname(sys.executable),
     ]
-    for p in adaylar:
-        if os.path.exists(p) and os.path.getsize(p) > 10000:
-            return p
-    try:
-        hedef = "/tmp/DejaVuSans.ttf"
-        url = "https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/master/ttf/DejaVuSans.ttf"
-        urllib.request.urlretrieve(url, hedef)
-        if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
-            return hedef
-    except Exception:
-        pass
+    for p in sys.path:
+        if p and os.path.isdir(p):
+            arama_kokleri.append(p)
+
+    for kok in arama_kokleri:
+        if not os.path.exists(kok):
+            continue
+        for isim in hedef_isimler:
+            aday = os.path.join(kok, isim)
+            if os.path.isfile(aday) and os.path.getsize(aday) > 10000:
+                return aday
+        if "site-packages" in kok or "/usr/share/fonts" in kok:
+            for root, _, files in os.walk(kok):
+                for isim in hedef_isimler:
+                    if isim in files:
+                        tam = os.path.join(root, isim)
+                        if os.path.getsize(tam) > 10000:
+                            return tam
+    return None
+
+
+def font_hazirla():
+    yerel = _yerel_paket_font_bul(kalin=False)
+    if yerel:
+        return yerel
+
+    hedef = "/tmp/NotoSans-Regular.ttf"
+    if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
+        return hedef
+
+    urller = [
+        "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSans/NotoSans-Regular.ttf",
+        "https://cdn.jsdelivr.net/gh/googlefonts/noto-fonts@main/hinted/ttf/NotoSans/NotoSans-Regular.ttf",
+        "https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/fonts/Roboto/Roboto-Regular.ttf",
+    ]
+    for url in urller:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp, open(hedef, "wb") as out:
+                out.write(resp.read())
+            if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
+                return hedef
+        except Exception:
+            continue
     return None
 
 
 def font_bold_hazirla():
-    adaylar = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-        "DejaVuSans-Bold.ttf",
-        "/tmp/DejaVuSans-Bold.ttf",
+    yerel = _yerel_paket_font_bul(kalin=True)
+    if yerel:
+        return yerel
+
+    hedef = "/tmp/NotoSans-Bold.ttf"
+    if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
+        return hedef
+
+    urller = [
+        "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSans/NotoSans-Bold.ttf",
+        "https://cdn.jsdelivr.net/gh/googlefonts/noto-fonts@main/hinted/ttf/NotoSans/NotoSans-Bold.ttf",
+        "https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/fonts/Roboto/Roboto-Medium.ttf",
     ]
-    for p in adaylar:
-        if os.path.exists(p) and os.path.getsize(p) > 10000:
-            return p
-    try:
-        hedef = "/tmp/DejaVuSans-Bold.ttf"
-        url = "https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/master/ttf/DejaVuSans-Bold.ttf"
-        urllib.request.urlretrieve(url, hedef)
-        if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
-            return hedef
-    except Exception:
-        pass
-    return None
+    for url in urller:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp, open(hedef, "wb") as out:
+                out.write(resp.read())
+            if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
+                return hedef
+        except Exception:
+            continue
+    return font_hazirla()
 
 
 def _latin1_guvenli_metin(metin):
@@ -94,9 +138,9 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
     tr_temizle = _latin1_guvenli_metin
     if font_path:
         try:
-            pdf.add_font("DejaVu", "", font_path)
-            pdf.add_font("DejaVu", "B", font_bold_path or font_path)
-            font_adi = "DejaVu"
+            pdf.add_font("TrFont", "", font_path)
+            pdf.add_font("TrFont", "B", font_bold_path or font_path)
+            font_adi = "TrFont"
             tr_temizle = lambda s: str(s or "")
         except Exception:
             font_adi = "Helvetica"
@@ -223,7 +267,7 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
             pdf.cell(
                 icerik_w,
                 4.5,
-                tr_temizle(f"- {kal}: {len(grp)} Top | {grp['_mt'].sum():.2f} mt | {grp['_kg'].sum():.2f} kg"),
+                tr_temizle(f"• {kal}: {len(grp)} Top | {grp['_mt'].sum():.2f} mt | {grp['_kg'].sum():.2f} kg"),
                 ln=True,
             )
 
@@ -244,9 +288,9 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
     tr_temizle = _latin1_guvenli_metin
     if font_path:
         try:
-            pdf.add_font("DejaVu", "", font_path)
-            pdf.add_font("DejaVu", "B", font_bold_path or font_path)
-            font_adi = "DejaVu"
+            pdf.add_font("TrFont", "", font_path)
+            pdf.add_font("TrFont", "B", font_bold_path or font_path)
+            font_adi = "TrFont"
             tr_temizle = lambda s: str(s or "")
         except Exception:
             font_adi = "Helvetica"
