@@ -1,3 +1,221 @@
+import streamlit as st
+import streamlit.components.v1 as components
+from fpdf import FPDF
+import pandas as pd
+import os
+import base64
+import urllib.request
+from utils import sayi_temizle, tr_kucuk, telefon_whatsapp_formatla
+
+
+def sabit_logo_yol_getir():
+    adaylar = [
+        "logo.png", "logo.jpg", "logo.jpeg",
+        "LOGO.png", "LOGO.jpg", "LOGO.jpeg",
+        "haccar_logo.png", "haccar_logo.jpg",
+        "assets/logo.png", "assets/logo.jpg",
+    ]
+    for p in adaylar:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def font_hazirla():
+    adaylar = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "DejaVuSans.ttf",
+    ]
+    for p in adaylar:
+        if os.path.exists(p):
+            return p
+    try:
+        hedef = "/tmp/DejaVuSans.ttf"
+        if not os.path.exists(hedef):
+            url = "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans.ttf"
+            urllib.request.urlretrieve(url, hedef)
+        if os.path.exists(hedef):
+            return hedef
+    except Exception:
+        pass
+    return None
+
+
+def font_bold_hazirla():
+    adaylar = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "DejaVuSans-Bold.ttf",
+    ]
+    for p in adaylar:
+        if os.path.exists(p):
+            return p
+    try:
+        hedef = "/tmp/DejaVuSans-Bold.ttf"
+        if not os.path.exists(hedef):
+            url = "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans-Bold.ttf"
+            urllib.request.urlretrieve(url, hedef)
+        if os.path.exists(hedef):
+            return hedef
+    except Exception:
+        pass
+    return None
+
+
+def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
+    font_path = font_hazirla()
+    font_bold_path = font_bold_hazirla()
+    logo_path = sabit_logo_yol_getir()
+
+    is_a4 = str(format_tipi).upper() == "A4"
+    pdf = FPDF(orientation="P", unit="mm", format="A4" if is_a4 else "A5")
+    pdf.set_auto_page_break(auto=True, margin=12 if is_a4 else 10)
+    pdf.add_page()
+
+    if font_path:
+        pdf.add_font("DejaVu", "", font_path)
+        pdf.add_font("DejaVu", "B", font_bold_path or font_path)
+        font_adi = "DejaVu"
+        tr_temizle = lambda s: str(s)
+    else:
+        font_adi = "Helvetica"
+        tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+        tr_temizle = lambda s: str(s).translate(tr_map)
+
+    margin_x = 12 if is_a4 else 9
+    sayfa_w = 210 if is_a4 else 148
+    icerik_w = sayfa_w - (margin_x * 2)
+
+    # Üst Başlık & Logo
+    ust_y = 11 if is_a4 else 8
+    if logo_path and os.path.exists(logo_path):
+        logo_w = 34 if is_a4 else 26
+        pdf.image(logo_path, x=margin_x, y=ust_y, w=logo_w)
+        baslik_x = margin_x + logo_w + 4
+    else:
+        baslik_x = margin_x
+
+    pdf.set_xy(baslik_x, ust_y)
+    pdf.set_font(font_adi, "B", 13 if is_a4 else 10.5)
+    pdf.cell(icerik_w - (baslik_x - margin_x), 6, tr_temizle("HACCAR TEKSTİL SAN. TİC. LTD. ŞTİ."), ln=True, align="L")
+
+    pdf.set_x(baslik_x)
+    pdf.set_font(font_adi, "", 9.5 if is_a4 else 8)
+    pdf.cell(icerik_w - (baslik_x - margin_x), 5, tr_temizle("SEVKİYAT ÇEKİ LİSTESİ"), ln=True, align="L")
+
+    # Sağ Üst Fiş & Tarih Kutusu
+    pdf.set_xy(margin_x, ust_y + (15 if is_a4 else 12))
+    pdf.set_draw_color(180, 180, 180)
+    pdf.set_line_width(0.3)
+    pdf.line(margin_x, pdf.get_y(), margin_x + icerik_w, pdf.get_y())
+    pdf.ln(3)
+
+    pdf.set_x(margin_x)
+    pdf.set_font(font_adi, "B", 10 if is_a4 else 8.5)
+    pdf.cell(icerik_w * 0.65, 5.5, tr_temizle(f"Müşteri: {str(firma_adi).strip()}"), align="L")
+    pdf.cell(icerik_w * 0.35, 5.5, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
+    pdf.ln(2)
+
+    # Tablo Kolon Genişlikleri
+    has_barkod = "Barkod" in ceki_df.columns
+    if has_barkod:
+        oranlar = [0.07, 0.16, 0.28, 0.12, 0.17, 0.10, 0.10]
+        basliklar = ["No", "Barkod", "Kalite Adı", "Renk", "Renk Adı", "Metre", "Kilo"]
+    else:
+        oranlar = [0.08, 0.34, 0.14, 0.20, 0.12, 0.12]
+        basliklar = ["No", "Kalite Adı", "Renk", "Renk Adı", "Metre", "Kilo"]
+
+    col_widths = [icerik_w * o for o in oranlar]
+    row_h = 6.2 if is_a4 else 5.2
+
+    def tablo_baslik_yaz():
+        pdf.set_x(margin_x)
+        pdf.set_fill_color(30, 41, 59)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font(font_adi, "B", 8.5 if is_a4 else 7.2)
+        for i, b in enumerate(basliklar):
+            align = "R" if b in ("Metre", "Kilo") else ("C" if b in ("No", "Renk") else "L")
+            pdf.cell(col_widths[i], row_h + 0.8, tr_temizle(b), border=1, align=align, fill=True)
+        pdf.ln()
+        pdf.set_text_color(15, 23, 42)
+
+    tablo_baslik_yaz()
+
+    toplam_mt = 0.0
+    toplam_kg = 0.0
+    pdf.set_font(font_adi, "", 8.2 if is_a4 else 7.0)
+
+    for idx, r in ceki_df.reset_index(drop=True).iterrows():
+        if pdf.get_y() > (265 if is_a4 else 185):
+            pdf.add_page()
+            tablo_baslik_yaz()
+            pdf.set_font(font_adi, "", 8.2 if is_a4 else 7.0)
+
+        mt_val = sayi_temizle(r.get("Metre (mt)", 0))
+        kg_val = sayi_temizle(r.get("Kilo (kg)", 0))
+        toplam_mt += mt_val
+        toplam_kg += kg_val
+
+        if has_barkod:
+            hucreler = [
+                str(idx + 1),
+                str(r.get("Barkod", "-"))[:16],
+                str(r.get("Kalite Adı", "-"))[:26],
+                str(r.get("Renk No", "-"))[:10],
+                str(r.get("Renk Adı", "-"))[:16],
+                f"{mt_val:.2f}",
+                f"{kg_val:.2f}",
+            ]
+        else:
+            hucreler = [
+                str(idx + 1),
+                str(r.get("Kalite Adı", "-"))[:28],
+                str(r.get("Renk No", "-"))[:12],
+                str(r.get("Renk Adı", "-"))[:18],
+                f"{mt_val:.2f}",
+                f"{kg_val:.2f}",
+            ]
+
+        pdf.set_x(margin_x)
+        fill_row = idx % 2 == 1
+        pdf.set_fill_color(248, 250, 252)
+        for i, h_val in enumerate(hucreler):
+            align = "R" if i >= len(hucreler) - 2 else ("C" if i in (0, len(hucreler) - 4) else "L")
+            pdf.cell(col_widths[i], row_h, tr_temizle(h_val), border=1, align=align, fill=fill_row)
+        pdf.ln()
+
+    # Genel Toplam Satırı
+    pdf.set_x(margin_x)
+    pdf.set_fill_color(226, 232, 240)
+    pdf.set_font(font_adi, "B", 8.8 if is_a4 else 7.5)
+    sol_toplam_w = sum(col_widths[:-2])
+    pdf.cell(sol_toplam_w, row_h + 1, tr_temizle(f"GENEL TOPLAM: {len(ceki_df)} TOP"), border=1, align="R", fill=True)
+    pdf.cell(col_widths[-2], row_h + 1, f"{toplam_mt:.2f}", border=1, align="R", fill=True)
+    pdf.cell(col_widths[-1], row_h + 1, f"{toplam_kg:.2f}", border=1, align="R", fill=True)
+    pdf.ln(row_h + 4)
+
+    # Kumaş Kalite Bazlı Özet
+    if "Kalite Adı" in ceki_df.columns and not ceki_df.empty:
+        pdf.set_x(margin_x)
+        pdf.set_font(font_adi, "B", 8.5 if is_a4 else 7.2)
+        pdf.cell(icerik_w, 5, tr_temizle("Kumaş Kalite Özeti:"), ln=True)
+        pdf.set_font(font_adi, "", 8.0 if is_a4 else 6.8)
+        ozet_df = ceki_df.copy()
+        ozet_df["_mt"] = ozet_df["Metre (mt)"].apply(sayi_temizle)
+        ozet_df["_kg"] = ozet_df["Kilo (kg)"].apply(sayi_temizle)
+        for kal, grp in ozet_df.groupby("Kalite Adı", sort=False):
+            pdf.set_x(margin_x)
+            pdf.cell(
+                icerik_w,
+                4.5,
+                tr_temizle(f"• {kal}: {len(grp)} Top | {grp['_mt'].sum():.2f} mt | {grp['_kg'].sum():.2f} kg"),
+                ln=True,
+            )
+
+    return bytes(pdf.output())
+
+
 def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayisi, telefon_ekle=False, aciklama_metni=""):
     font_path = font_hazirla()
     font_bold_path = font_bold_hazirla()
@@ -60,3 +278,123 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
     pdf.cell(kutu_w, 9.5, tr_temizle(f"TOPLAM: {int(top_sayisi)} TOP"), border=1, align="C")
 
     return bytes(pdf.output())
+
+
+def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, benzersiz_key):
+    b64 = base64.b64encode(pdf_bytes).decode("utf-8")
+    html_kod = f"""
+    <div style="margin:0; padding:0;">
+      <button id="btn_{benzersiz_key}" style="
+        width: 100%; height: 44px; background-color: #1e293b; color: #ffffff;
+        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
+        cursor: pointer; font-family: sans-serif;">
+        🖨️ PDF Önizle / Yazdır
+      </button>
+    </div>
+    <script>
+      document.getElementById("btn_{benzersiz_key}").onclick = function() {{
+        const byteChars = atob("{b64}");
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {{
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }}
+        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+        const url = URL.createObjectURL(blob);
+        const win = window.open(url, "_blank");
+        if (!win) {{
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "{dosya_adi}";
+          a.click();
+        }}
+      }};
+    </script>
+    """
+    components.html(html_kod, height=46)
+
+
+def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, buton_etiketi, benzersiz_key):
+    b64 = base64.b64encode(pdf_bytes).decode("utf-8")
+    html_kod = f"""
+    <div style="margin:0; padding:0;">
+      <button id="btn_{benzersiz_key}" style="
+        width: 100%; height: 44px; background-color: #0f766e; color: #ffffff;
+        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
+        cursor: pointer; font-family: sans-serif;">
+        {buton_etiketi}
+      </button>
+    </div>
+    <script>
+      document.getElementById("btn_{benzersiz_key}").onclick = function() {{
+        const byteChars = atob("{b64}");
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {{
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }}
+        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+        const url = URL.createObjectURL(blob);
+        const win = window.open(url, "_blank");
+        if (win) {{
+          win.onload = function() {{
+            try {{ win.print(); }} catch(e) {{}}
+          }};
+        }} else {{
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "{dosya_adi}";
+          a.click();
+        }}
+      }};
+    </script>
+    """
+    components.html(html_kod, height=46)
+
+
+def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, buton_etiketi, benzersiz_key):
+    b64 = base64.b64encode(pdf_bytes).decode("utf-8")
+    wa_tel = telefon_whatsapp_formatla(telefon)
+    mesaj = f"Sayın {firma_adi}, Haccar Tekstil sevkiyat çeki listeniz ektedir."
+    mesaj_enc = mesaj.replace('"', '\\"')
+    wa_url = f"https://wa.me/{wa_tel}?text=" if wa_tel else "https://wa.me/?text="
+
+    html_kod = f"""
+    <div style="margin:0; padding:0;">
+      <button id="btn_{benzersiz_key}" style="
+        width: 100%; height: 44px; background-color: #16a34a; color: #ffffff;
+        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
+        cursor: pointer; font-family: sans-serif;">
+        {buton_etiketi}
+      </button>
+    </div>
+    <script>
+      document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
+        const byteChars = atob("{b64}");
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {{
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }}
+        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+        const file = new File([blob], "{dosya_adi}", {{ type: "application/pdf" }});
+
+        if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+          try {{
+            await navigator.share({{
+              files: [file],
+              title: "{dosya_adi}",
+              text: "{mesaj_enc}"
+            }});
+            return;
+          }} catch (err) {{}}
+        }}
+
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "{dosya_adi}";
+        a.click();
+
+        const hedef = "{wa_url}" + encodeURIComponent("{mesaj_enc}");
+        window.open(hedef, "_blank");
+      }};
+    </script>
+    """
+    components.html(html_kod, height=46)
