@@ -447,7 +447,13 @@ def stok_katalog_gorseli_olustur(hazir_stok_ozet_df):
     return buf.getvalue()
 
 
-def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, benzersiz_key):
+def _anahtar_sec(benzersiz_key=None, key_suffix=None, varsayilan="btn_default"):
+    ham = benzersiz_key or key_suffix or varsayilan
+    return "".join(c if c.isalnum() or c == "_" else "_" for c in str(ham))
+
+
+def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, benzersiz_key=None, key_suffix=None, buton_etiketi="🖨️ PDF Önizle"):
+    anahtar = _anahtar_sec(benzersiz_key, key_suffix, "pdf_ac")
     b64 = base64.b64encode(pdf_bytes).decode("utf-8")
     html_kod = f"""
     <!DOCTYPE html>
@@ -477,9 +483,9 @@ def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, benzersiz_key):
     </style>
     </head>
     <body>
-      <button id="btn_{benzersiz_key}">🖨️ PDF Önizle</button>
+      <button id="btn_{anahtar}">{buton_etiketi}</button>
       <script>
-        document.getElementById("btn_{benzersiz_key}").onclick = function() {{
+        document.getElementById("btn_{anahtar}").onclick = function() {{
           const byteChars = atob("{b64}");
           const byteNumbers = new Array(byteChars.length);
           for (let i = 0; i < byteChars.length; i++) {{
@@ -502,7 +508,8 @@ def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, benzersiz_key):
     components.html(html_kod, height=40)
 
 
-def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, buton_etiketi, benzersiz_key):
+def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, buton_etiketi="✉️ Zarf Yazdır", benzersiz_key=None, key_suffix=None):
+    anahtar = _anahtar_sec(benzersiz_key, key_suffix, "zarf_yazdir")
     b64 = base64.b64encode(pdf_bytes).decode("utf-8")
     html_kod = f"""
     <!DOCTYPE html>
@@ -532,10 +539,10 @@ def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, buton_etiketi, benzersiz_key):
     </style>
     </head>
     <body>
-      <button id="btn_{benzersiz_key}">{buton_etiketi}</button>
-      <iframe id="print_frame_{benzersiz_key}" style="position:fixed; right:0; bottom:0; width:0; height:0; border:0; visibility:hidden;"></iframe>
+      <button id="btn_{anahtar}">{buton_etiketi}</button>
+      <iframe id="print_frame_{anahtar}" style="position:fixed; right:0; bottom:0; width:0; height:0; border:0; visibility:hidden;"></iframe>
       <script>
-        document.getElementById("btn_{benzersiz_key}").onclick = function() {{
+        document.getElementById("btn_{anahtar}").onclick = function() {{
           const byteChars = atob("{b64}");
           const byteNumbers = new Array(byteChars.length);
           for (let i = 0; i < byteChars.length; i++) {{
@@ -543,7 +550,7 @@ def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, buton_etiketi, benzersiz_key):
           }}
           const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
           const url = URL.createObjectURL(blob);
-          const iframe = document.getElementById("print_frame_{benzersiz_key}");
+          const iframe = document.getElementById("print_frame_{anahtar}");
           iframe.onload = function() {{
             setTimeout(function() {{
               try {{
@@ -563,7 +570,8 @@ def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, buton_etiketi, benzersiz_key):
     components.html(html_kod, height=40)
 
 
-def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, buton_etiketi, benzersiz_key):
+def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, buton_etiketi="📲 WhatsApp", benzersiz_key=None, key_suffix=None):
+    anahtar = _anahtar_sec(benzersiz_key, key_suffix, "wa_pdf")
     b64 = base64.b64encode(pdf_bytes).decode("utf-8")
     wa_tel = telefon_whatsapp_formatla(telefon)
     mesaj = f"Sayın {firma_adi}, Haccar Tekstil sevkiyat çeki listeniz ektedir."
@@ -598,9 +606,9 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, but
     </style>
     </head>
     <body>
-      <button id="btn_{benzersiz_key}">{buton_etiketi}</button>
+      <button id="btn_{anahtar}">{buton_etiketi}</button>
       <script>
-        document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
+        document.getElementById("btn_{anahtar}").onclick = async function() {{
           const byteChars = atob("{b64}");
           const byteNumbers = new Array(byteChars.length);
           for (let i = 0; i < byteChars.length; i++) {{
@@ -635,7 +643,8 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, but
     components.html(html_kod, height=40)
 
 
-def whatsapp_gorsel_gonder_butonu_ciz(png_bytes, dosya_adi, buton_etiketi, benzersiz_key):
+def whatsapp_gorsel_gonder_butonu_ciz(png_bytes, dosya_adi, buton_etiketi="📲 WhatsApp ile Gönder", benzersiz_key=None, key_suffix=None):
+    anahtar = _anahtar_sec(benzersiz_key, key_suffix, "wa_img")
     b64 = base64.b64encode(png_bytes).decode("utf-8")
     mesaj = "Haccar Tekstil güncel hazır stok listemiz ektedir."
     mesaj_enc = mesaj.replace('"', '\\"')
@@ -668,9 +677,9 @@ def whatsapp_gorsel_gonder_butonu_ciz(png_bytes, dosya_adi, buton_etiketi, benze
     </style>
     </head>
     <body>
-      <button id="btn_{benzersiz_key}">{buton_etiketi}</button>
+      <button id="btn_{anahtar}">{buton_etiketi}</button>
       <script>
-        document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
+        document.getElementById("btn_{anahtar}").onclick = async function() {{
           const byteChars = atob("{b64}");
           const byteNumbers = new Array(byteChars.length);
           for (let i = 0; i < byteChars.length; i++) {{
