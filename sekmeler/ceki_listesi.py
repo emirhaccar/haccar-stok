@@ -605,7 +605,12 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
         whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi_pdf, firma_adi_secili, musteri_tel_secili, "📲 WhatsApp", f"ceki_{sec_fis_no}_{secili_format}")
 
     st.markdown("#### ✉️ Nakliyeci / Ambar Zarfı")
-    ceki_ambar_adi = st.text_input("Ambar / Nakliyeci Adı (Zorunlu) *", placeholder="Örn: Bursa Anadolu Ambarı...", key=f"ceki_ambar_{sec_fis_no}")
+    zc_in1, zc_in2 = st.columns([1.2, 1])
+    with zc_in1:
+        ceki_ambar_adi = st.text_input("Ambar / Nakliyeci Adı (Zorunlu) *", placeholder="Örn: Bursa Anadolu Ambarı...", key=f"ceki_ambar_{sec_fis_no}")
+    with zc_in2:
+        ceki_zarf_aciklama = st.text_input("📝 Zarf Açıklaması (İsteğe bağlı)", placeholder="Örn: Şube teslim, İrsaliye içindedir...", key=f"ceki_zarf_aciklama_{sec_fis_no}")
+
     ceki_zarf_adres = st.text_area("Zarf Alıcı Adresi (Sağ Orta)", value=musteri_adres_secili, height=68, placeholder="Müşteri açık adresi...", key=f"ceki_zarf_adres_{sec_fis_no}")
     ceki_zarf_tel_ekle = st.checkbox("📞 Zarf üzerine telefon numarasını ekle", value=False, key=f"ceki_zarf_tel_ekle_{sec_fis_no}")
 
@@ -613,7 +618,25 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
         st.warning("⚠️ Zarf yazdırmak için **Ambar / Nakliyeci Adı** alanını doldurmanız zorunludur.")
         st.button("✉️ Zarf Yazdır (Ambar Adı Girin)", disabled=True, use_container_width=True, key=f"btn_ceki_zarf_pasif_{sec_fis_no}")
     else:
-        zarf_pdf_ceki = pdf_zarf_olustur(ceki_ambar_adi.strip(), firma_adi_secili, ceki_zarf_adres, musteri_tel_secili, int(len(ceki_df)), telefon_ekle=ceki_zarf_tel_ekle)
+        try:
+            zarf_pdf_ceki = pdf_zarf_olustur(
+                ceki_ambar_adi.strip(),
+                firma_adi_secili,
+                ceki_zarf_adres,
+                musteri_tel_secili,
+                int(len(ceki_df)),
+                telefon_ekle=ceki_zarf_tel_ekle,
+                aciklama_metni=ceki_zarf_aciklama.strip(),
+            )
+        except TypeError:
+            zarf_pdf_ceki = pdf_zarf_olustur(
+                ceki_ambar_adi.strip(),
+                firma_adi_secili,
+                ceki_zarf_adres,
+                musteri_tel_secili,
+                int(len(ceki_df)),
+                telefon_ekle=ceki_zarf_tel_ekle,
+            )
         zarf_dosya_ceki = f"Zarf_{sec_fis_no}_{guvenli_firma}.pdf"
         zarf_yazdir_butonu_ciz(zarf_pdf_ceki, zarf_dosya_ceki, "✉️ Zarf Yazdır", f"ceki_zarf_{sec_fis_no}")
 
