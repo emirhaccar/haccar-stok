@@ -1,4 +1,6 @@
+import base64
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 from datetime import datetime
 
@@ -26,7 +28,8 @@ from utils import (
     mukerrer_fis_kontrol,
 )
 from ai_ocr import fisi_yapay_zeka_ile_oku
-from pdf_service import pdf_olustur
+from pdf_service import pdf_olustur, pdf_direkt_ac_butonu_ciz
+from email_service import ceki_listesi_otomatik_mail_gonder
 from foto_yukleyici import mobil_foto_al
 
 
@@ -46,11 +49,9 @@ def _sahte_barkodlari_ayikla(toplar_listesi):
 
     sahte_mi = False
 
-    # 1) Birden fazla top varsa ve hepsine birebir aynı numara yazıldıysa (Parti/Kazan/Fiş No)
     if len(dolu_barkodlar) >= 2 and len(set(dolu_barkodlar)) == 1:
         sahte_mi = True
 
-    # 2) Tamamı 1-3 haneli düz rakamlardan oluşuyorsa (Top Sıra No: 1, 2, 3, 4...)
     if all(b.isdigit() and len(b) <= 3 for b in dolu_barkodlar):
         sahte_mi = True
 
@@ -59,6 +60,19 @@ def _sahte_barkodlari_ayikla(toplar_listesi):
             t["barkod"] = ""
 
     return toplar_listesi
+
+
+def _pdf_ekranda_goster(pdf_bytes, dosya_adi):
+    """PDF'i sayfa içinde iframe ile açar ve mobil tarayıcılar için tam ekran açma butonu sunar."""
+    b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
+    pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, key_suffix="fis_onizleme_tam")
+    html_iframe = f"""
+    <div style="border:1px solid #cbd5e1; border-radius:10px; overflow:hidden; margin-top:8px; background:#f8fafc;">
+        <iframe src="data:application/pdf;base64,{b64_pdf}#toolbar=1&navpanes=0"
+                width="100%" height="560px" style="border:none; display:block;"></iframe>
+    </div>
+    """
+    components.html(html_iframe, height=580)
 
 
 def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici, aktif_sekme):
@@ -84,6 +98,7 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                 "ad": js_foto["name"],
                 "boyut_kb": round(len(js_foto["bytes"]) / 1024, 1),
             }
+            st.session_state.pop("direkt_svk_onizleme", None)
             st.rerun()
 
     if "secili_fis_foto" in st.session_state:
@@ -103,12 +118,14 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                             okunan_veri["toplar"] = _sahte_barkodlari_ayikla(okunan_veri["toplar"])
                         st.session_state["okunan_fis"] = okunan_veri
                         st.session_state["fis_editor_rev"] = st.session_state.get("fis_editor_rev", 0) + 1
+                        st.session_state.pop("direkt_svk_onizleme", None)
                 except Exception as e:
                     st.error(f"⚠️ Fotoğraf okunurken hata oluştu, tekrar deneyin: {e}")
 
             if st.button("❌ Seçili Fotoğrafı Kaldır", width="stretch", key="btn_foto_temizle"):
                 st.session_state.pop("secili_fis_foto", None)
                 st.session_state.pop("okunan_fis", None)
+                st.session_state.pop("direkt_svk_onizleme", None)
                 st.session_state["fis_uploader_key"] += 1
                 st.rerun()
 
@@ -135,9 +152,12 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                 secili_renk_no = st.selectbox("Kartela Seç", liste).split(" - ")[0]
             else:
                 c1, c2, c3 = st.columns(3)
-                with c1: yeni_r_no = st.text_input("Bizim Renk No (Örn: 5321)")
-                with c2: yeni_k_ad = st.text_input("Kalite Adı", value=okunan_kumas)
-                with c3: yeni_r_ad = st.text_input("Renk Adı (Opsiyonel)")
+                with c1:
+                    yeni_r_no = st.text_input("Bizim Renk No (Örn: 5321)")
+                with c2:
+                    yeni_k_ad = st.text_input("Kalite Adı", value=okunan_kumas)
+                with c3:
+                    yeni_r_ad = st.text_input("Renk Adı (Opsiyonel)")
                 secili_renk_no = yeni_r_no.strip()
 
         ham_df = pd.DataFrame(fis.get("toplar", []))
@@ -149,12 +169,12 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             ham_df["kg"] = 0.0
         ham_df = ham_df[["barkod", "metre", "kg"]]
 
-        # Fişte barkod yoksa tek tıkla barkod sütununu temizleme imkanı
         if any(barkod_temizle(b) != "" for b in ham_df["barkod"]):
             if st.button("🧹 Barkod Sütununu Temizle (Bu Fişte Barkod Yok)", key="btn_fis_barkod_sil"):
                 for t in st.session_state["okunan_fis"].get("toplar", []):
                     t["barkod"] = ""
                 st.session_state["fis_editor_rev"] = st.session_state.get("fis_editor_rev", 0) + 1
+                st.session_state.pop("direkt_svk_onizleme", None)
                 st.rerun()
 
         editor_rev = st.session_state.get("fis_editor_rev", 0)
@@ -170,7 +190,6 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             }
         )
 
-        # Mükerrer kontrolünde aynı boyahane dışındaki kısa numaraların yanlış çakışmasını önle
         df_toplar_kontrol = df_toplar.copy()
         if not df_toplar_kontrol.empty and "boyahane" in df_toplar_kontrol.columns and b_ad.strip():
             hedef_b_norm = tr_kucuk(b_ad.strip())
@@ -216,12 +235,64 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
         depo_raf_no, depo_konum_notu = "", ""
 
         if islem_yonu.startswith("📦"):
+            st.session_state.pop("direkt_svk_onizleme", None)
             rc1, rc2 = st.columns([1, 2])
             with rc1:
                 depo_raf_no = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...", key="fis_depo_raf")
             with rc2:
                 depo_konum_notu = st.text_input("🪵 Palet / Konum Notu (Rafta değilse)", placeholder="Örn: Palet 2 üzeri, Giriş sağ palet...", key="fis_depo_not")
+
+            if st.button("✅ Onayla ve Stoğa Aktar", type="primary", width="stretch", key="btn_fis_depoya_al"):
+                if mukerrer_durumu_var and not mukerrer_onay_verildi:
+                    st.warning("⚠️ Bu fişte mükerrer kayıt uyarısı var. Devam etmek için tablonun hemen altındaki **'eminim'** onay kutucuğunu işaretleyin.")
+                elif not secili_renk_no:
+                    st.error("Lütfen bir Kartela Renk No belirleyin.")
+                else:
+                    onbellegi_temizle()
+                    guncel_toplar_db = tum_verileri_yukle()["toplar"]
+                    with st.spinner("Google Sheets'e işleniyor..."):
+                        toplar_baslik_kontrol()
+                        kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+                        if df_kartela.empty or secili_renk_no not in df_kartela["renk_no"].astype(str).values:
+                            ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad, ""], value_input_option="USER_ENTERED")
+                        if eslesen.empty:
+                            ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="USER_ENTERED")
+
+                        son_id = int(pd.to_numeric(guncel_toplar_db["id"]).max()) if not guncel_toplar_db.empty else 0
+                        zaman_damgasi = simdi_damga()
+                        yeni_top_satirlari = []
+                        eklenen_sayisi = 0
+                        raf_temiz = str(depo_raf_no or "").strip()
+                        not_temiz = str(depo_konum_notu or "").strip()
+
+                        for _, r in toplar_edit.iterrows():
+                            mt_val, kg_val, barkod_val = sayi_temizle(r["metre"]), sayi_temizle(r["kg"]), barkod_temizle(r.get("barkod", ""))
+                            if mt_val > 0:
+                                son_id += 1
+                                eklenen_sayisi += 1
+                                yeni_top_satirlari.append([
+                                    son_id, secili_renk_no, b_ad, b_kod,
+                                    tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), "Depoda",
+                                    barkod_val, aktif_kullanici, zaman_damgasi,
+                                    raf_temiz, not_temiz
+                                ])
+                        ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
+
+                    onbellegi_temizle()
+                    st.session_state.pop("okunan_fis", None)
+                    st.session_state.pop("secili_fis_foto", None)
+                    st.session_state["fis_uploader_key"] += 1
+                    yer_bilgisi = ""
+                    if raf_temiz or not_temiz:
+                        yer_parcalar = [p for p in [f"Raf: {raf_temiz}" if raf_temiz else "", not_temiz] if p]
+                        yer_bilgisi = f" — 📍 {' | '.join(yer_parcalar)}"
+                    st.session_state["basari_mesaji"] = f"✅ **{aktif_kullanici}** tarafından stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg){yer_bilgisi}"
+                    st.rerun()
+
         else:
+            # ------------------------------------------------------------------
+            # DOĞRUDAN MÜŞTERİYE SEVK (2 AŞAMALI: PDF ÖNİZLE -> ONAYLA & MAİL AT)
+            # ------------------------------------------------------------------
             dc1, dc2, dc3 = st.columns([2, 1, 1.5])
             with dc1:
                 direkt_firma, yeni_musteri_mi, direkt_musteri_detay = musteri_secici_bileseni(df_musteriler, df_sevkiyat, "direkt", "Müşteri / Firma Seçin veya Adını Yazın")
@@ -230,91 +301,186 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             with dc3:
                 direkt_ambar = st.text_input("Ambar / Nakliyeci Adı", placeholder="Örn: Bursa Anadolu Ambarı...", key="direkt_ambar")
 
-        buton_etiketi = "🚚 Onayla ve Doğrudan Müşteriye Sevk Et" if islem_yonu.startswith("🚚") else "✅ Onayla ve Stoğa Aktar"
-        if st.button(buton_etiketi, type="primary", width="stretch"):
-            if mukerrer_durumu_var and not mukerrer_onay_verildi:
-                st.warning("⚠️ Bu fişte mükerrer kayıt uyarısı var. Devam etmek için tablonun hemen altındaki **'eminim'** onay kutucuğunu işaretleyin.")
-            elif not secili_renk_no:
-                st.error("Lütfen bir Kartela Renk No belirleyin.")
-            elif islem_yonu.startswith("🚚") and not direkt_firma:
-                st.error("Doğrudan sevkiyat için Müşteri / Firma seçmeli veya yazmalısınız.")
-            else:
-                onbellegi_temizle()
-                guncel_toplar_db = tum_verileri_yukle()["toplar"]
-                yeni_musteri_eklendi_notu = ""
-                with st.spinner("Google Sheets'e işleniyor..."):
-                    toplar_baslik_kontrol()
-                    sevkiyat_baslik_kontrol()
-                    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+            # 1. AŞAMA BUTONU: ÖNCE PDF OLUŞTUR VE EKRANDA GÖSTER
+            if st.button("👁️ Çeki Listesini Oluştur ve Önizle", type="primary", width="stretch", key="btn_direkt_pdf_onizle"):
+                if mukerrer_durumu_var and not mukerrer_onay_verildi:
+                    st.warning("⚠️ Bu fişte mükerrer kayıt uyarısı var. Devam etmek için tablonun hemen altındaki **'eminim'** onay kutucuğunu işaretleyin.")
+                elif not secili_renk_no:
+                    st.error("Lütfen bir Kartela Renk No belirleyin.")
+                elif not direkt_firma:
+                    st.error("Doğrudan sevkiyat için Müşteri / Firma seçmeli veya yazmalısınız.")
+                else:
                     if df_kartela.empty or secili_renk_no not in df_kartela["renk_no"].astype(str).values:
-                        ws_kartela.append_row([secili_renk_no, yeni_k_ad, yeni_r_ad, ""], value_input_option="USER_ENTERED")
-                        kalite_adi_pdf, renk_adi_pdf = yeni_k_ad, yeni_r_ad
+                        kalite_adi_onizleme, renk_adi_onizleme = yeni_k_ad, yeni_r_ad
                     else:
                         k_satir = df_kartela[df_kartela["renk_no"].astype(str) == str(secili_renk_no)].iloc[0]
-                        kalite_adi_pdf, renk_adi_pdf = str(k_satir["kalite_ad"]), str(k_satir["renk_adi"])
+                        kalite_adi_onizleme, renk_adi_onizleme = str(k_satir["kalite_ad"]), str(k_satir["renk_adi"])
 
-                    if eslesen.empty:
-                        ws_eslestirme.append_row([b_ad, b_kod, secili_renk_no], value_input_option="USER_ENTERED")
-                    if islem_yonu.startswith("🚚") and direkt_firma:
-                        if yeni_musteri_sisteme_kaydet(df_musteriler, direkt_firma, direkt_musteri_detay, aktif_kullanici):
-                            yeni_musteri_eklendi_notu = f" (🆕 '{direkt_firma}' yeni müşteri olarak sisteme eklendi!)"
-
-                    son_id = int(pd.to_numeric(guncel_toplar_db["id"]).max()) if not guncel_toplar_db.empty else 0
-                    son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
-                    tarih = datetime.now().strftime("%d.%m.%Y")
-                    zaman_damgasi = simdi_damga()
-
-                    yeni_top_satirlari, yeni_svk_satirlari, pdf_satirlari = [], [], []
-                    eklenen_sayisi = 0
-                    durum_metni = "Sevk Edildi" if islem_yonu.startswith("🚚") else "Depoda"
-                    raf_temiz = str(depo_raf_no or "").strip() if islem_yonu.startswith("📦") else ""
-                    not_temiz = str(depo_konum_notu or "").strip() if islem_yonu.startswith("📦") else ""
-
+                    onizleme_satirlari = []
                     for _, r in toplar_edit.iterrows():
-                        mt_val, kg_val, barkod_val = sayi_temizle(r["metre"]), sayi_temizle(r["kg"]), barkod_temizle(r.get("barkod", ""))
+                        mt_val = sayi_temizle(r["metre"])
+                        kg_val = sayi_temizle(r["kg"])
+                        barkod_val = barkod_temizle(r.get("barkod", ""))
                         if mt_val > 0:
-                            son_id += 1
-                            eklenen_sayisi += 1
-                            yeni_top_satirlari.append([
-                                son_id, secili_renk_no, b_ad, b_kod,
-                                tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), durum_metni,
-                                barkod_val, aktif_kullanici, zaman_damgasi,
-                                raf_temiz, not_temiz
-                            ])
-                            if islem_yonu.startswith("🚚"):
+                            onizleme_satirlari.append({
+                                "Barkod": barkod_val,
+                                "Kalite Adı": kalite_adi_onizleme,
+                                "Renk No": str(secili_renk_no),
+                                "Renk Adı": renk_adi_onizleme,
+                                "Metre (mt)": mt_val,
+                                "Kilo (kg)": kg_val,
+                            })
+
+                    if not onizleme_satirlari:
+                        st.error("⚠️ En az 1 top için 0'dan büyük bir Metre değeri girmelisiniz.")
+                    else:
+                        tarih_bugun = datetime.now().strftime("%d.%m.%Y")
+                        ceki_df_onizleme = pd.DataFrame(onizleme_satirlari)
+                        pdf_bytes_onizleme = pdf_olustur(ceki_df_onizleme, direkt_fis_no.strip(), direkt_firma, tarih_bugun)
+                        guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in direkt_firma]).strip()
+                        dosya_adi_onizleme = f"Ceki_Listesi_{direkt_fis_no.strip()}_{guvenli_f}.pdf"
+
+                        musteri_eposta_bul = str(direkt_musteri_detay.get("eposta", "")).strip()
+                        if not musteri_eposta_bul and not df_musteriler.empty and "eposta" in df_musteriler.columns:
+                            eslesen_m = df_musteriler[df_musteriler["firma_adi"].astype(str).apply(lambda x: tr_kucuk(x.strip()) == tr_kucuk(direkt_firma.strip()))]
+                            if not eslesen_m.empty:
+                                musteri_eposta_bul = str(eslesen_m.iloc[0]["eposta"]).strip()
+
+                        st.session_state["direkt_svk_onizleme"] = {
+                            "fis_no": direkt_fis_no.strip(),
+                            "firma": direkt_firma,
+                            "musteri_detay": dict(direkt_musteri_detay),
+                            "musteri_eposta": musteri_eposta_bul,
+                            "ambar": direkt_ambar.strip(),
+                            "tarih": tarih_bugun,
+                            "kalite_adi": kalite_adi_onizleme,
+                            "renk_adi": renk_adi_onizleme,
+                            "renk_no": str(secili_renk_no),
+                            "b_ad": b_ad,
+                            "b_kod": b_kod,
+                            "eslesen_bos_mu": eslesen.empty,
+                            "satirlar": onizleme_satirlari,
+                            "pdf_bytes": pdf_bytes_onizleme,
+                            "dosya_adi": dosya_adi_onizleme,
+                        }
+                        st.rerun()
+
+            # 2. AŞAMA: EKRANDA PDF ÖNİZLEME VE NİHAİ ONAY + MAİL BUTONU
+            if "direkt_svk_onizleme" in st.session_state:
+                oniz = st.session_state["direkt_svk_onizleme"]
+                st.markdown("---")
+                with st.container(border=True):
+                    st.markdown("#### 📄 Çeki Listesi PDF Önizleme & Son Onay")
+                    eposta_gosterim = oniz["musteri_eposta"] if oniz["musteri_eposta"] else "Kayıtlı e-posta yok (Yalnızca muhasebeye gider)"
+                    st.info(
+                        f"**Müşteri:** {oniz['firma']}  |  **Fiş No:** {oniz['fis_no']}  |  "
+                        f"**Toplam:** {len(oniz['satirlar'])} Top / {sum(x['Metre (mt)'] for x in oniz['satirlar']):.2f} mt\n\n"
+                        f"📧 **Mail Alıcısı:** {eposta_gosterim} + Muhasebe"
+                    )
+
+                    _pdf_ekranda_goster(oniz["pdf_bytes"], oniz["dosya_adi"])
+
+                    onay_c1, onay_c2 = st.columns([2, 1])
+                    with onay_c1:
+                        nihai_onay_basildi = st.button(
+                            "✅ Onayla, Kaydet ve Mail Gönder",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_direkt_nihai_onay_mail",
+                        )
+                    with onay_c2:
+                        iptal_onizleme_basildi = st.button(
+                            "↩️ Düzenlemeye Dön",
+                            use_container_width=True,
+                            key="btn_direkt_onizleme_geri",
+                        )
+
+                    if iptal_onizleme_basildi:
+                        st.session_state.pop("direkt_svk_onizleme", None)
+                        st.rerun()
+
+                    if nihai_onay_basildi:
+                        onbellegi_temizle()
+                        guncel_toplar_db = tum_verileri_yukle()["toplar"]
+                        yeni_musteri_eklendi_notu = ""
+
+                        with st.spinner("Sevkiyat kaydediliyor, müşteriye ve muhasebeye mail gönderiliyor..."):
+                            toplar_baslik_kontrol()
+                            sevkiyat_baslik_kontrol()
+                            kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+
+                            if df_kartela.empty or oniz["renk_no"] not in df_kartela["renk_no"].astype(str).values:
+                                ws_kartela.append_row([oniz["renk_no"], oniz["kalite_adi"], oniz["renk_adi"], ""], value_input_option="USER_ENTERED")
+
+                            if oniz["eslesen_bos_mu"]:
+                                ws_eslestirme.append_row([oniz["b_ad"], oniz["b_kod"], oniz["renk_no"]], value_input_option="USER_ENTERED")
+
+                            if yeni_musteri_sisteme_kaydet(df_musteriler, oniz["firma"], oniz["musteri_detay"], aktif_kullanici):
+                                yeni_musteri_eklendi_notu = f" (🆕 '{oniz['firma']}' yeni müşteri olarak sisteme eklendi!)"
+
+                            son_id = int(pd.to_numeric(guncel_toplar_db["id"]).max()) if not guncel_toplar_db.empty else 0
+                            son_svk_id = int(pd.to_numeric(df_sevkiyat["id"]).max()) if not df_sevkiyat.empty else 0
+                            zaman_damgasi = simdi_damga()
+
+                            yeni_top_satirlari, yeni_svk_satirlari = [], []
+                            for s in oniz["satirlar"]:
+                                son_id += 1
                                 son_svk_id += 1
-                                yeni_svk_satirlari.append([son_svk_id, direkt_fis_no.strip(), tarih, direkt_firma, secili_renk_no, tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), son_id, aktif_kullanici, zaman_damgasi])
-                                pdf_satirlari.append({"Barkod": barkod_val, "Kalite Adı": kalite_adi_pdf, "Renk No": str(secili_renk_no), "Renk Adı": renk_adi_pdf, "Metre (mt)": mt_val, "Kilo (kg)": kg_val})
+                                mt_val = float(s["Metre (mt)"])
+                                kg_val = float(s["Kilo (kg)"])
+                                barkod_val = str(s["Barkod"])
 
-                    ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
-                    if yeni_svk_satirlari:
-                        ws_sevkiyat.append_rows(yeni_svk_satirlari, value_input_option="USER_ENTERED")
+                                yeni_top_satirlari.append([
+                                    son_id, oniz["renk_no"], oniz["b_ad"], oniz["b_kod"],
+                                    tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val), "Sevk Edildi",
+                                    barkod_val, aktif_kullanici, zaman_damgasi,
+                                    "", ""
+                                ])
+                                yeni_svk_satirlari.append([
+                                    son_svk_id, oniz["fis_no"], oniz["tarih"], oniz["firma"],
+                                    oniz["renk_no"], tr_sayi_yaz(mt_val), tr_sayi_yaz(kg_val),
+                                    son_id, aktif_kullanici, zaman_damgasi
+                                ])
 
-                onbellegi_temizle()
-                st.session_state.pop("okunan_fis", None)
-                st.session_state.pop("secili_fis_foto", None)
-                st.session_state["fis_uploader_key"] += 1
-                if islem_yonu.startswith("🚚"):
-                    ceki_df_anlik = pd.DataFrame(pdf_satirlari)
-                    pdf_bytes_anlik = pdf_olustur(ceki_df_anlik, direkt_fis_no.strip(), direkt_firma, tarih)
-                    guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in direkt_firma]).strip()
-                    dosya_adi_anlik = f"Ceki_Listesi_{direkt_fis_no.strip()}_{guvenli_f}.pdf"
-                    st.session_state["son_sevkiyat_wa"] = {
-                        "sekme": aktif_sekme,
-                        "fis_no": direkt_fis_no.strip(),
-                        "firma": direkt_firma,
-                        "telefon": direkt_musteri_detay.get("telefon", ""),
-                        "ambar": direkt_ambar.strip(),
-                        "top_sayisi": eklenen_sayisi,
-                        "toplam_mt": toplam_mt,
-                        "pdf_bytes": pdf_bytes_anlik,
-                        "dosya_adi": dosya_adi_anlik
-                    }
-                    st.session_state["basari_mesaji"] = f"🚚 {eklenen_sayisi} Top ({toplam_mt:.2f} mt) **{aktif_kullanici}** tarafından doğrudan '{direkt_firma}' firmasına (Fiş No: {direkt_fis_no.strip()}) sevk edildi!{yeni_musteri_eklendi_notu}"
-                else:
-                    yer_bilgisi = ""
-                    if raf_temiz or not_temiz:
-                        yer_parcalar = [p for p in [f"Raf: {raf_temiz}" if raf_temiz else "", not_temiz] if p]
-                        yer_bilgisi = f" — 📍 {' | '.join(yer_parcalar)}"
-                    st.session_state["basari_mesaji"] = f"✅ **{aktif_kullanici}** tarafından stoğa aktarıldı! ({eklenen_sayisi} Top | {toplam_mt:.2f} mt | {toplam_kg:.2f} kg){yer_bilgisi}"
-                st.rerun()
+                            ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
+                            ws_sevkiyat.append_rows(yeni_svk_satirlari, value_input_option="USER_ENTERED")
+
+                            toplam_svk_mt = sum(float(x["Metre (mt)"]) for x in oniz["satirlar"])
+                            toplam_svk_kg = sum(float(x["Kilo (kg)"]) for x in oniz["satirlar"])
+
+                            mail_ok, mail_bilgi = ceki_listesi_otomatik_mail_gonder(
+                                musteri_eposta=oniz["musteri_eposta"],
+                                firma_adi=oniz["firma"],
+                                fis_no=oniz["fis_no"],
+                                tarih=oniz["tarih"],
+                                top_sayisi=len(oniz["satirlar"]),
+                                toplam_mt=toplam_svk_mt,
+                                toplam_kg=toplam_svk_kg,
+                                pdf_bytes=oniz["pdf_bytes"],
+                                dosya_adi=oniz["dosya_adi"],
+                                ambar_adi=oniz["ambar"],
+                            )
+
+                        onbellegi_temizle()
+                        st.session_state.pop("direkt_svk_onizleme", None)
+                        st.session_state.pop("okunan_fis", None)
+                        st.session_state.pop("secili_fis_foto", None)
+                        st.session_state["fis_uploader_key"] += 1
+
+                        st.session_state["son_sevkiyat_wa"] = {
+                            "sekme": aktif_sekme,
+                            "fis_no": oniz["fis_no"],
+                            "firma": oniz["firma"],
+                            "telefon": oniz["musteri_detay"].get("telefon", ""),
+                            "ambar": oniz["ambar"],
+                            "top_sayisi": len(oniz["satirlar"]),
+                            "toplam_mt": toplam_svk_mt,
+                            "pdf_bytes": oniz["pdf_bytes"],
+                            "dosya_adi": oniz["dosya_adi"],
+                        }
+                        mail_ozet_notu = f" | 📧 {mail_bilgi}" if mail_ok else f" | ⚠️ {mail_bilgi}"
+                        st.session_state["basari_mesaji"] = (
+                            f"🚚 {len(oniz['satirlar'])} Top ({toplam_svk_mt:.2f} mt) **{aktif_kullanici}** tarafından "
+                            f"doğrudan '{oniz['firma']}' firmasına (Fiş No: {oniz['fis_no']}) sevk edildi!{yeni_musteri_eklendi_notu}{mail_ozet_notu}"
+                        )
+                        st.rerun()
