@@ -107,11 +107,35 @@ def _katalog_giris_kaydet(firma_adi, telefon):
         pass
 
 
+def _musteri_izinli_kaliteler_getir(df_musteriler, firma_adi):
+    """
+    Müşteriye tanımlanmış izinli_kaliteler listesini normalize edilmiş set olarak döner.
+    Boş set dönerse kısıtlama yok demektir (tüm kaliteler gösterilir).
+    """
+    if df_musteriler is None or df_musteriler.empty or "izinli_kaliteler" not in df_musteriler.columns:
+        return set()
+
+    hedef_norm = _kalite_anahtar_normalize(firma_adi)
+    for _, r in df_musteriler.iterrows():
+        if _kalite_anahtar_normalize(r.get("firma_adi", "")) == hedef_norm:
+            ham_izin = str(r.get("izinli_kaliteler", "") or "").strip()
+            if not ham_izin:
+                return set()
+            parcalar = [
+                _kalite_anahtar_normalize(p)
+                for p in re.split(r"[,;\n]+", ham_izin)
+                if _kalite_anahtar_normalize(p)
+            ]
+            return set(parcalar)
+    return set()
+
+
 def musteri_katalog_portali_ciz():
     veriler = tum_verileri_yukle()
     df_kartela = veriler["kartela"]
     df_toplar = veriler["toplar"]
     df_sevkiyat = veriler["sevkiyat"]
+    df_musteriler = veriler["musteriler"]
 
     st.title("🧵 Haccar Tekstil — Online Müşteri Portalı")
 
@@ -160,6 +184,7 @@ def musteri_katalog_portali_ciz():
 
     musteri_bilgi = st.session_state["portal_musteri"]
     musteri_firma = musteri_bilgi["firma_adi"]
+    izinli_kaliteler_set = _musteri_izinli_kaliteler_getir(df_musteriler, musteri_firma)
 
     top_c1, top_c2 = st.columns([4, 1])
     with top_c1:
@@ -186,7 +211,7 @@ def musteri_katalog_portali_ciz():
     ])
 
     # -----------------------------------------------------------------------
-    # 1. SEKME: KUMAŞ & KARTELA KATALOĞU
+    # 1. SEKME: KUMAŞ & KARTELA KATALOĞU (MÜŞTERİYE GÖRE FİLTRELİ)
     # -----------------------------------------------------------------------
     with tab_katalog:
         if df_kartela.empty:
@@ -200,130 +225,137 @@ def musteri_katalog_portali_ciz():
                 k_df["gorsel_url"] = ""
             k_df["kalite_norm"] = k_df["kalite_ad"].apply(_kalite_anahtar_normalize)
 
-            if not df_toplar.empty:
-                dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
-                dep["renk_no"] = dep["renk_no"].astype(str).str.strip()
-                dep["metre_num"] = dep["metre"].apply(sayi_temizle)
-                stok_grp = dep.groupby("renk_no", as_index=False).agg(
-                    Top_Sayisi=("id", "count"),
-                    Toplam_Metre=("metre_num", "sum"),
-                )
+            # Müşteriye özel kalite filtresi uygulanmışsa yalnızca izinli kaliteleri bırak
+            if izinli_kaliteler_set:
+                k_df = k_df[k_df["kalite_norm"].isin(izinli_kaliteler_set)].copy()
+
+            if k_df.empty:
+                st.info("Hesabınıza tanımlı aktif kumaş kalitesi bulunmuyor. Lütfen satış temsilcinizle iletişime geçin.")
             else:
-                stok_grp = pd.DataFrame(columns=["renk_no", "Top_Sayisi", "Toplam_Metre"])
+                if not df_toplar.empty:
+                    dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
+                    dep["renk_no"] = dep["renk_no"].astype(str).str.strip()
+                    dep["metre_num"] = dep["metre"].apply(sayi_temizle)
+                    stok_grp = dep.groupby("renk_no", as_index=False).agg(
+                        Top_Sayisi=("id", "count"),
+                        Toplam_Metre=("metre_num", "sum"),
+                    )
+                else:
+                    stok_grp = pd.DataFrame(columns=["renk_no", "Top_Sayisi", "Toplam_Metre"])
 
-            k_stok_df = k_df.merge(stok_grp, on="renk_no", how="left")
-            k_stok_df["Top_Sayisi"] = k_stok_df["Top_Sayisi"].fillna(0).astype(int)
-            k_stok_df["Toplam_Metre"] = k_stok_df["Toplam_Metre"].fillna(0.0)
+                k_stok_df = k_df.merge(stok_grp, on="renk_no", how="left")
+                k_stok_df["Top_Sayisi"] = k_stok_df["Top_Sayisi"].fillna(0).astype(int)
+                k_stok_df["Toplam_Metre"] = k_stok_df["Toplam_Metre"].fillna(0.0)
 
-            arama = st.text_input("🔍 Kumaş veya Renk Ara", placeholder="Örn: Turlu Krep, Tafta, Ekru, 8882...")
-            sadece_stokta = st.checkbox("Sadece Stokta Olanlar", value=False)
+                arama = st.text_input("🔍 Kumaş veya Renk Ara", placeholder="Örn: Turlu Krep, Tafta, Ekru, 8882...")
+                sadece_stokta = st.checkbox("Sadece Stokta Olanlar", value=False)
 
-            if arama.strip():
-                q = _kalite_anahtar_normalize(arama.strip())
-                maske = (
-                    k_stok_df["kalite_norm"].apply(lambda x: q in x)
-                    | k_stok_df["renk_adi"].apply(lambda x: q in _kalite_anahtar_normalize(x))
-                    | k_stok_df["renk_no"].apply(lambda x: q in _kalite_anahtar_normalize(x))
-                )
-                k_stok_df = k_stok_df[maske]
+                if arama.strip():
+                    q = _kalite_anahtar_normalize(arama.strip())
+                    maske = (
+                        k_stok_df["kalite_norm"].apply(lambda x: q in x)
+                        | k_stok_df["renk_adi"].apply(lambda x: q in _kalite_anahtar_normalize(x))
+                        | k_stok_df["renk_no"].apply(lambda x: q in _kalite_anahtar_normalize(x))
+                    )
+                    k_stok_df = k_stok_df[maske]
 
-            if sadece_stokta:
-                k_stok_df = k_stok_df[k_stok_df["Top_Sayisi"] > 0]
+                if sadece_stokta:
+                    k_stok_df = k_stok_df[k_stok_df["Top_Sayisi"] > 0]
 
-            if k_stok_df.empty:
-                st.info("Arama kriterlerinize uygun kumaş veya renk bulunamadı.")
-            else:
-                st.markdown("---")
-                st.caption("👇 İncelemek istediğiniz **kumaş kalitesine dokunun**; kartela ve renk stokları açılacaktır.")
+                if k_stok_df.empty:
+                    st.info("Arama kriterlerinize uygun kumaş veya renk bulunamadı.")
+                else:
+                    st.markdown("---")
+                    st.caption("👇 İncelemek istediğiniz **kumaş kalitesine dokunun**; kartela ve renk stokları açılacaktır.")
 
-                kalite_norm_listesi = sorted(
-                    [kn for kn in k_stok_df["kalite_norm"].unique() if kn],
-                    key=_tr_alfabetik_anahtar,
-                )
-
-                for idx, kn in enumerate(kalite_norm_listesi):
-                    alt_df = k_stok_df[k_stok_df["kalite_norm"] == kn].copy()
-                    kalite_ismi = alt_df["kalite_ad"].iloc[0]
-
-                    gorsel_ref = ""
-                    dolu_gorseller = [str(g).strip() for g in alt_df["gorsel_url"].tolist() if str(g).strip()]
-                    if dolu_gorseller:
-                        gorsel_ref = dolu_gorseller[0]
-
-                    renkler_df = alt_df[~alt_df["renk_no"].str.startswith("KRT-")].copy()
-                    renkler_df["_renk_sira"] = renkler_df["renk_no"].map(_tr_alfabetik_anahtar)
-                    renkler_df = renkler_df.sort_values(
-                        by=["Top_Sayisi", "_renk_sira"], ascending=[False, True]
+                    kalite_norm_listesi = sorted(
+                        [kn for kn in k_stok_df["kalite_norm"].unique() if kn],
+                        key=_tr_alfabetik_anahtar,
                     )
 
-                    toplam_k_top = int(renkler_df["Top_Sayisi"].sum())
-                    toplam_k_mt = float(renkler_df["Toplam_Metre"].sum())
-                    renk_adedi = len(renkler_df)
+                    for idx, kn in enumerate(kalite_norm_listesi):
+                        alt_df = k_stok_df[k_stok_df["kalite_norm"] == kn].copy()
+                        kalite_ismi = alt_df["kalite_ad"].iloc[0]
 
-                    kartela_rozet = "🖼️" if gorsel_ref else ""
-                    if renk_adedi > 0:
-                        baslik = f"🧵 {kalite_ismi} — {renk_adedi} Renk | {toplam_k_top} Top ({toplam_k_mt:,.1f} mt) {kartela_rozet}".strip()
-                    else:
-                        baslik = f"🧵 {kalite_ismi} {kartela_rozet}".strip()
+                        gorsel_ref = ""
+                        dolu_gorseller = [str(g).strip() for g in alt_df["gorsel_url"].tolist() if str(g).strip()]
+                        if dolu_gorseller:
+                            gorsel_ref = dolu_gorseller[0]
 
-                    with st.expander(baslik, expanded=(idx == 0 and bool(arama.strip()))):
-                        if gorsel_ref:
-                            img_bytes = drive_gorsel_bytes_getir(gorsel_ref)
-                            drive_id = _drive_id_ayikla(gorsel_ref)
-                            yedek_url = f"https://drive.google.com/thumbnail?id={drive_id}&sz=w1600" if drive_id else gorsel_ref
+                        renkler_df = alt_df[~alt_df["renk_no"].str.startswith("KRT-")].copy()
+                        renkler_df["_renk_sira"] = renkler_df["renk_no"].map(_tr_alfabetik_anahtar)
+                        renkler_df = renkler_df.sort_values(
+                            by=["Top_Sayisi", "_renk_sira"], ascending=[False, True]
+                        )
 
-                            if img_bytes:
-                                st.image(img_bytes, use_container_width=True)
-                            elif yedek_url:
-                                st.image(yedek_url, use_container_width=True)
-                            else:
-                                st.warning("Kartela görseli yüklenemedi.")
+                        toplam_k_top = int(renkler_df["Top_Sayisi"].sum())
+                        toplam_k_mt = float(renkler_df["Toplam_Metre"].sum())
+                        renk_adedi = len(renkler_df)
 
+                        kartela_rozet = "🖼️" if gorsel_ref else ""
                         if renk_adedi > 0:
-                            st.markdown(
-                                f"**{kalite_ismi}** &nbsp;•&nbsp; **{renk_adedi}** Renk &nbsp;•&nbsp; "
-                                f"Depo Stoğu: **{toplam_k_top} Top** (**{toplam_k_mt:,.2f} mt**)"
-                            )
+                            baslik = f"🧵 {kalite_ismi} — {renk_adedi} Renk | {toplam_k_top} Top ({toplam_k_mt:,.1f} mt) {kartela_rozet}".strip()
                         else:
-                            st.markdown(f"**{kalite_ismi}**")
+                            baslik = f"🧵 {kalite_ismi} {kartela_rozet}".strip()
 
-                        st.caption("Karteladaki renk numarasını tablodan kontrol edip aşağıdan sipariş talebi oluşturabilirsiniz.")
+                        with st.expander(baslik, expanded=(idx == 0 and bool(arama.strip()))):
+                            if gorsel_ref:
+                                img_bytes = drive_gorsel_bytes_getir(gorsel_ref)
+                                drive_id = _drive_id_ayikla(gorsel_ref)
+                                yedek_url = f"https://drive.google.com/thumbnail?id={drive_id}&sz=w1600" if drive_id else gorsel_ref
 
-                        if not renkler_df.empty:
-                            gosterim_rows = []
-                            for _, r in renkler_df.iterrows():
-                                t_sayi = int(r["Top_Sayisi"])
-                                m_val = float(r["Toplam_Metre"])
-                                durum_ikon = f"✅ {t_sayi} Top ({m_val:,.1f} mt)" if t_sayi > 0 else "⏳ Stokta Yok"
-                                gosterim_rows.append({
-                                    "Renk No": r["renk_no"],
-                                    "Renk": r["renk_adi"] if r["renk_adi"] else "-",
-                                    "Stok Durumu": durum_ikon,
-                                })
+                                if img_bytes:
+                                    st.image(img_bytes, use_container_width=True)
+                                elif yedek_url:
+                                    st.image(yedek_url, use_container_width=True)
+                                else:
+                                    st.warning("Kartela görseli yüklenemedi.")
 
-                            tablo_yukseklik = min(520, max(140, (len(gosterim_rows) + 1) * 38))
-                            st.dataframe(
-                                pd.DataFrame(gosterim_rows),
-                                use_container_width=True,
-                                hide_index=True,
-                                height=tablo_yukseklik,
-                                column_config={
-                                    "Renk No": st.column_config.TextColumn("No", width="small"),
-                                    "Renk": st.column_config.TextColumn("Renk", width="small"),
-                                    "Stok Durumu": st.column_config.TextColumn("Stok Durumu", width="large"),
-                                },
+                            if renk_adedi > 0:
+                                st.markdown(
+                                    f"**{kalite_ismi}** &nbsp;•&nbsp; **{renk_adedi}** Renk &nbsp;•&nbsp; "
+                                    f"Depo Stoğu: **{toplam_k_top} Top** (**{toplam_k_mt:,.2f} mt**)"
+                                )
+                            else:
+                                st.markdown(f"**{kalite_ismi}**")
+
+                            st.caption("Karteladaki renk numarasını tablodan kontrol edip aşağıdan sipariş talebi oluşturabilirsiniz.")
+
+                            if not renkler_df.empty:
+                                gosterim_rows = []
+                                for _, r in renkler_df.iterrows():
+                                    t_sayi = int(r["Top_Sayisi"])
+                                    m_val = float(r["Toplam_Metre"])
+                                    durum_ikon = f"✅ {t_sayi} Top ({m_val:,.1f} mt)" if t_sayi > 0 else "⏳ Stokta Yok"
+                                    gosterim_rows.append({
+                                        "Renk No": r["renk_no"],
+                                        "Renk": r["renk_adi"] if r["renk_adi"] else "-",
+                                        "Stok Durumu": durum_ikon,
+                                    })
+
+                                tablo_yukseklik = min(520, max(140, (len(gosterim_rows) + 1) * 38))
+                                st.dataframe(
+                                    pd.DataFrame(gosterim_rows),
+                                    use_container_width=True,
+                                    hide_index=True,
+                                    height=tablo_yukseklik,
+                                    column_config={
+                                        "Renk No": st.column_config.TextColumn("No", width="small"),
+                                        "Renk": st.column_config.TextColumn("Renk", width="small"),
+                                        "Stok Durumu": st.column_config.TextColumn("Stok Durumu", width="large"),
+                                    },
+                                )
+
+                            wa_metin = (
+                                f"Merhaba Haccar Tekstil, ben {musteri_firma}.\n"
+                                f"Online katalogdan *{kalite_ismi}* kumaşı için bilgi / sipariş talebim var."
                             )
-
-                        wa_metin = (
-                            f"Merhaba Haccar Tekstil, ben {musteri_firma}.\n"
-                            f"Online katalogdan *{kalite_ismi}* kumaşı için bilgi / sipariş talebim var."
-                        )
-                        wa_link = f"https://wa.me/?text={urllib.parse.quote(wa_metin)}"
-                        st.link_button(
-                            f"📲 '{kalite_ismi}' Sipariş / Kartela Talebi",
-                            wa_link,
-                            use_container_width=True,
-                        )
+                            wa_link = f"https://wa.me/?text={urllib.parse.quote(wa_metin)}"
+                            st.link_button(
+                                f"📲 '{kalite_ismi}' Sipariş / Kartela Talebi",
+                                wa_link,
+                                use_container_width=True,
+                            )
 
     # -----------------------------------------------------------------------
     # 2. SEKME: SEVKİYATLARIM & ÇEKİ LİSTELERİ
@@ -340,7 +372,6 @@ def musteri_katalog_portali_ciz():
             musteri_svk_df["kg_num"] = musteri_svk_df["kg"].apply(sayi_temizle)
             musteri_svk_df["id_num"] = pd.to_numeric(musteri_svk_df["id"], errors="coerce").fillna(0).astype(int)
 
-            # Kalite, renk adı ve barkod bilgilerini eşle
             if not df_kartela.empty:
                 k_ref = df_kartela[["renk_no", "kalite_ad", "renk_adi"]].copy()
                 k_ref["renk_no"] = k_ref["renk_no"].astype(str).str.strip()
