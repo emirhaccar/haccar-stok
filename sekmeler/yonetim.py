@@ -173,22 +173,95 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
 
     with tab_kartela_liste:
         if not df_kartela.empty:
-            k_goster = df_kartela[["renk_no", "kalite_ad", "renk_adi"]].copy()
-            k_goster["Kartela Foto"] = df_kartela["gorsel_url"].apply(lambda x: "✅ Yüklü" if str(x).strip() else "-") if "gorsel_url" in df_kartela.columns else "-"
-            k_goster.columns = ["Renk No", "Kalite Adı", "Renk Adı", "Kartela Foto"]
-            k_goster = k_goster.sort_values(by="Kalite Adı", key=lambda s: s.map(_tr_alfabetik_anahtar))
+            k_tam_df = df_kartela.copy()
+            for col in KARTELA_KOLONLARI:
+                if col not in k_tam_df.columns:
+                    k_tam_df[col] = ""
+                k_tam_df[col] = k_tam_df[col].fillna("").astype(str).str.strip()
+
+            k_tam_df = k_tam_df.sort_values(
+                by=["kalite_ad", "renk_no"],
+                key=lambda s: s.map(_tr_alfabetik_anahtar)
+            ).reset_index(drop=True)
 
             k_ara = st.text_input("🔍 Kalite / Renk Ara", placeholder="Örn: Tafta, 5321, Siyah...", key="kartela_tablo_ara")
             if k_ara.strip():
                 qk = tr_kucuk(k_ara.strip())
-                k_goster = k_goster[
-                    k_goster["Renk No"].astype(str).apply(lambda x: qk in tr_kucuk(x)) |
-                    k_goster["Kalite Adı"].astype(str).apply(lambda x: qk in tr_kucuk(x)) |
-                    k_goster["Renk Adı"].astype(str).apply(lambda x: qk in tr_kucuk(x))
-                ]
+                k_maske = (
+                    k_tam_df["renk_no"].apply(lambda x: qk in tr_kucuk(x)) |
+                    k_tam_df["kalite_ad"].apply(lambda x: qk in tr_kucuk(x)) |
+                    k_tam_df["renk_adi"].apply(lambda x: qk in tr_kucuk(x))
+                )
+            else:
+                k_maske = pd.Series(True, index=k_tam_df.index)
 
-            st.caption("↕️ Sıralamak için sütun başlıklarına dokunun.")
-            st.dataframe(k_goster.reset_index(drop=True), use_container_width=True, hide_index=True, height=540)
+            gorunen_k = k_tam_df[k_maske].copy().reset_index(drop=True)
+            gorunen_k["kartela_foto_durum"] = gorunen_k["gorsel_url"].apply(lambda x: "✅ Yüklü" if str(x).strip() else "-")
+
+            st.caption("✏️ Düzenlemek istediğiniz hücreye dokunun, ardından aşağıdaki **Kartela Değişikliklerini Kaydet** butonuna basın.")
+            duz_kartela = st.data_editor(
+                gorunen_k[["renk_no", "kalite_ad", "renk_adi", "kartela_foto_durum", "gorsel_url"]],
+                num_rows="dynamic" if not k_ara.strip() else "fixed",
+                use_container_width=True,
+                hide_index=True,
+                height=520,
+                disabled=["kartela_foto_durum"],
+                column_config={
+                    "renk_no": st.column_config.TextColumn("Renk No *", width="small"),
+                    "kalite_ad": st.column_config.TextColumn("Kalite Adı *", width="medium"),
+                    "renk_adi": st.column_config.TextColumn("Renk Adı", width="medium"),
+                    "kartela_foto_durum": st.column_config.TextColumn("Kartela Foto", width="small"),
+                    "gorsel_url": None,
+                },
+                key=f"kartela_editor_tablo_{k_ara.strip()}"
+            )
+
+            if st.button("💾 Kartela Değişikliklerini Kaydet", type="primary", use_container_width=True, key="btn_kartela_liste_kaydet"):
+                diger_k = k_tam_df[~k_maske][KARTELA_KOLONLARI].copy()
+                guncel_k = duz_kartela[["renk_no", "kalite_ad", "renk_adi", "gorsel_url"]].copy()
+                for col in KARTELA_KOLONLARI:
+                    guncel_k[col] = guncel_k[col].fillna("").astype(str).str.strip()
+
+                guncel_k = guncel_k[(guncel_k["renk_no"] != "") & (guncel_k["kalite_ad"] != "")].reset_index(drop=True)
+                birlesik_k = pd.concat([diger_k, guncel_k], ignore_index=True)
+
+                # Mükerrer Renk No kontrolü
+                renk_no_norm_list = [tr_kucuk(x) for x in birlesik_k["renk_no"].tolist() if x]
+                tekrar_edenler = sorted({x for x in birlesik_k["renk_no"].tolist() if renk_no_norm_list.count(tr_kucuk(x)) > 1})
+                if tekrar_edenler:
+                    st.error(f"❌ Aynı Renk No birden fazla kez kullanılamaz: **{', '.join(tekrar_edenler)}**")
+                else:
+                    with st.spinner("Kartela değişiklikleri Google Sheets'e kaydediliyor..."):
+                        kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+                        # Kalite adı değişen veya yeni eklenen satırlara mevcut kalite görselini otomatik bağla
+                        kalite_gorsel_sozluk = {}
+                        for _, kr in birlesik_k.iterrows():
+                            g_u = str(kr.get("gorsel_url", "")).strip()
+                            k_n = tr_kucuk(str(kr.get("kalite_ad", "")).strip())
+                            if g_u and k_n and k_n not in kalite_gorsel_sozluk:
+                                kalite_gorsel_sozluk[k_n] = g_u
+
+                        birlesik_k = birlesik_k.sort_values(
+                            by=["kalite_ad", "renk_no"],
+                            key=lambda s: s.map(_tr_alfabetik_anahtar)
+                        ).reset_index(drop=True)
+
+                        satirlar = [KARTELA_KOLONLARI]
+                        for _, r in birlesik_k.iterrows():
+                            r_no_val = metin_hucre_temizle(r.get("renk_no", ""))
+                            k_ad_val = metin_hucre_temizle(r.get("kalite_ad", ""))
+                            r_ad_val = metin_hucre_temizle(r.get("renk_adi", ""))
+                            g_url_val = metin_hucre_temizle(r.get("gorsel_url", ""))
+                            if not g_url_val:
+                                g_url_val = kalite_gorsel_sozluk.get(tr_kucuk(k_ad_val), "")
+                            satirlar.append([r_no_val, k_ad_val, r_ad_val, g_url_val])
+
+                        ws_kartela.clear()
+                        ws_kartela.update("A1", satirlar, value_input_option="USER_ENTERED")
+
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = "✅ Kartela ve renk değişiklikleri başarıyla kaydedildi!"
+                    st.rerun()
         else:
             st.info("Henüz kayıtlı kartela rengi yok.")
 
