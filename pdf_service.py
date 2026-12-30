@@ -210,7 +210,7 @@ def ceki_kayitlari_olustur(kalemler_df):
         })
         for _, row in grp.iterrows():
             global_top_sayaci += 1
-            b_kod = row["_barkod"] if row["_barkod"] else "-"
+            b_kod = str(row["_barkod"]).strip() if row["_barkod"] else ""
             kayitlar.append({
                 "tip": "top",
                 "no": str(global_top_sayaci),
