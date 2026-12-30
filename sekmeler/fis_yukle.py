@@ -75,6 +75,18 @@ def _pdf_ekranda_goster(pdf_bytes, dosya_adi):
     components.html(html_iframe, height=580)
 
 
+def _kayitli_musteri_eposta_bul(df_musteriler, firma_adi, detay_dict):
+    detay_mail = str((detay_dict or {}).get("eposta", "")).strip()
+    if detay_mail:
+        return detay_mail
+    if firma_adi and not df_musteriler.empty and "eposta" in df_musteriler.columns and "firma_adi" in df_musteriler.columns:
+        hedef_norm = tr_kucuk(str(firma_adi).strip())
+        eslesen = df_musteriler[df_musteriler["firma_adi"].astype(str).apply(lambda x: tr_kucuk(x.strip()) == hedef_norm)]
+        if not eslesen.empty:
+            return str(eslesen.iloc[0]["eposta"]).strip()
+    return ""
+
+
 def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici, aktif_sekme):
     st.subheader("📸 Fotoğraftan Çeki Listesi İçeri Al")
 
@@ -301,6 +313,19 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             with dc3:
                 direkt_ambar = st.text_input("Ambar / Nakliyeci Adı", placeholder="Örn: Bursa Anadolu Ambarı...", key="direkt_ambar")
 
+            # Müşteri seçiminin hemen altına dinamik E-Posta çubuğu
+            kayitli_eposta = _kayitli_musteri_eposta_bul(df_musteriler, direkt_firma, direkt_musteri_detay)
+            musteri_secim_anahtari = f"{tr_kucuk(str(direkt_firma or '').strip())}_{tr_kucuk(kayitli_eposta)}"
+            if st.session_state.get("direkt_son_musteri_anahtari") != musteri_secim_anahtari:
+                st.session_state["direkt_son_musteri_anahtari"] = musteri_secim_anahtari
+                st.session_state["direkt_musteri_eposta_input"] = kayitli_eposta
+
+            direkt_eposta_girilen = st.text_input(
+                "📧 Müşteri E-Posta Adresi (Çeki Listesi Gönderimi İçin)",
+                placeholder="Sistemde kayıtlı değilse müşteri e-posta adresini buraya yazın (Örn: muhasebe@firma.com)...",
+                key="direkt_musteri_eposta_input",
+            ).strip()
+
             # 1. AŞAMA BUTONU: ÖNCE PDF OLUŞTUR VE EKRANDA GÖSTER
             if st.button("👁️ Çeki Listesini Oluştur ve Önizle", type="primary", width="stretch", key="btn_direkt_pdf_onizle"):
                 if mukerrer_durumu_var and not mukerrer_onay_verildi:
@@ -340,17 +365,15 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                         guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in direkt_firma]).strip()
                         dosya_adi_onizleme = f"Ceki_Listesi_{direkt_fis_no.strip()}_{guvenli_f}.pdf"
 
-                        musteri_eposta_bul = str(direkt_musteri_detay.get("eposta", "")).strip()
-                        if not musteri_eposta_bul and not df_musteriler.empty and "eposta" in df_musteriler.columns:
-                            eslesen_m = df_musteriler[df_musteriler["firma_adi"].astype(str).apply(lambda x: tr_kucuk(x.strip()) == tr_kucuk(direkt_firma.strip()))]
-                            if not eslesen_m.empty:
-                                musteri_eposta_bul = str(eslesen_m.iloc[0]["eposta"]).strip()
+                        guncel_musteri_detay = dict(direkt_musteri_detay or {})
+                        if direkt_eposta_girilen:
+                            guncel_musteri_detay["eposta"] = direkt_eposta_girilen
 
                         st.session_state["direkt_svk_onizleme"] = {
                             "fis_no": direkt_fis_no.strip(),
                             "firma": direkt_firma,
-                            "musteri_detay": dict(direkt_musteri_detay),
-                            "musteri_eposta": musteri_eposta_bul,
+                            "musteri_detay": guncel_musteri_detay,
+                            "musteri_eposta": direkt_eposta_girilen,
                             "ambar": direkt_ambar.strip(),
                             "tarih": tarih_bugun,
                             "kalite_adi": kalite_adi_onizleme,
@@ -371,7 +394,7 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                 st.markdown("---")
                 with st.container(border=True):
                     st.markdown("#### 📄 Çeki Listesi PDF Önizleme & Son Onay")
-                    eposta_gosterim = oniz["musteri_eposta"] if oniz["musteri_eposta"] else "Kayıtlı e-posta yok (Yalnızca muhasebeye gider)"
+                    eposta_gosterim = oniz["musteri_eposta"] if oniz["musteri_eposta"] else "E-posta girilmedi (Yalnızca muhasebeye gider)"
                     st.info(
                         f"**Müşteri:** {oniz['firma']}  |  **Fiş No:** {oniz['fis_no']}  |  "
                         f"**Toplam:** {len(oniz['satirlar'])} Top / {sum(x['Metre (mt)'] for x in oniz['satirlar']):.2f} mt\n\n"
