@@ -20,6 +20,7 @@ from utils import (
     simdi_damga,
     sayi_temizle,
     tr_sayi_yaz,
+    tr_kucuk,
     barkod_temizle,
     sonraki_fis_no_getir,
     mukerrer_fis_kontrol,
@@ -27,6 +28,37 @@ from utils import (
 from ai_ocr import fisi_yapay_zeka_ile_oku
 from pdf_service import pdf_olustur
 from foto_yukleyici import mobil_foto_al
+
+
+def _sahte_barkodlari_ayikla(toplar_listesi):
+    """
+    AI fiş üzerindeki parti/lot numarasını tüm satırlara kopyaladıysa veya
+    1, 2, 3... gibi top sıra numaralarını barkod sandıysa bunları temizler.
+    """
+    if not toplar_listesi:
+        return toplar_listesi
+
+    temiz_barkodlar = [barkod_temizle(t.get("barkod", "")) for t in toplar_listesi]
+    dolu_barkodlar = [b for b in temiz_barkodlar if b]
+
+    if not dolu_barkodlar:
+        return toplar_listesi
+
+    sahte_mi = False
+
+    # 1) Birden fazla top varsa ve hepsine birebir aynı numara yazıldıysa (Parti/Kazan/Fiş No)
+    if len(dolu_barkodlar) >= 2 and len(set(dolu_barkodlar)) == 1:
+        sahte_mi = True
+
+    # 2) Tamamı 1-3 haneli düz rakamlardan oluşuyorsa (Top Sıra No: 1, 2, 3, 4...)
+    if all(b.isdigit() and len(b) <= 3 for b in dolu_barkodlar):
+        sahte_mi = True
+
+    if sahte_mi:
+        for t in toplar_listesi:
+            t["barkod"] = ""
+
+    return toplar_listesi
 
 
 def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici, aktif_sekme):
@@ -66,7 +98,11 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             if st.button("🔍 Fotoğrafı Oku ve Tabloya Çıkar", type="primary", width="stretch", key="btn_fisi_oku"):
                 try:
                     with st.spinner("Yapay zeka fişteki barkod, metre ve kiloları okuyor..."):
-                        st.session_state["okunan_fis"] = fisi_yapay_zeka_ile_oku(foto_bilgi["bytes"])
+                        okunan_veri = fisi_yapay_zeka_ile_oku(foto_bilgi["bytes"])
+                        if isinstance(okunan_veri, dict) and "toplar" in okunan_veri:
+                            okunan_veri["toplar"] = _sahte_barkodlari_ayikla(okunan_veri["toplar"])
+                        st.session_state["okunan_fis"] = okunan_veri
+                        st.session_state["fis_editor_rev"] = st.session_state.get("fis_editor_rev", 0) + 1
                 except Exception as e:
                     st.error(f"⚠️ Fotoğraf okunurken hata oluştu, tekrar deneyin: {e}")
 
@@ -113,8 +149,20 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             ham_df["kg"] = 0.0
         ham_df = ham_df[["barkod", "metre", "kg"]]
 
+        # Fişte barkod yoksa tek tıkla barkod sütununu temizleme imkanı
+        if any(barkod_temizle(b) != "" for b in ham_df["barkod"]):
+            if st.button("🧹 Barkod Sütununu Temizle (Bu Fişte Barkod Yok)", key="btn_fis_barkod_sil"):
+                for t in st.session_state["okunan_fis"].get("toplar", []):
+                    t["barkod"] = ""
+                st.session_state["fis_editor_rev"] = st.session_state.get("fis_editor_rev", 0) + 1
+                st.rerun()
+
+        editor_rev = st.session_state.get("fis_editor_rev", 0)
         toplar_edit = st.data_editor(
-            ham_df, num_rows="dynamic", width="stretch",
+            ham_df,
+            num_rows="dynamic",
+            width="stretch",
+            key=f"fis_toplar_editor_{editor_rev}",
             column_config={
                 "barkod": st.column_config.TextColumn("Barkod No"),
                 "metre": st.column_config.NumberColumn("Metre (mt)", format="%.2f", step=0.1),
@@ -122,7 +170,17 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             }
         )
 
-        sistemde_var_olanlar, tablo_tekrarlar, barkodsuz_ayni = mukerrer_fis_kontrol(df_toplar, toplar_edit, b_ad, b_kod)
+        # Mükerrer kontrolünde aynı boyahane dışındaki kısa numaraların yanlış çakışmasını önle
+        df_toplar_kontrol = df_toplar.copy()
+        if not df_toplar_kontrol.empty and "boyahane" in df_toplar_kontrol.columns and b_ad.strip():
+            hedef_b_norm = tr_kucuk(b_ad.strip())
+            df_toplar_kontrol = df_toplar_kontrol[
+                df_toplar_kontrol["boyahane"].astype(str).apply(lambda x: tr_kucuk(x.strip()) == hedef_b_norm)
+            ].copy()
+
+        sistemde_var_olanlar, tablo_tekrarlar, barkodsuz_ayni = mukerrer_fis_kontrol(
+            df_toplar_kontrol, toplar_edit, b_ad, b_kod
+        )
         mukerrer_durumu_var = bool(sistemde_var_olanlar or tablo_tekrarlar or barkodsuz_ayni)
         mukerrer_onay_verildi = True
 
@@ -134,7 +192,7 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                     for x in sistemde_var_olanlar[:8]
                 ])
                 ek_not = f" ve {len(sistemde_var_olanlar) - 8} top daha" if len(sistemde_var_olanlar) > 8 else ""
-                uyari_parcalari.append(f"Bu fişteki **{len(sistemde_var_olanlar)} barkod** sistemde daha önce kayıtlı görünüyor ({cakisan_ozet}{ek_not}).")
+                uyari_parcalari.append(f"Bu fişteki **{len(sistemde_var_olanlar)} barkod** **{b_ad}** kayıtlarında daha önce eklenmiş görünüyor ({cakisan_ozet}{ek_not}).")
             if tablo_tekrarlar:
                 uyari_parcalari.append(f"Aynı barkod bu listede birden fazla kez geçiyor: **{', '.join(tablo_tekrarlar)}**.")
             if barkodsuz_ayni:
