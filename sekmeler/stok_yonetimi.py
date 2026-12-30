@@ -6,8 +6,10 @@ from datetime import datetime
 from config_db import (
     ws_toplar,
     ws_kartela,
+    ws_sevkiyat,
     TOPLAR_KOLONLARI,
     KARTELA_KOLONLARI,
+    SEVKİYAT_KOLONLARI,
     toplar_baslik_kontrol,
     kolonlari_tamamla,
     onbellegi_temizle,
@@ -95,7 +97,88 @@ def _kartela_yeni_kayit_ekle(df_kartela, kalite_ad, renk_no, renk_adi, aktif_kul
     ws_kartela.append_row(satir_listesi, value_input_option="USER_ENTERED")
 
 
-def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi):
+def _toplar_toplu_guncelle(guncelleme_haritasi):
+    """
+    guncelleme_haritasi: {
+        "123": {
+            "durum": "Hatalı" / "Depoda",
+            "metre": 54.20 (opsiyonel),
+            "kg": 16.10 (opsiyonel),
+            "raf_no": "..." (opsiyonel),
+            "not_ek": "[30.12 Hatalı Ayrıldı: ...]" (opsiyonel)
+        }
+    }
+    """
+    toplar_baslik_kontrol()
+    tum_top_degerler = ws_toplar.get_all_values()
+    t_baslik = tum_top_degerler[0]
+    for k in TOPLAR_KOLONLARI:
+        if k not in t_baslik:
+            t_baslik.append(k)
+
+    idx_id = t_baslik.index("id")
+    idx_mt = t_baslik.index("metre")
+    idx_kg = t_baslik.index("kg")
+    idx_durum = t_baslik.index("durum")
+    idx_raf = t_baslik.index("raf_no")
+    idx_not = t_baslik.index("konum_notu")
+
+    guncel_satirlar = [t_baslik]
+    for r in tum_top_degerler[1:]:
+        r_tam = r + [""] * (len(t_baslik) - len(r))
+        top_id_str = str(r_tam[idx_id]).strip()
+        if top_id_str in guncelleme_haritasi:
+            deg = guncelleme_haritasi[top_id_str]
+            if "durum" in deg and deg["durum"]:
+                r_tam[idx_durum] = str(deg["durum"]).strip()
+            if "metre" in deg and deg["metre"] is not None:
+                r_tam[idx_mt] = tr_sayi_yaz(deg["metre"])
+            if "kg" in deg and deg["kg"] is not None:
+                r_tam[idx_kg] = tr_sayi_yaz(deg["kg"])
+            if "raf_no" in deg and deg["raf_no"] is not None:
+                r_tam[idx_raf] = metin_hucre_temizle(deg["raf_no"])
+            if "not_ek" in deg and deg["not_ek"]:
+                eski_not = str(r_tam[idx_not]).strip()
+                r_tam[idx_not] = f"{eski_not} | {deg['not_ek']}".strip(" |")
+        guncel_satirlar.append(r_tam[:len(t_baslik)])
+
+    ws_toplar.clear()
+    ws_toplar.update("A1", guncel_satirlar, value_input_option="USER_ENTERED")
+
+
+def _sevkiyat_iade_notu_ekle(top_id_set, iade_not_metni):
+    try:
+        kolonlari_tamamla(ws_sevkiyat, SEVKİYAT_KOLONLARI)
+        tum_svk = ws_sevkiyat.get_all_values()
+        if len(tum_svk) <= 1:
+            return
+        s_baslik = tum_svk[0]
+        if "top_id" not in s_baslik:
+            return
+        idx_top_id = s_baslik.index("top_id")
+        idx_aciklama = s_baslik.index("aciklama") if "aciklama" in s_baslik else -1
+        if idx_aciklama < 0:
+            return
+
+        degisti = False
+        yeni_satirlar = [s_baslik]
+        for r in tum_svk[1:]:
+            r_tam = r + [""] * (len(s_baslik) - len(r))
+            if str(r_tam[idx_top_id]).strip() in top_id_set:
+                eski = str(r_tam[idx_aciklama]).strip()
+                if iade_not_metni not in eski:
+                    r_tam[idx_aciklama] = f"{eski} | {iade_not_metni}".strip(" |")
+                    degisti = True
+            yeni_satirlar.append(r_tam[:len(s_baslik)])
+
+        if degisti:
+            ws_sevkiyat.clear()
+            ws_sevkiyat.update("A1", yeni_satirlar, value_input_option="USER_ENTERED")
+    except Exception:
+        pass
+
+
+def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi, df_sevkiyat=None):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
     # Yatay kayar sekme çubuğu görünümü (asla başa atmayan kilitli yapı)
@@ -167,6 +250,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
 
     sekme_basliklari = [
         "📋 Depo Stok Listesi",
+        "⚠️ Hatalı Havuz & İade",
         "➕ Manuel Yeni Top Ekle",
         "✂️ Numune / Fire Düşümü",
         "🖼️ Hazır Stok Görseli",
@@ -214,7 +298,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             with fc1:
                 secili_kalite = st.selectbox("Kalite Filtrele", ["Tümü"] + sorted(df_tam["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar))
             with fc2:
-                secili_durum = st.selectbox("Durum Filtrele", ["Depoda", "Tümü", "Sevk Edildi"])
+                secili_durum = st.selectbox("Durum Filtrele", ["Depoda", "Hatalı", "Sevk Edildi", "Tümü"])
             with fc3:
                 raf_palet_ara = st.text_input("🗄️ Raf / Palet / Barkod Ara", placeholder="Örn: A-12, Palet 2, barkod...", key="stok_raf_ara")
 
@@ -262,7 +346,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                     "konum_notu": st.column_config.TextColumn("🪵 Palet / Konum Notu"),
                     "kg": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.1, format="%.2f"),
                     "barkod": st.column_config.TextColumn("Barkod No"),
-                    "durum": st.column_config.SelectboxColumn("Durum", options=["Depoda", "Sevk Edildi"], default="Depoda"),
+                    "durum": st.column_config.SelectboxColumn("Durum", options=["Depoda", "Hatalı", "Sevk Edildi"], default="Depoda"),
                     "id": st.column_config.NumberColumn("Top ID", format="%d"),
                     "ekleyen": st.column_config.TextColumn("Giriş Yapan"),
                     "ekleme_tarihi": st.column_config.TextColumn("Giriş Zamanı"),
@@ -313,7 +397,297 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 st.rerun()
 
     # -----------------------------------------------------------------------
-    # 2. SEKME: MANUEL YENİ TOP EKLE
+    # 2. SEKME: HATALI STOK HAVUZU & İADE İŞLEMLERİ
+    # -----------------------------------------------------------------------
+    elif secili_sekme == "⚠️ Hatalı Havuz & İade":
+        st.markdown("#### ⚠️ Hatalı / Defolu Stok Havuzu & İade Yönetimi")
+        st.caption(
+            "Bu havuzdaki toplar sağlam satış stoğundan ve müşteri kataloğundan ayrı tutulur; yanlışlıkla normal sevkiyata eklenmez."
+        )
+
+        # Ortak zenginleştirilmiş tablo hazırla
+        df_zengin = pd.DataFrame()
+        if not df_toplar.empty:
+            df_zengin = df_toplar.copy()
+            df_zengin["id_int"] = pd.to_numeric(df_zengin["id"], errors="coerce").fillna(0).astype(int)
+            df_zengin["renk_no"] = df_zengin["renk_no"].astype(str).str.strip()
+            df_zengin["durum_temiz"] = df_zengin["durum"].astype(str).str.strip()
+            df_zengin["metre_num"] = df_zengin["metre"].apply(sayi_temizle)
+            df_zengin["kg_num"] = df_zengin["kg"].apply(sayi_temizle)
+            df_zengin["barkod_temiz"] = df_zengin["barkod"].apply(barkod_temizle) if "barkod" in df_zengin.columns else ""
+            df_zengin["raf_no"] = df_zengin["raf_no"].fillna("").astype(str) if "raf_no" in df_zengin.columns else ""
+            df_zengin["konum_notu"] = df_zengin["konum_notu"].fillna("").astype(str) if "konum_notu" in df_zengin.columns else ""
+            df_zengin["boyahane"] = df_zengin["boyahane"].fillna("").astype(str) if "boyahane" in df_zengin.columns else ""
+
+            k_map_h = df_kartela.copy() if not df_kartela.empty else pd.DataFrame(columns=["renk_no", "kalite_ad", "renk_adi"])
+            k_map_h["renk_no"] = k_map_h["renk_no"].astype(str).str.strip()
+            df_zengin = df_zengin.merge(k_map_h[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
+            df_zengin["kalite_ad"] = df_zengin["kalite_ad"].fillna("Tanımsız")
+            df_zengin["renk_adi"] = df_zengin["renk_adi"].fillna("")
+
+        hatali_df = (
+            df_zengin[df_zengin["durum_temiz"] == "Hatalı"]
+            .sort_values("id_int", ascending=False)
+            .reset_index(drop=True)
+            if not df_zengin.empty else pd.DataFrame()
+        )
+
+        # Üst özet metrikler
+        hm1, hm2, hm3 = st.columns(3)
+        hm1.metric("Hatalı Havuz Top Sayısı", f"{len(hatali_df)} Top")
+        hm2.metric("Hatalı Havuz Toplam Metre", f"{float(hatali_df['metre_num'].sum()) if not hatali_df.empty else 0.0:.2f} mt")
+        hm3.metric("Hatalı Havuz Toplam Kilo", f"{float(hatali_df['kg_num'].sum()) if not hatali_df.empty else 0.0:.2f} kg")
+
+        st.markdown("---")
+
+        # --- BÖLÜM A: MÜŞTERİDEN İADE GELEN TOPU SİSTEME İŞLEME ---
+        with st.expander("↩️ Müşteriden İade Gelen Topu Geri Al (Sağlam Stoğa veya Hatalı Havuzuna)", expanded=True):
+            sevk_edilmis_df = (
+                df_zengin[df_zengin["durum_temiz"] == "Sevk Edildi"]
+                .sort_values("id_int", ascending=False)
+                .reset_index(drop=True)
+                if not df_zengin.empty else pd.DataFrame()
+            )
+
+            if sevk_edilmis_df.empty:
+                st.info("Sistemde şu an 'Sevk Edildi' durumunda kayıtlı top bulunmuyor. Yeni bir iade topu ise '➕ Manuel Yeni Top Ekle' sekmesinden doğrudan Hatalı Havuzuna veya Depoya girebilirsiniz.")
+            else:
+                # Sevkiyat tablosundan müşteri ve fiş eşleşmesi bul
+                son_svk_map = {}
+                if df_sevkiyat is not None and not df_sevkiyat.empty and "top_id" in df_sevkiyat.columns:
+                    svk_tmp = df_sevkiyat.copy()
+                    svk_tmp["top_id_str"] = svk_tmp["top_id"].astype(str).str.strip()
+                    for _, sr in svk_tmp.iterrows():
+                        tid = sr["top_id_str"]
+                        firma_s = str(sr.get("firma_adi", "")).strip()
+                        fis_s = str(sr.get("fis_no", "")).strip()
+                        tarih_s = str(sr.get("tarih", "")).strip()
+                        son_svk_map[tid] = f"{firma_s} (Fiş: {fis_s} - {tarih_s})".strip()
+
+                iade_etiketler = []
+                iade_row_map = {}
+                for _, r in sevk_edilmis_df.iterrows():
+                    tid_s = str(int(r["id_int"]))
+                    svk_bilgi = son_svk_map.get(tid_s, "Sevk Kaydı")
+                    bk_ek = f" [Barkod: {r['barkod_temiz']}]" if r["barkod_temiz"] else ""
+                    etk = (
+                        f"Top #{tid_s} | {r['kalite_ad']} — {r['renk_no']} {r['renk_adi']} | "
+                        f"{r['metre_num']:.2f} mt{bk_ek} → {svk_bilgi}"
+                    )
+                    iade_etiketler.append(etk)
+                    iade_row_map[etk] = (r, svk_bilgi)
+
+                secilen_iade_etiket = st.selectbox(
+                    "İade Gelen Topu Seçin (Barkod, Müşteri, Fiş No veya Top No yazarak arayın)",
+                    options=iade_etiketler,
+                    index=None,
+                    placeholder="Örn: 0001136794, Emir Haccar, #145...",
+                    key="iade_top_secim_kutusu",
+                )
+
+                if secilen_iade_etiket:
+                    i_row, i_svk_bilgi = iade_row_map[secilen_iade_etiket]
+                    ic1, ic2, ic3 = st.columns([1.4, 1.0, 1.2])
+                    with ic1:
+                        iade_hedef_durum = st.radio(
+                            "İade Gelen Top Nereye Alınsın?",
+                            options=[
+                                "⚠️ Hatalı / Defolu Havuzuna Ayır",
+                                "✅ Sağlam — 1. Kalite Depo Stoğuna Geri Al",
+                            ],
+                            key="iade_hedef_secim",
+                        )
+                    with ic2:
+                        donen_mt = st.number_input(
+                            f"Dönen Metre (Giden: {i_row['metre_num']:.2f} mt)",
+                            min_value=0.10,
+                            max_value=max(500.0, float(i_row["metre_num"]) * 1.5),
+                            value=float(i_row["metre_num"]) if i_row["metre_num"] > 0 else 1.0,
+                            step=0.10,
+                            format="%.2f",
+                            key="iade_donen_mt",
+                        )
+                    with ic3:
+                        iade_raf = st.text_input(
+                            "🗄️ Yeni Raf / Hatalı Bölge",
+                            value=i_row["raf_no"],
+                            placeholder="Örn: Hatalı-1, Defo Köşesi...",
+                            key="iade_raf_input",
+                        )
+
+                    iade_sebep = st.text_input(
+                        "İade Nedeni / Açıklama *",
+                        placeholder="Örn: Boya ton farkı, Dokuma hatası, Müşteri renk vazgeçti...",
+                        key="iade_sebep_input",
+                    )
+
+                    if st.button("↩️ İadeyi Onayla ve Sisteme İşle", type="primary", use_container_width=True, key="btn_iade_isle"):
+                        hedef_durum_kod = "Hatalı" if iade_hedef_durum.startswith("⚠️") else "Depoda"
+                        eski_mt = float(i_row["metre_num"])
+                        eski_kg = float(i_row["kg_num"])
+                        yeni_kg = round(eski_kg * (donen_mt / eski_mt), 2) if eski_mt > 0 else eski_kg
+
+                        tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+                        sebep_temiz = iade_sebep.strip() or ("Kusurlu İade" if hedef_durum_kod == "Hatalı" else "Sağlam İade")
+                        not_metni = f"[{tarih_kisa} İADE ({hedef_durum_kod}): {sebep_temiz} | {donen_mt:.2f} mt - {aktif_kullanici}]"
+                        tid_hedef = str(int(i_row["id_int"]))
+
+                        with st.spinner("İade top stoğa işleniyor..."):
+                            _toplar_toplu_guncelle({
+                                tid_hedef: {
+                                    "durum": hedef_durum_kod,
+                                    "metre": round(float(donen_mt), 2),
+                                    "kg": yeni_kg,
+                                    "raf_no": iade_raf.strip(),
+                                    "not_ek": not_metni,
+                                }
+                            })
+                            _sevkiyat_iade_notu_ekle(
+                                {tid_hedef},
+                                f"[İADE ALINDI {tarih_kisa} -> {hedef_durum_kod}: {sebep_temiz}]",
+                            )
+
+                        onbellegi_temizle()
+                        hedef_etiket = "⚠️ Hatalı Stok Havuzuna" if hedef_durum_kod == "Hatalı" else "✅ 1. Kalite Depo Stoğuna"
+                        st.session_state["basari_mesaji"] = (
+                            f"↩️ Top #{tid_hedef} ({donen_mt:.2f} mt) **{i_svk_bilgi}** kaydından iade alınarak **{hedef_etiket}** aktarıldı!"
+                        )
+                        st.rerun()
+
+        # --- BÖLÜM B: DEPODAKİ / PARTİDEKİ SAĞLAM TOPU HATALI HAVUZUNA AYIRMA ---
+        with st.expander("🚫 Depodaki / Partideki Topu Hatalı Havuzuna Ayır", expanded=False):
+            if depoda_hazir_df.empty:
+                st.info("Depoda şu an sağlam durumda ayrılacak top bulunmuyor.")
+            else:
+                st.caption("Parti içinden defolu çıkan veya kalite kontrolde hatalı tespit edilen topları seçip tek seferde Hatalı Havuzuna alabilirsiniz.")
+                secilen_hatali_ayir = st.multiselect(
+                    "Hatalı Havuzuna Ayrılacak Topları Seçin",
+                    options=depoda_hazir_df["etiket"].tolist(),
+                    placeholder="Barkod, kalite, renk veya top no yazarak seçin...",
+                    key="depodan_hataliya_secim",
+                )
+                ha_c1, ha_c2 = st.columns([2, 1])
+                with ha_c1:
+                    hata_sebebi_giris = st.text_input(
+                        "Hata / Kusur Açıklaması *",
+                        placeholder="Örn: Çözgü izi, Boyahane lekesi, Kenar yırtığı, Parti 42 defo...",
+                        key="depodan_hatali_sebep",
+                    )
+                with ha_c2:
+                    hatali_bolge_raf = st.text_input(
+                        "🗄️ Hatalı Raf / Köşe (Opsiyonel)",
+                        placeholder="Örn: Hatalı Alan-A",
+                        key="depodan_hatali_raf",
+                    )
+
+                if secilen_hatali_ayir:
+                    sec_h_df = depoda_hazir_df[depoda_hazir_df["etiket"].isin(secilen_hatali_ayir)]
+                    st.warning(
+                        f"⚠️ Seçili **{len(sec_h_df)} top** ({float(sec_h_df['metre_num'].sum()):.2f} mt) "
+                        f"normal satış stoğundan çıkarılıp **Hatalı Havuzu**na alınacak."
+                    )
+
+                if st.button("🚫 Seçili Topları Hatalı Havuzuna Aktar", type="primary", use_container_width=True, key="btn_hatali_havuzuna_aktar"):
+                    if not secilen_hatali_ayir:
+                        st.error("⚠️ Lütfen en az 1 top seçin.")
+                    else:
+                        sec_h_df = depoda_hazir_df[depoda_hazir_df["etiket"].isin(secilen_hatali_ayir)]
+                        tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+                        sebep_txt = hata_sebebi_giris.strip() or "Kalite kontrol hatalı ayrım"
+                        guncelleme_map = {}
+                        for _, r in sec_h_df.iterrows():
+                            tid_s = str(int(r["id_int"]))
+                            guncelleme_map[tid_s] = {
+                                "durum": "Hatalı",
+                                "raf_no": hatali_bolge_raf.strip() if hatali_bolge_raf.strip() else None,
+                                "not_ek": f"[{tarih_kisa} HATALI AYRILDI: {sebep_txt} - {aktif_kullanici}]",
+                            }
+
+                        with st.spinner("Toplar Hatalı Havuzuna aktarılıyor..."):
+                            _toplar_toplu_guncelle(guncelleme_map)
+
+                        onbellegi_temizle()
+                        st.session_state["basari_mesaji"] = (
+                            f"🚫 **{len(sec_h_df)} top** ({float(sec_h_df['metre_num'].sum()):.2f} mt) **Hatalı Havuzu**na aktarıldı!"
+                        )
+                        st.rerun()
+
+        # --- BÖLÜM C: HATALI STOK HAVUZU LİSTESİ & SAĞLAM STOĞA GERİ ALMA ---
+        st.markdown("#### 📋 Hatalı Stok Havuzu Listesi")
+        if hatali_df.empty:
+            st.success("✅ Hatalı stok havuzunda şu an hiç top bulunmuyor.")
+        else:
+            # Kalite bazlı özet
+            ozet_h = (
+                hatali_df.groupby(["kalite_ad", "renk_no", "renk_adi"], as_index=False)
+                .agg(Top=("id_int", "count"), Metre=("metre_num", "sum"), Kg=("kg_num", "sum"))
+                .sort_values(["kalite_ad", "Metre"], ascending=[True, False])
+            )
+            with st.expander("📊 Kalite & Renk Bazlı Hatalı Stok Özeti", expanded=False):
+                st.dataframe(
+                    ozet_h.rename(columns={
+                        "kalite_ad": "Kalite Adı",
+                        "renk_no": "Renk No",
+                        "renk_adi": "Renk Adı",
+                        "Metre": "Toplam Metre (mt)",
+                        "Kg": "Toplam Kilo (kg)",
+                    }),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+            gosterim_h = hatali_df[[
+                "id_int", "kalite_ad", "renk_no", "renk_adi",
+                "metre_num", "kg_num", "barkod_temiz", "boyahane", "raf_no", "konum_notu"
+            ]].rename(columns={
+                "id_int": "Top ID",
+                "kalite_ad": "Kalite Adı",
+                "renk_no": "Renk No",
+                "renk_adi": "Renk Adı",
+                "metre_num": "Metre (mt)",
+                "kg_num": "Kilo (kg)",
+                "barkod_temiz": "Barkod",
+                "boyahane": "Boyahane",
+                "raf_no": "Raf / Bölge",
+                "konum_notu": "Hata / İade Geçmişi",
+            })
+            st.dataframe(gosterim_h, use_container_width=True, hide_index=True, height=360)
+
+            # Hatalı havuzundan sağlam stoğa geri döndürme (tamir / yanlış ayrım düzeltme)
+            st.markdown("**♻️ Hatalı Havuzundan Sağlam Stoğa Geri Al (Tamir / Düzeltme)**")
+            hatali_df["h_etiket"] = [
+                f"Top #{r_id} | {k_ad} — {r_no} {r_ad}".strip() + f" | {mt:.2f} mt" + (f" [Barkod: {bk}]" if bk else "")
+                for r_id, k_ad, r_no, r_ad, mt, bk in zip(
+                    hatali_df["id_int"], hatali_df["kalite_ad"], hatali_df["renk_no"],
+                    hatali_df["renk_adi"], hatali_df["metre_num"], hatali_df["barkod_temiz"]
+                )
+            ]
+            geri_secilenler = st.multiselect(
+                "Tekrar 1. Kalite Satış Stoğuna ('Depoda') Alınacak Topları Seçin",
+                options=hatali_df["h_etiket"].tolist(),
+                key="hatali_geri_al_secim",
+            )
+            if geri_secilenler:
+                if st.button("✅ Seçili Topları Sağlam Stoğa ('Depoda') Geri Döndür", type="primary", use_container_width=True, key="btn_hatali_geri_al"):
+                    geri_df = hatali_df[hatali_df["h_etiket"].isin(geri_secilenler)]
+                    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+                    g_map = {
+                        str(int(r["id_int"])): {
+                            "durum": "Depoda",
+                            "not_ek": f"[{tarih_kisa} SAĞLAM STOĞA GERİ ALINDI - {aktif_kullanici}]",
+                        }
+                        for _, r in geri_df.iterrows()
+                    }
+                    with st.spinner("Toplar sağlam stoğa geri alınıyor..."):
+                        _toplar_toplu_guncelle(g_map)
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = (
+                        f"✅ **{len(geri_df)} top** ({float(geri_df['metre_num'].sum()):.2f} mt) tekrar 1. kalite satış stoğuna alındı!"
+                    )
+                    st.rerun()
+
+    # -----------------------------------------------------------------------
+    # 3. SEKME: MANUEL YENİ TOP EKLE
     # -----------------------------------------------------------------------
     elif secili_sekme == "➕ Manuel Yeni Top Ekle":
         st.markdown("#### ➕ Manuel Yeni Top Ekle")
@@ -418,13 +792,15 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 st.info("  •  ".join(eklenecek_bilgiler))
 
         with st.form(key=f"form_manuel_top_ekle_{sayac_m}", clear_on_submit=False):
-            mc_b1, mc_raf, mc_not = st.columns([1.2, 1, 1.5])
+            mc_b1, mc_durum, mc_raf, mc_not = st.columns([1.1, 1.1, 0.9, 1.3])
             with mc_b1:
                 m_boyahane = st.text_input("Boyahane / Kaynak", value="Manuel Giriş")
+            with mc_durum:
+                m_hedef_durum = st.selectbox("Stok Havuzu", ["Depoda", "Hatalı"])
             with mc_raf:
-                m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Raf 3...")
+                m_raf = st.text_input("🗄️ Raf Numarası", placeholder="Örn: A-12, Hatalı-1...")
             with mc_not:
-                m_konum_notu = st.text_input("🪵 Palet / Konum Notu", placeholder="Örn: Palet 2 üzeri...")
+                m_konum_notu = st.text_input("🪵 Palet / Konum / Hata Notu", placeholder="Örn: Palet 2, Müşteri iadesi...")
 
             hizli_metre_metni = st.text_area(
                 "Metre Girişi *",
@@ -506,7 +882,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                             "-",
                             tr_sayi_yaz(mt_val),
                             tr_sayi_yaz(kg_val),
-                            "Depoda",
+                            m_hedef_durum,
                             bk_val,
                             aktif_kullanici,
                             zaman,
@@ -520,14 +896,15 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 onbellegi_temizle()
                 toplam_eklenen_mt = sum(x[0] for x in gecerli_toplar)
                 renk_gosterim = f"{kesin_renk_no} {kesin_renk_adi}".strip()
+                havuz_etiket = "⚠️ Hatalı Havuzuna" if m_hedef_durum == "Hatalı" else "stoğa"
                 st.session_state["basari_mesaji"] = (
                     f"✅ **{kesin_kalite_adi} — {renk_gosterim}** için **{len(gecerli_toplar)} top** "
-                    f"(Toplam **{toplam_eklenen_mt:.2f} mt**) **{aktif_kullanici}** tarafından stoğa eklendi!{kartela_ek_not}"
+                    f"(Toplam **{toplam_eklenen_mt:.2f} mt**) **{aktif_kullanici}** tarafından {havuz_etiket} eklendi!{kartela_ek_not}"
                 )
                 st.rerun()
 
     # -----------------------------------------------------------------------
-    # 3. SEKME: KARTELA / NUMUNE / FİRE METRE DÜŞÜMÜ
+    # 4. SEKME: KARTELA / NUMUNE / FİRE METRE DÜŞÜMÜ
     # -----------------------------------------------------------------------
     elif secili_sekme == "✂️ Numune / Fire Düşümü":
         st.markdown("#### ✂️ Kartela / Numune Kesimi & Fire Metre Düşümü")
@@ -616,7 +993,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                     st.rerun()
 
     # -----------------------------------------------------------------------
-    # 4. SEKME: HAZIR STOK LİSTESİ GÖRSELİ
+    # 5. SEKME: HAZIR STOK LİSTESİ GÖRSELİ
     # -----------------------------------------------------------------------
     elif secili_sekme == "🖼️ Hazır Stok Görseli":
         st.markdown("#### 🖼️ Hazır Stok Listesi Görseli (Ürün & Renk Bazlı)")
@@ -671,7 +1048,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             st.info("Henüz stok kaydı bulunmuyor.")
 
     # -----------------------------------------------------------------------
-    # 5. SEKME: TOPLU TOP SİLME (YALNIZCA ADMIN)
+    # 6. SEKME: TOPLU TOP SİLME (YALNIZCA ADMIN)
     # -----------------------------------------------------------------------
     elif secili_sekme == "🗑️ Toplu Top Sil" and admin_mi:
         st.markdown("#### 🗑️ Yanlış Girilen Topları Toplu Sil (Admin)")
