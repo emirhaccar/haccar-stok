@@ -86,13 +86,25 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
 
     st.subheader("🎨 Kartela & Renk Tanımlama")
 
-    tab_kartela_yukle, tab_kartela_liste, tab_boyahane_esl = st.tabs([
-        "🖼️ Kartela Yükle & Renk Ekle",
-        f"📋 Kayıtlı Kartelalar ({len(df_kartela)})",
-        f"🔗 Boyahane Eşleştirme ({len(df_eslestirme)})",
-    ])
+    krt_sekme_kodlari = ["yukle", "liste", "eslestirme"]
+    krt_etiketler = {
+        "yukle": "🖼️ Kartela Yükle & Renk Ekle",
+        "liste": f"📋 Kayıtlı Kartelalar ({len(df_kartela)})",
+        "eslestirme": f"🔗 Boyahane Eşleştirme ({len(df_eslestirme)})",
+    }
+    if "kartela_tanim_alt_sekme" not in st.session_state or st.session_state["kartela_tanim_alt_sekme"] not in krt_sekme_kodlari:
+        st.session_state["kartela_tanim_alt_sekme"] = "yukle"
 
-    with tab_kartela_yukle:
+    secili_krt_sekme = st.radio(
+        "Kartela Alt Sekmeleri",
+        options=krt_sekme_kodlari,
+        format_func=lambda k: krt_etiketler[k],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="kartela_tanim_alt_sekme",
+    )
+
+    if secili_krt_sekme == "yukle":
         st.markdown("#### 🖼️ Yüksek Çözünürlüklü Kartela Fotoğrafı Yükle")
         st.caption("Her kalite için tek bir yüksek çözünürlüklü kartela fotoğrafı yükleyin; stoktaki aynı kalite adına sahip tüm renklerle otomatik eşleşir.")
 
@@ -215,7 +227,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                     st.session_state["basari_mesaji"] = f"✅ {r_no.strip()} - {k_ad.strip()} eklendi!"
                     st.rerun()
 
-    with tab_kartela_liste:
+    elif secili_krt_sekme == "liste":
         if not df_kartela.empty:
             k_tam_df = df_kartela.copy()
             for col in KARTELA_KOLONLARI:
@@ -328,7 +340,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
         else:
             st.info("Henüz kayıtlı kartela rengi yok.")
 
-    with tab_boyahane_esl:
+    elif secili_krt_sekme == "eslestirme":
         esl_df = df_eslestirme[ESLESTIRME_KOLONLARI].copy() if not df_eslestirme.empty else pd.DataFrame(columns=ESLESTIRME_KOLONLARI)
         for col in ESLESTIRME_KOLONLARI:
             esl_df[col] = esl_df[col].fillna("").astype(str)
@@ -408,7 +420,6 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
         label_visibility="collapsed",
         key="ozet_musteri_aktif_alt_sekme",
     )
-    st.markdown("---")
 
     # 1. SEKME: ANLIK DEPO ÖZETİ
     if secili_alt_sekme == "ozet":
@@ -429,17 +440,28 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             stok_ozet["Kartela"] = df_kartela["gorsel_url"].apply(lambda x: "✅ Var" if str(x).strip() else "-") if "gorsel_url" in df_kartela.columns else "-"
             stok_ozet = stok_ozet.sort_values(by="kalite_ad", key=lambda s: s.map(_tr_alfabetik_anahtar))
 
-            ozet_kalite_sec = st.selectbox(
-                "Kalite Filtrele",
-                ["Tümü"] + sorted(stok_ozet["kalite_ad"].astype(str).unique().tolist(), key=_tr_alfabetik_anahtar),
-                key="ozet_kalite_filtre"
-            )
-            sadece_stoklu = st.checkbox("Sadece Depoda Olanlar", value=False, key="ozet_sadece_stoklu")
+            fc1, fc2 = st.columns([2, 1])
+            with fc1:
+                ozet_kalite_sec = st.selectbox(
+                    "Kalite Filtrele",
+                    ["Tümü"] + sorted(stok_ozet["kalite_ad"].astype(str).unique().tolist(), key=_tr_alfabetik_anahtar),
+                    key="ozet_kalite_filtre"
+                )
+            with fc2:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                sadece_stoklu = st.checkbox("Sadece Depoda Olanlar", value=False, key="ozet_sadece_stoklu")
 
             if ozet_kalite_sec != "Tümü":
                 stok_ozet = stok_ozet[stok_ozet["kalite_ad"] == ozet_kalite_sec]
             if sadece_stoklu:
                 stok_ozet = stok_ozet[stok_ozet["Metre"] > 0]
+
+            # Tek Bakışta Özet Metrik Kartları
+            om1, om2, om3, om4 = st.columns(4)
+            om1.metric("Stoklu Renk", f"{int((stok_ozet['Metre'] > 0).sum())} / {len(stok_ozet)}")
+            om2.metric("Toplam Top", f"{int(stok_ozet['Top'].sum())} Top")
+            om3.metric("Toplam Metre", f"{float(stok_ozet['Metre'].sum()):,.2f} mt")
+            om4.metric("Toplam Kilo", f"{float(stok_ozet['Kg'].sum()):,.2f} kg")
 
             st.caption("↕️ Sıralamak için doğrudan tablo başlıklarına dokunun.")
             st.dataframe(
@@ -464,12 +486,24 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
         katalog_url = "https://haccarstok-sevkiyat.streamlit.app/?musteri=1"
         st.caption(f"🌐 Canlı katalog adresi: **{katalog_url}**")
 
-        tab_loglar, tab_davetler = st.tabs([
-            f"🕒 Giriş Logları ({len(df_katalog_giris)})",
-            "🔑 Tanımlı Şifreler & Davet",
-        ])
+        log_alt_kodlar = ["loglar", "davetler"]
+        log_alt_etiketler = {
+            "loglar": f"🕒 Giriş Logları ({len(df_katalog_giris)})",
+            "davetler": "🔑 Tanımlı Şifreler & Davet",
+        }
+        if "katalog_log_alt_sekme" not in st.session_state or st.session_state["katalog_log_alt_sekme"] not in log_alt_kodlar:
+            st.session_state["katalog_log_alt_sekme"] = "loglar"
 
-        with tab_loglar:
+        secili_log_alt = st.radio(
+            "Katalog Log Alt Sekmesi",
+            options=log_alt_kodlar,
+            format_func=lambda k: log_alt_etiketler[k],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="katalog_log_alt_sekme",
+        )
+
+        if secili_log_alt == "loglar":
             if df_katalog_giris.empty:
                 st.info("Henüz katalog giriş kaydı bulunmuyor. Müşteriler `?musteri=1` linkinden giriş yaptığında tarih ve saat burada listelenecektir.")
             else:
@@ -539,7 +573,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                                     st.session_state["basari_mesaji"] = f"✅ '{lfirma}' katalog girişi onaylandı!"
                                     st.rerun()
 
-        with tab_davetler:
+        elif secili_log_alt == "davetler":
             if not df_musteriler.empty and "portal_sifre" in df_musteriler.columns:
                 sifreli_df = df_musteriler[df_musteriler["portal_sifre"].fillna("").astype(str).str.strip() != ""].copy()
                 if sifreli_df.empty:
@@ -589,7 +623,6 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
     elif secili_alt_sekme == "musteri":
         st.subheader("👥 Kayıtlı Müşteri Havuzu (Sevk Adresi, Telefon & Katalog Şifresi)")
 
-        # Karteladaki benzersiz kalite isimleri (müşteri bazlı filtre atamak için)
         tum_kalite_adlari = []
         if not df_kartela.empty and "kalite_ad" in df_kartela.columns:
             gorulen_norm = set()
@@ -649,12 +682,15 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             )
 
             if secili_mus_alt == "liste":
-                musteri_arama = st.text_input("🔍 Müşteri Ara", placeholder="Firma, tel, adres, il, kalite...", key="musteri_havuzu_arama")
-                musteri_erisim_f = st.selectbox(
-                    "Erişim Filtresi",
-                    ["Tümü", "Aktif", "Pasif", "Şifresi Tanımlı", "Kalite Kısıtlı"],
-                    key="musteri_havuzu_erisim_f"
-                )
+                mc1, mc2 = st.columns([2, 1])
+                with mc1:
+                    musteri_arama = st.text_input("🔍 Müşteri Ara", placeholder="Firma, tel, adres, il, kalite...", key="musteri_havuzu_arama")
+                with mc2:
+                    musteri_erisim_f = st.selectbox(
+                        "Erişim Filtresi",
+                        ["Tümü", "Aktif", "Pasif", "Şifresi Tanımlı", "Kalite Kısıtlı"],
+                        key="musteri_havuzu_erisim_f"
+                    )
 
                 gosterim_k = [
                     "firma_adi", "telefon", "portal_sifre", "portal_durum",
@@ -746,7 +782,6 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                         mevcut_izin_str = str(secili_row.get("izinli_kaliteler", "")).strip()
                         mevcut_parcalar = [p.strip() for p in mevcut_izin_str.split(",") if p.strip()]
 
-                        # Karteladaki gerçek isimlerle eşleştir
                         norm_to_gercek = {tr_kucuk(k): k for k in tum_kalite_adlari}
                         varsayilan_secimler = []
                         secenek_havuzu = list(tum_kalite_adlari)
@@ -878,12 +913,24 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
     # 4. SEKME: ADMIN KULLANICI & YETKİ YÖNETİMİ
     elif secili_alt_sekme == "yetki" and admin_mi:
         st.subheader("🔐 Kullanıcı & Yetki Yönetimi (Admin Paneli)")
-        tab_kul_liste, tab_kul_ekle = st.tabs([
-            "👥 Kayıtlı Kullanıcılar",
-            "➕ Yeni Kullanıcı Ekle",
-        ])
+        kul_alt_kodlar = ["liste", "ekle"]
+        kul_alt_etiketler = {
+            "liste": "👥 Kayıtlı Kullanıcılar",
+            "ekle": "➕ Yeni Kullanıcı Ekle",
+        }
+        if "yetki_panel_alt_sekme" not in st.session_state or st.session_state["yetki_panel_alt_sekme"] not in kul_alt_kodlar:
+            st.session_state["yetki_panel_alt_sekme"] = "liste"
 
-        with tab_kul_liste:
+        secili_kul_alt = st.radio(
+            "Kullanıcı Panel Alt Sekmesi",
+            options=kul_alt_kodlar,
+            format_func=lambda k: kul_alt_etiketler[k],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="yetki_panel_alt_sekme",
+        )
+
+        if secili_kul_alt == "liste":
             kul_tablo_df = df_kullanicilar[KULLANICI_KOLONLARI].copy()
             for col in KULLANICI_KOLONLARI:
                 kul_tablo_df[col] = kul_tablo_df[col].fillna("").astype(str)
@@ -928,7 +975,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     st.session_state["basari_mesaji"] = "✅ Kullanıcı ve yetki ayarları güncellendi!"
                     st.rerun()
 
-        with tab_kul_ekle:
+        elif secili_kul_alt == "ekle":
             yeni_kul_ad = st.text_input("Kullanıcı Adı (Örn: Ahmet, Depo1)", key="yeni_kul_ad")
             yeni_kul_sifre = st.text_input("Şifre", key="yeni_kul_sifre")
             yeni_kul_rol = st.selectbox("Rol / Yetki", ["Personel", "Admin"], key="yeni_kul_rol")
