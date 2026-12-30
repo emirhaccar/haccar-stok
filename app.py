@@ -117,9 +117,8 @@ st.markdown("""
         width: 100% !important;
     }
 
-    /* YATAY KAYAR SEKME ÇUBUĞU (Ana İçerik Alanındaki Tüm st.radio Sekmeleri İçin) */
-    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"],
-    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] {
+    /* KESİN YATAY KAYAR SEKME ÇUBUĞU (horizontal=True olan tüm st.radio bileşenleri için) */
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] {
         display: flex !important;
         flex-direction: row !important;
         flex-wrap: nowrap !important;
@@ -129,38 +128,35 @@ st.markdown("""
         -webkit-overflow-scrolling: touch !important;
         gap: 8px !important;
         width: 100% !important;
+        max-width: 100% !important;
         border-bottom: 1px solid rgba(148, 163, 184, 0.32) !important;
-        padding: 4px 2px 8px 2px !important;
+        padding: 4px 2px 10px 2px !important;
         margin-bottom: 14px !important;
         scrollbar-width: none !important;
     }
-    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"]::-webkit-scrollbar,
-    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"]::-webkit-scrollbar {
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"]::-webkit-scrollbar {
         display: none !important;
     }
-    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"],
-    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"] {
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] label {
         display: inline-flex !important;
         flex: 0 0 auto !important;
         width: auto !important;
         min-width: max-content !important;
         white-space: nowrap !important;
-        background: rgba(148, 163, 184, 0.10) !important;
-        border: 1px solid rgba(148, 163, 184, 0.25) !important;
+        background: rgba(148, 163, 184, 0.12) !important;
+        border: 1px solid rgba(148, 163, 184, 0.28) !important;
         border-radius: 9px !important;
         padding: 8px 15px !important;
         margin: 0 !important;
         cursor: pointer !important;
         font-size: 13.5px !important;
         font-weight: 500 !important;
-        opacity: 0.85 !important;
+        opacity: 0.88 !important;
     }
-    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"] > div:first-child,
-    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"] > div:first-child {
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] label > div:first-child {
         display: none !important;
     }
-    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked),
-    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) {
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] label:has(input:checked) {
         background: #991b1b !important;
         border-color: #991b1b !important;
         color: #ffffff !important;
@@ -168,8 +164,9 @@ st.markdown("""
         opacity: 1 !important;
         box-shadow: 0 2px 6px rgba(153, 27, 27, 0.25) !important;
     }
-    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) p,
-    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) p {
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] label:has(input:checked) p,
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] label:has(input:checked) span,
+    div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] label:has(input:checked) div {
         color: #ffffff !important;
     }
 
@@ -460,3 +457,29 @@ elif aktif_sekme == "🎨 Kartela & Renk Tanımlama":
     render_renk_eslestirme(df_eslestirme, df_kartela)
 elif aktif_sekme == "📊 Özet, Kartela & Müşteriler":
     render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, df_katalog_giris, ADMIN_MI)
+
+# Yatay kayar sekme çubuklarını rerun sonrası seçili sekmede ve aynı kaydırma konumunda kilitle
+components.html(f"""
+<!-- scroll_lock_{aktif_sekme} -->
+<script>
+(function() {{
+    const doc = window.parent.document;
+    const gruplar = doc.querySelectorAll('div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"]');
+    gruplar.forEach((grp, idx) => {{
+        const anahtar = 'haccar_tab_scroll_' + idx;
+        const kayitli = window.parent.sessionStorage.getItem(anahtar);
+        if (kayitli !== null) {{
+            grp.scrollLeft = parseInt(kayitli, 10) || 0;
+        }} else {{
+            const aktifLbl = grp.querySelector('label:has(input:checked)');
+            if (aktifLbl) {{
+                aktifLbl.scrollIntoView({{ behavior: 'instant', block: 'nearest', inline: 'center' }});
+            }}
+        }}
+        grp.addEventListener('scroll', () => {{
+            window.parent.sessionStorage.setItem(anahtar, String(grp.scrollLeft));
+        }}, {{ passive: true }});
+    }});
+}})();
+</script>
+""", height=0)
