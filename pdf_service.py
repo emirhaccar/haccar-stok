@@ -450,71 +450,117 @@ def stok_katalog_gorseli_olustur(hazir_stok_ozet_df):
 def pdf_direkt_ac_butonu_ciz(pdf_bytes, dosya_adi, benzersiz_key):
     b64 = base64.b64encode(pdf_bytes).decode("utf-8")
     html_kod = f"""
-    <div style="margin:0; padding:0;">
-      <button id="btn_{benzersiz_key}" style="
-        width: 100%; height: 44px; background-color: #1e293b; color: #ffffff;
-        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
-        cursor: pointer; font-family: sans-serif;">
-        🖨️ PDF Önizle / Yazdır
-      </button>
-    </div>
-    <script>
-      document.getElementById("btn_{benzersiz_key}").onclick = function() {{
-        const byteChars = atob("{b64}");
-        const byteNumbers = new Array(byteChars.length);
-        for (let i = 0; i < byteChars.length; i++) {{
-          byteNumbers[i] = byteChars.charCodeAt(i);
-        }}
-        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
-        const url = URL.createObjectURL(blob);
-        const win = window.open(url, "_blank");
-        if (!win) {{
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = "{dosya_adi}";
-          a.click();
-        }}
-      }};
-    </script>
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      body {{ background: transparent; overflow: hidden; }}
+      button {{
+        width: 100%;
+        height: 38.4px;
+        background-color: #1e293b;
+        color: #ffffff;
+        border: 1px solid #1e293b;
+        border-radius: 8px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        font-family: "Source Sans Pro", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: background-color 0.15s;
+      }}
+      button:hover {{ background-color: #334155; }}
+    </style>
+    </head>
+    <body>
+      <button id="btn_{benzersiz_key}">🖨️ PDF Önizle</button>
+      <script>
+        document.getElementById("btn_{benzersiz_key}").onclick = function() {{
+          const byteChars = atob("{b64}");
+          const byteNumbers = new Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) {{
+            byteNumbers[i] = byteChars.charCodeAt(i);
+          }}
+          const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+          const url = URL.createObjectURL(blob);
+          const win = window.open(url, "_blank");
+          if (!win) {{
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "{dosya_adi}";
+            a.click();
+          }}
+        }};
+      </script>
+    </body>
+    </html>
     """
-    components.html(html_kod, height=46)
+    components.html(html_kod, height=40)
 
 
 def zarf_yazdir_butonu_ciz(pdf_bytes, dosya_adi, buton_etiketi, benzersiz_key):
     b64 = base64.b64encode(pdf_bytes).decode("utf-8")
     html_kod = f"""
-    <div style="margin:0; padding:0;">
-      <button id="btn_{benzersiz_key}" style="
-        width: 100%; height: 44px; background-color: #0f766e; color: #ffffff;
-        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
-        cursor: pointer; font-family: sans-serif;">
-        {buton_etiketi}
-      </button>
-    </div>
-    <script>
-      document.getElementById("btn_{benzersiz_key}").onclick = function() {{
-        const byteChars = atob("{b64}");
-        const byteNumbers = new Array(byteChars.length);
-        for (let i = 0; i < byteChars.length; i++) {{
-          byteNumbers[i] = byteChars.charCodeAt(i);
-        }}
-        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
-        const url = URL.createObjectURL(blob);
-        const win = window.open(url, "_blank");
-        if (win) {{
-          win.onload = function() {{
-            try {{ win.print(); }} catch(e) {{}}
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      body {{ background: transparent; overflow: hidden; }}
+      button {{
+        width: 100%;
+        height: 38.4px;
+        background-color: #0f766e;
+        color: #ffffff;
+        border: 1px solid #0f766e;
+        border-radius: 8px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        font-family: "Source Sans Pro", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: background-color 0.15s;
+      }}
+      button:hover {{ background-color: #115e59; }}
+    </style>
+    </head>
+    <body>
+      <button id="btn_{benzersiz_key}">{buton_etiketi}</button>
+      <iframe id="print_frame_{benzersiz_key}" style="position:fixed; right:0; bottom:0; width:0; height:0; border:0; visibility:hidden;"></iframe>
+      <script>
+        document.getElementById("btn_{benzersiz_key}").onclick = function() {{
+          const byteChars = atob("{b64}");
+          const byteNumbers = new Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) {{
+            byteNumbers[i] = byteChars.charCodeAt(i);
+          }}
+          const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+          const url = URL.createObjectURL(blob);
+          const iframe = document.getElementById("print_frame_{benzersiz_key}");
+          iframe.onload = function() {{
+            setTimeout(function() {{
+              try {{
+                iframe.contentWindow.focus();
+                iframe.contentWindow.print();
+              }} catch (e) {{
+                window.open(url, "_blank");
+              }}
+            }}, 150);
           }};
-        }} else {{
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = "{dosya_adi}";
-          a.click();
-        }}
-      }};
-    </script>
+          iframe.src = url;
+        }};
+      </script>
+    </body>
+    </html>
     """
-    components.html(html_kod, height=46)
+    components.html(html_kod, height=40)
 
 
 def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, buton_etiketi, benzersiz_key):
@@ -525,46 +571,68 @@ def whatsapp_pdf_gonder_butonu_ciz(pdf_bytes, dosya_adi, firma_adi, telefon, but
     wa_url = f"https://wa.me/{wa_tel}?text=" if wa_tel else "https://wa.me/?text="
 
     html_kod = f"""
-    <div style="margin:0; padding:0;">
-      <button id="btn_{benzersiz_key}" style="
-        width: 100%; height: 44px; background-color: #16a34a; color: #ffffff;
-        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
-        cursor: pointer; font-family: sans-serif;">
-        {buton_etiketi}
-      </button>
-    </div>
-    <script>
-      document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
-        const byteChars = atob("{b64}");
-        const byteNumbers = new Array(byteChars.length);
-        for (let i = 0; i < byteChars.length; i++) {{
-          byteNumbers[i] = byteChars.charCodeAt(i);
-        }}
-        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
-        const file = new File([blob], "{dosya_adi}", {{ type: "application/pdf" }});
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      body {{ background: transparent; overflow: hidden; }}
+      button {{
+        width: 100%;
+        height: 38.4px;
+        background-color: #16a34a;
+        color: #ffffff;
+        border: 1px solid #16a34a;
+        border-radius: 8px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        font-family: "Source Sans Pro", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: background-color 0.15s;
+      }}
+      button:hover {{ background-color: #15803d; }}
+    </style>
+    </head>
+    <body>
+      <button id="btn_{benzersiz_key}">{buton_etiketi}</button>
+      <script>
+        document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
+          const byteChars = atob("{b64}");
+          const byteNumbers = new Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) {{
+            byteNumbers[i] = byteChars.charCodeAt(i);
+          }}
+          const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+          const file = new File([blob], "{dosya_adi}", {{ type: "application/pdf" }});
 
-        if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
-          try {{
-            await navigator.share({{
-              files: [file],
-              title: "{dosya_adi}",
-              text: "{mesaj_enc}"
-            }});
-            return;
-          }} catch (err) {{}}
-        }}
+          if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+            try {{
+              await navigator.share({{
+                files: [file],
+                title: "{dosya_adi}",
+                text: "{mesaj_enc}"
+              }});
+              return;
+            }} catch (err) {{}}
+          }}
 
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = "{dosya_adi}";
-        a.click();
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "{dosya_adi}";
+          a.click();
 
-        const hedef = "{wa_url}" + encodeURIComponent("{mesaj_enc}");
-        window.open(hedef, "_blank");
-      }};
-    </script>
+          const hedef = "{wa_url}" + encodeURIComponent("{mesaj_enc}");
+          window.open(hedef, "_blank");
+        }};
+      </script>
+    </body>
+    </html>
     """
-    components.html(html_kod, height=46)
+    components.html(html_kod, height=40)
 
 
 def whatsapp_gorsel_gonder_butonu_ciz(png_bytes, dosya_adi, buton_etiketi, benzersiz_key):
@@ -573,43 +641,65 @@ def whatsapp_gorsel_gonder_butonu_ciz(png_bytes, dosya_adi, buton_etiketi, benze
     mesaj_enc = mesaj.replace('"', '\\"')
 
     html_kod = f"""
-    <div style="margin:0; padding:0;">
-      <button id="btn_{benzersiz_key}" style="
-        width: 100%; height: 44px; background-color: #16a34a; color: #ffffff;
-        border: none; border-radius: 8px; font-size: 14px; font-weight: 600;
-        cursor: pointer; font-family: sans-serif;">
-        {buton_etiketi}
-      </button>
-    </div>
-    <script>
-      document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
-        const byteChars = atob("{b64}");
-        const byteNumbers = new Array(byteChars.length);
-        for (let i = 0; i < byteChars.length; i++) {{
-          byteNumbers[i] = byteChars.charCodeAt(i);
-        }}
-        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "image/png" }});
-        const file = new File([blob], "{dosya_adi}", {{ type: "image/png" }});
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      body {{ background: transparent; overflow: hidden; }}
+      button {{
+        width: 100%;
+        height: 38.4px;
+        background-color: #16a34a;
+        color: #ffffff;
+        border: 1px solid #16a34a;
+        border-radius: 8px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        font-family: "Source Sans Pro", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: background-color 0.15s;
+      }}
+      button:hover {{ background-color: #15803d; }}
+    </style>
+    </head>
+    <body>
+      <button id="btn_{benzersiz_key}">{buton_etiketi}</button>
+      <script>
+        document.getElementById("btn_{benzersiz_key}").onclick = async function() {{
+          const byteChars = atob("{b64}");
+          const byteNumbers = new Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) {{
+            byteNumbers[i] = byteChars.charCodeAt(i);
+          }}
+          const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "image/png" }});
+          const file = new File([blob], "{dosya_adi}", {{ type: "image/png" }});
 
-        if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
-          try {{
-            await navigator.share({{
-              files: [file],
-              title: "{dosya_adi}",
-              text: "{mesaj_enc}"
-            }});
-            return;
-          }} catch (err) {{}}
-        }}
+          if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+            try {{
+              await navigator.share({{
+                files: [file],
+                title: "{dosya_adi}",
+                text: "{mesaj_enc}"
+              }});
+              return;
+            }} catch (err) {{}}
+          }}
 
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = "{dosya_adi}";
-        a.click();
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "{dosya_adi}";
+          a.click();
 
-        const hedef = "https://wa.me/?text=" + encodeURIComponent("{mesaj_enc}");
-        window.open(hedef, "_blank");
-      }};
-    </script>
+          const hedef = "https://wa.me/?text=" + encodeURIComponent("{mesaj_enc}");
+          window.open(hedef, "_blank");
+        }};
+      </script>
+    </body>
+    </html>
     """
-    components.html(html_kod, height=46)
+    components.html(html_kod, height=40)
