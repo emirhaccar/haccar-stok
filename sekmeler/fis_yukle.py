@@ -1,4 +1,6 @@
 import base64
+import difflib
+import re
 import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
@@ -26,8 +28,55 @@ from utils import (
     barkod_temizle,
     sonraki_fis_no_getir,
     mukerrer_fis_kontrol,
-    akilli_kalite_eslestir,
 )
+
+try:
+    from utils import akilli_kalite_eslestir
+except ImportError:
+    def akilli_kalite_eslestir(gelen_kalite, sistem_kalite_listesi, esik=0.78):
+        ham = " ".join(str(gelen_kalite or "").strip().split())
+        if not ham:
+            return "", False
+        gecerli = []
+        gorulen = set()
+        for sk in (sistem_kalite_listesi or []):
+            s = " ".join(str(sk or "").strip().split())
+            if s and tr_kucuk(s) not in gorulen:
+                gorulen.add(tr_kucuk(s))
+                gecerli.append(s)
+        if not gecerli:
+            return ham, False
+        for sk in gecerli:
+            if tr_kucuk(sk) == tr_kucuk(ham):
+                return sk, True
+
+        def _kok(metin):
+            tr_map = str.maketrans("çğıöşüâîû", "cgiosuaiu")
+            s = re.sub(r"[^\w\s]", " ", tr_kucuk(metin).translate(tr_map))
+            ekler = ("likli", "luklu", "lari", "leri", "siz", "suz", "lik", "luk", "lar", "ler", "li", "lu")
+            parcalar = []
+            for w in s.split():
+                for ek in ekler:
+                    if w.endswith(ek) and len(w) - len(ek) >= 3:
+                        w = w[: -len(ek)]
+                        break
+                parcalar.append(w)
+            return " ".join(parcalar)
+
+        ham_k = _kok(ham)
+        en_iyi, en_skor = ham, 0.0
+        for sk in gecerli:
+            sk_k = _kok(sk)
+            if ham_k and sk_k == ham_k:
+                return sk, True
+            skor = max(
+                difflib.SequenceMatcher(None, tr_kucuk(ham), tr_kucuk(sk)).ratio(),
+                difflib.SequenceMatcher(None, ham_k, sk_k).ratio() if (ham_k and sk_k) else 0.0,
+            )
+            if skor > en_skor:
+                en_skor, en_iyi = skor, sk
+        return (en_iyi, True) if en_skor >= esik else (ham, False)
+
 from ai_ocr import fisi_yapay_zeka_ile_oku
 from pdf_service import pdf_olustur, pdf_direkt_ac_butonu_ciz
 from email_service import ceki_listesi_otomatik_mail_gonder
@@ -163,10 +212,8 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
 
         if okunan_kumas.strip() and kalite_eslesti:
             if tr_kucuk(onerilen_kalite) == tr_kucuk(okunan_kumas.strip()):
-                # Birebir aynıysa sormadan sistemdeki büyük/küçük harf yazımını kullan
                 onayli_kumas_adi = onerilen_kalite
             else:
-                # Ek veya yazım farkı varsa kullanıcıdan onay iste
                 with st.container(border=True):
                     st.info(
                         f"🔄 **Kalite Adı Eşleştirme Onayı:** Boyahane fişinde **`{okunan_kumas.strip()}`** yazıyor; "
@@ -359,7 +406,6 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             with dc3:
                 direkt_ambar = st.text_input("Ambar / Nakliyeci Adı", placeholder="Örn: Bursa Anadolu Ambarı...", key="direkt_ambar")
 
-            # Müşteri seçiminin hemen altına dinamik E-Posta çubuğu
             kayitli_eposta = _kayitli_musteri_eposta_bul(df_musteriler, direkt_firma, direkt_musteri_detay)
             musteri_secim_anahtari = f"{tr_kucuk(str(direkt_firma or '').strip())}_{tr_kucuk(kayitli_eposta)}"
             if st.session_state.get("direkt_son_musteri_anahtari") != musteri_secim_anahtari:
@@ -372,7 +418,6 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                 key="direkt_musteri_eposta_input",
             ).strip()
 
-            # 1. AŞAMA BUTONU: ÖNCE PDF OLUŞTUR VE EKRANDA GÖSTER
             if st.button("👁️ Çeki Listesini Oluştur ve Önizle", type="primary", width="stretch", key="btn_direkt_pdf_onizle"):
                 if mukerrer_durumu_var and not mukerrer_onay_verildi:
                     st.warning("⚠️ Bu fişte mükerrer kayıt uyarısı var. Devam etmek için tablonun hemen altındaki **'eminim'** onay kutucuğunu işaretleyin.")
@@ -434,7 +479,6 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
                         }
                         st.rerun()
 
-            # 2. AŞAMA: EKRANDA PDF ÖNİZLEME VE NİHAİ ONAY + MAİL BUTONU
             if "direkt_svk_onizleme" in st.session_state:
                 oniz = st.session_state["direkt_svk_onizleme"]
                 st.markdown("---")
