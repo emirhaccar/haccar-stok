@@ -26,6 +26,7 @@ from utils import (
     barkod_temizle,
     sonraki_fis_no_getir,
     mukerrer_fis_kontrol,
+    akilli_kalite_eslestir,
 )
 from ai_ocr import fisi_yapay_zeka_ile_oku
 from pdf_service import pdf_olustur, pdf_direkt_ac_butonu_ciz
@@ -151,8 +152,39 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
         with c_b3:
             b_kod = st.text_input("Boyahane Renk Kodu", value=str(fis.get("boyahane_renk_kodu", "")).strip())
 
+        # --- AKILLI KALİTE ADI EŞLEŞTİRME & ONAY ---
+        sistem_kaliteler = (
+            df_kartela["kalite_ad"].dropna().astype(str).tolist()
+            if (not df_kartela.empty and "kalite_ad" in df_kartela.columns)
+            else []
+        )
+        onerilen_kalite, kalite_eslesti = akilli_kalite_eslestir(okunan_kumas, sistem_kaliteler)
+        onayli_kumas_adi = okunan_kumas.strip()
+
+        if okunan_kumas.strip() and kalite_eslesti:
+            if tr_kucuk(onerilen_kalite) == tr_kucuk(okunan_kumas.strip()):
+                # Birebir aynıysa sormadan sistemdeki büyük/küçük harf yazımını kullan
+                onayli_kumas_adi = onerilen_kalite
+            else:
+                # Ek veya yazım farkı varsa kullanıcıdan onay iste
+                with st.container(border=True):
+                    st.info(
+                        f"🔄 **Kalite Adı Eşleştirme Onayı:** Boyahane fişinde **`{okunan_kumas.strip()}`** yazıyor; "
+                        f"sistemimizde buna benzer **`{onerilen_kalite}`** kalitesi kayıtlı."
+                    )
+                    kalite_tercih = st.radio(
+                        "Hangi kalite adıyla devam edilsin?",
+                        [
+                            f"✅ Sistemdeki isme düzelt: '{onerilen_kalite}'",
+                            f"📝 Boyahanenin yazdığı gibi bırak: '{okunan_kumas.strip()}'",
+                        ],
+                        horizontal=True,
+                        key=f"kalite_onay_radio_{tr_kucuk(okunan_kumas.strip())}_{tr_kucuk(onerilen_kalite)}",
+                    )
+                    onayli_kumas_adi = onerilen_kalite if kalite_tercih.startswith("✅") else okunan_kumas.strip()
+
         eslesen = df_eslestirme[(df_eslestirme["boyahane"] == b_ad) & (df_eslestirme["boyahane_kodu"] == b_kod)]
-        secili_renk_no, yeni_k_ad, yeni_r_ad = None, okunan_kumas, ""
+        secili_renk_no, yeni_k_ad, yeni_r_ad = None, onayli_kumas_adi, ""
         if not eslesen.empty:
             secili_renk_no = str(eslesen.iloc[0]["renk_no"])
             st.info(f"✅ Otomatik Eşleşti → Bizim Kartela Renk No: **{secili_renk_no}**")
@@ -160,14 +192,28 @@ def render_fis_yukle(df_kartela, df_eslestirme, df_toplar, df_sevkiyat, df_muste
             st.warning(f"⚠️ `{b_kod}` kodu sistemde kayıtlı değil. Hangi Kartela Renk No'ya ait olduğunu seçin veya yeni açın:")
             secenek = st.radio("Kartela Seçimi", ["Mevcut Karteladan Seç", "Yeni Kartela Renk No Aç"], horizontal=True)
             if secenek == "Mevcut Karteladan Seç" and not df_kartela.empty:
-                liste = df_kartela["renk_no"].astype(str) + " - " + df_kartela["kalite_ad"] + " (" + df_kartela["renk_adi"] + ")"
+                kartela_sirali = df_kartela.copy()
+                if onayli_kumas_adi:
+                    kartela_sirali["_oncelik"] = kartela_sirali["kalite_ad"].astype(str).apply(
+                        lambda k: 0 if tr_kucuk(k.strip()) == tr_kucuk(onayli_kumas_adi) else 1
+                    )
+                    kartela_sirali = kartela_sirali.sort_values(by=["_oncelik", "renk_no"], kind="stable")
+                liste = (
+                    kartela_sirali["renk_no"].astype(str)
+                    + " - "
+                    + kartela_sirali["kalite_ad"].astype(str)
+                    + " ("
+                    + kartela_sirali["renk_adi"].astype(str)
+                    + ")"
+                )
                 secili_renk_no = st.selectbox("Kartela Seç", liste).split(" - ")[0]
             else:
                 c1, c2, c3 = st.columns(3)
                 with c1:
                     yeni_r_no = st.text_input("Bizim Renk No (Örn: 5321)")
                 with c2:
-                    yeni_k_ad = st.text_input("Kalite Adı", value=okunan_kumas)
+                    kalite_input_key = f"yeni_kalite_input_{tr_kucuk(onayli_kumas_adi)}"
+                    yeni_k_ad = st.text_input("Kalite Adı", value=onayli_kumas_adi, key=kalite_input_key)
                 with c3:
                     yeni_r_ad = st.text_input("Renk Adı (Opsiyonel)")
                 secili_renk_no = yeni_r_no.strip()
