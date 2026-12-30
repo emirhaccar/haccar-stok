@@ -269,7 +269,6 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
             if st.button("💾 Kartela Değişikliklerini Kaydet", type="primary", use_container_width=True, key="btn_kartela_liste_kaydet"):
                 diger_k = k_tam_df[~k_maske][KARTELA_KOLONLARI].copy()
 
-                # Renk No değişiklik haritasını çıkar
                 renk_no_degisimleri = {}
                 for _, dr in duz_kartela.iterrows():
                     eski_r = str(dr.get("eski_renk_no", "") or "").strip()
@@ -391,18 +390,32 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
     if df_katalog_giris is None:
         df_katalog_giris = pd.DataFrame(columns=KATALOG_GIRIS_KOLONLARI)
 
-    ana_sekmeler = [
-        "📦 Anlık Depo Özeti",
-        f"👁️ Katalog Logları ({len(df_katalog_giris)})",
-        f"👥 Müşteri Havuzu ({len(df_musteriler)})",
-    ]
+    sekme_kodlari = ["ozet", "log", "musteri"]
     if admin_mi:
-        ana_sekmeler.append("🔐 Kullanıcı & Yetki")
+        sekme_kodlari.append("yetki")
 
-    sekmeler = st.tabs(ana_sekmeler)
+    etiket_haritasi = {
+        "ozet": "📦 Anlık Depo Özeti",
+        "log": f"👁️ Katalog Logları ({len(df_katalog_giris)})",
+        "musteri": f"👥 Müşteri Havuzu ({len(df_musteriler)})",
+        "yetki": "🔐 Kullanıcı & Yetki",
+    }
+
+    if "ozet_musteri_aktif_alt_sekme" not in st.session_state or st.session_state["ozet_musteri_aktif_alt_sekme"] not in sekme_kodlari:
+        st.session_state["ozet_musteri_aktif_alt_sekme"] = "ozet"
+
+    secili_alt_sekme = st.radio(
+        "Bölüm Seçin",
+        options=sekme_kodlari,
+        format_func=lambda k: etiket_haritasi[k],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="ozet_musteri_aktif_alt_sekme",
+    )
+    st.markdown("---")
 
     # 1. SEKME: ANLIK DEPO ÖZETİ
-    with sekmeler[0]:
+    if secili_alt_sekme == "ozet":
         st.subheader("📦 Anlık Depo Özeti")
         if not df_kartela.empty:
             df_kartela = df_kartela.copy()
@@ -450,7 +463,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             )
 
     # 2. SEKME: MÜŞTERİ CANLI STOK KATALOĞU ERİŞİM & GİRİŞ LOGLARI
-    with sekmeler[1]:
+    elif secili_alt_sekme == "log":
         st.subheader("👁️ Müşteri Canlı Stok Kataloğu — Erişim & Giriş Logları")
         katalog_url = "https://haccarstok-sevkiyat.streamlit.app/?musteri=1"
         st.caption(f"🌐 Canlı katalog adresi: **{katalog_url}**")
@@ -575,7 +588,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                 st.info("Müşteri tablosu yüklenemedi.")
 
     # 3. SEKME: KAYITLI MÜŞTERİ HAVUZU
-    with sekmeler[2]:
+    elif secili_alt_sekme == "musteri":
         st.subheader("👥 Kayıtlı Müşteri Havuzu (Sevk Adresi, Telefon & Katalog Şifresi)")
 
         def musteri_filtrele(df_kaynak, arama_str, erisim_secimi="Tümü"):
@@ -606,12 +619,24 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             return df_islem, maske
 
         if admin_mi:
-            mus_alt_tab_liste, mus_alt_tab_ekle = st.tabs([
-                f"📋 Müşteri Listesi ({len(df_musteriler)} Cari)",
-                "➕ Yeni Müşteri / Excel Yükle",
-            ])
+            mus_alt_secenekler = ["liste", "ekle"]
+            mus_alt_etiketler = {
+                "liste": f"📋 Müşteri Listesi ({len(df_musteriler)} Cari)",
+                "ekle": "➕ Yeni Müşteri / Excel Yükle",
+            }
+            if "musteri_havuzu_alt_sekme" not in st.session_state or st.session_state["musteri_havuzu_alt_sekme"] not in mus_alt_secenekler:
+                st.session_state["musteri_havuzu_alt_sekme"] = "liste"
 
-            with mus_alt_tab_liste:
+            secili_mus_alt = st.radio(
+                "Müşteri İşlemi",
+                options=mus_alt_secenekler,
+                format_func=lambda k: mus_alt_etiketler[k],
+                horizontal=True,
+                label_visibility="collapsed",
+                key="musteri_havuzu_alt_sekme",
+            )
+
+            if secili_mus_alt == "liste":
                 musteri_arama = st.text_input("🔍 Müşteri Ara", placeholder="Firma, tel, adres, il...", key="musteri_havuzu_arama")
                 musteri_erisim_f = st.selectbox(
                     "Erişim Filtresi",
@@ -671,7 +696,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     st.session_state["basari_mesaji"] = "✅ Müşteri bilgileri alfabetik sırayla güncellendi!"
                     st.rerun()
 
-            with mus_alt_tab_ekle:
+            else:
                 st.markdown("**➕ Tekli Müşteri & Katalog Şifresi Ekle**")
                 tc1, tc2 = st.columns(2)
                 with tc1:
@@ -741,75 +766,74 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                 st.dataframe(sirali_pers[p_maske].reset_index(drop=True), use_container_width=True, hide_index=True, height=560)
 
     # 4. SEKME: ADMIN KULLANICI & YETKİ YÖNETİMİ
-    if admin_mi:
-        with sekmeler[3]:
-            st.subheader("🔐 Kullanıcı & Yetki Yönetimi (Admin Paneli)")
-            tab_kul_liste, tab_kul_ekle = st.tabs([
-                "👥 Kayıtlı Kullanıcılar",
-                "➕ Yeni Kullanıcı Ekle",
-            ])
+    elif secili_alt_sekme == "yetki" and admin_mi:
+        st.subheader("🔐 Kullanıcı & Yetki Yönetimi (Admin Paneli)")
+        tab_kul_liste, tab_kul_ekle = st.tabs([
+            "👥 Kayıtlı Kullanıcılar",
+            "➕ Yeni Kullanıcı Ekle",
+        ])
 
-            with tab_kul_liste:
-                kul_tablo_df = df_kullanicilar[KULLANICI_KOLONLARI].copy()
-                for col in KULLANICI_KOLONLARI:
-                    kul_tablo_df[col] = kul_tablo_df[col].fillna("").astype(str)
-                kul_tablo_df = kul_tablo_df.sort_values(
-                    by="kullanici_adi",
-                    key=lambda s: s.map(_tr_alfabetik_anahtar)
-                ).reset_index(drop=True)
-                duz_kul = st.data_editor(
-                    kul_tablo_df,
-                    num_rows="dynamic",
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "kullanici_adi": st.column_config.TextColumn("Kullanıcı Adı"),
-                        "sifre": st.column_config.TextColumn("Şifre"),
-                        "rol": st.column_config.SelectboxColumn("Rol", options=["Admin", "Personel"], default="Personel"),
-                        "durum": st.column_config.SelectboxColumn("Durum", options=["Aktif", "Pasif"], default="Aktif"),
-                    },
-                    key="kullanici_editor_tablo"
+        with tab_kul_liste:
+            kul_tablo_df = df_kullanicilar[KULLANICI_KOLONLARI].copy()
+            for col in KULLANICI_KOLONLARI:
+                kul_tablo_df[col] = kul_tablo_df[col].fillna("").astype(str)
+            kul_tablo_df = kul_tablo_df.sort_values(
+                by="kullanici_adi",
+                key=lambda s: s.map(_tr_alfabetik_anahtar)
+            ).reset_index(drop=True)
+            duz_kul = st.data_editor(
+                kul_tablo_df,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "kullanici_adi": st.column_config.TextColumn("Kullanıcı Adı"),
+                    "sifre": st.column_config.TextColumn("Şifre"),
+                    "rol": st.column_config.SelectboxColumn("Rol", options=["Admin", "Personel"], default="Personel"),
+                    "durum": st.column_config.SelectboxColumn("Durum", options=["Aktif", "Pasif"], default="Aktif"),
+                },
+                key="kullanici_editor_tablo"
+            )
+            if st.button("💾 Kullanıcı Değişikliklerini Kaydet", type="primary", use_container_width=True, key="btn_kul_guncelle"):
+                temiz_k = duz_kul[duz_kul["kullanici_adi"].notna() & (duz_kul["kullanici_adi"].astype(str).str.strip() != "")]
+                aktif_admin_var = any(
+                    (str(r.get("rol", "")).strip() == "Admin") and (str(r.get("durum", "Aktif")).strip() != "Pasif")
+                    for _, r in temiz_k.iterrows()
                 )
-                if st.button("💾 Kullanıcı Değişikliklerini Kaydet", type="primary", use_container_width=True, key="btn_kul_guncelle"):
-                    temiz_k = duz_kul[duz_kul["kullanici_adi"].notna() & (duz_kul["kullanici_adi"].astype(str).str.strip() != "")]
-                    aktif_admin_var = any(
-                        (str(r.get("rol", "")).strip() == "Admin") and (str(r.get("durum", "Aktif")).strip() != "Pasif")
-                        for _, r in temiz_k.iterrows()
-                    )
-                    if not aktif_admin_var:
-                        st.error("❌ Sistemde en az 1 aktif Admin kalmalıdır!")
-                    else:
-                        satirlar = [KULLANICI_KOLONLARI] + [
-                            [
-                                metin_hucre_temizle(r.get("kullanici_adi", "")),
-                                metin_hucre_temizle(r.get("sifre", "")),
-                                metin_hucre_temizle(r.get("rol", "Personel")) or "Personel",
-                                metin_hucre_temizle(r.get("durum", "Aktif")) or "Aktif",
-                            ]
-                            for _, r in temiz_k.iterrows()
+                if not aktif_admin_var:
+                    st.error("❌ Sistemde en az 1 aktif Admin kalmalıdır!")
+                else:
+                    satirlar = [KULLANICI_KOLONLARI] + [
+                        [
+                            metin_hucre_temizle(r.get("kullanici_adi", "")),
+                            metin_hucre_temizle(r.get("sifre", "")),
+                            metin_hucre_temizle(r.get("rol", "Personel")) or "Personel",
+                            metin_hucre_temizle(r.get("durum", "Aktif")) or "Aktif",
                         ]
-                        ws_kullanicilar.clear()
-                        ws_kullanicilar.update("A1", satirlar, value_input_option="USER_ENTERED")
-                        onbellegi_temizle()
-                        st.session_state["basari_mesaji"] = "✅ Kullanıcı ve yetki ayarları güncellendi!"
-                        st.rerun()
+                        for _, r in temiz_k.iterrows()
+                    ]
+                    ws_kullanicilar.clear()
+                    ws_kullanicilar.update("A1", satirlar, value_input_option="USER_ENTERED")
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = "✅ Kullanıcı ve yetki ayarları güncellendi!"
+                    st.rerun()
 
-            with tab_kul_ekle:
-                yeni_kul_ad = st.text_input("Kullanıcı Adı (Örn: Ahmet, Depo1)", key="yeni_kul_ad")
-                yeni_kul_sifre = st.text_input("Şifre", key="yeni_kul_sifre")
-                yeni_kul_rol = st.selectbox("Rol / Yetki", ["Personel", "Admin"], key="yeni_kul_rol")
-                if st.button("➕ Kullanıcıyı Oluştur", type="primary", use_container_width=True, key="btn_yeni_kul_ekle"):
-                    ad_temiz = yeni_kul_ad.strip()
-                    sifre_temiz = yeni_kul_sifre.strip()
-                    if not ad_temiz or not sifre_temiz:
-                        st.error("Kullanıcı adı ve şifre boş bırakılamaz.")
+        with tab_kul_ekle:
+            yeni_kul_ad = st.text_input("Kullanıcı Adı (Örn: Ahmet, Depo1)", key="yeni_kul_ad")
+            yeni_kul_sifre = st.text_input("Şifre", key="yeni_kul_sifre")
+            yeni_kul_rol = st.selectbox("Rol / Yetki", ["Personel", "Admin"], key="yeni_kul_rol")
+            if st.button("➕ Kullanıcıyı Oluştur", type="primary", use_container_width=True, key="btn_yeni_kul_ekle"):
+                ad_temiz = yeni_kul_ad.strip()
+                sifre_temiz = yeni_kul_sifre.strip()
+                if not ad_temiz or not sifre_temiz:
+                    st.error("Kullanıcı adı ve şifre boş bırakılamaz.")
+                else:
+                    mevcut_kul_adlari = [tr_kucuk(x.strip()) for x in df_kullanicilar["kullanici_adi"].astype(str).tolist()]
+                    if tr_kucuk(ad_temiz) in mevcut_kul_adlari:
+                        st.error("Bu kullanıcı adı zaten kayıtlı!")
                     else:
-                        mevcut_kul_adlari = [tr_kucuk(x.strip()) for x in df_kullanicilar["kullanici_adi"].astype(str).tolist()]
-                        if tr_kucuk(ad_temiz) in mevcut_kul_adlari:
-                            st.error("Bu kullanıcı adı zaten kayıtlı!")
-                        else:
-                            kolonlari_tamamla(ws_kullanicilar, KULLANICI_KOLONLARI)
-                            ws_kullanicilar.append_row([ad_temiz, sifre_temiz, yeni_kul_rol, "Aktif"], value_input_option="USER_ENTERED")
-                            onbellegi_temizle()
-                            st.session_state["basari_mesaji"] = f"✅ '{ad_temiz}' ({yeni_kul_rol}) kullanıcısı oluşturuldu!"
-                            st.rerun()
+                        kolonlari_tamamla(ws_kullanicilar, KULLANICI_KOLONLARI)
+                        ws_kullanicilar.append_row([ad_temiz, sifre_temiz, yeni_kul_rol, "Aktif"], value_input_option="USER_ENTERED")
+                        onbellegi_temizle()
+                        st.session_state["basari_mesaji"] = f"✅ '{ad_temiz}' ({yeni_kul_rol}) kullanıcısı oluşturuldu!"
+                        st.rerun()
