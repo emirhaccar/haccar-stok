@@ -30,17 +30,18 @@ def font_hazirla():
     adaylar = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
         "DejaVuSans.ttf",
+        "/tmp/DejaVuSans.ttf",
     ]
     for p in adaylar:
-        if os.path.exists(p):
+        if os.path.exists(p) and os.path.getsize(p) > 10000:
             return p
     try:
         hedef = "/tmp/DejaVuSans.ttf"
-        if not os.path.exists(hedef):
-            url = "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans.ttf"
-            urllib.request.urlretrieve(url, hedef)
-        if os.path.exists(hedef):
+        url = "https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/master/ttf/DejaVuSans.ttf"
+        urllib.request.urlretrieve(url, hedef)
+        if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
             return hedef
     except Exception:
         pass
@@ -51,21 +52,32 @@ def font_bold_hazirla():
     adaylar = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
         "DejaVuSans-Bold.ttf",
+        "/tmp/DejaVuSans-Bold.ttf",
     ]
     for p in adaylar:
-        if os.path.exists(p):
+        if os.path.exists(p) and os.path.getsize(p) > 10000:
             return p
     try:
         hedef = "/tmp/DejaVuSans-Bold.ttf"
-        if not os.path.exists(hedef):
-            url = "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans-Bold.ttf"
-            urllib.request.urlretrieve(url, hedef)
-        if os.path.exists(hedef):
+        url = "https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/master/ttf/DejaVuSans-Bold.ttf"
+        urllib.request.urlretrieve(url, hedef)
+        if os.path.exists(hedef) and os.path.getsize(hedef) > 10000:
             return hedef
     except Exception:
         pass
     return None
+
+
+def _latin1_guvenli_metin(metin):
+    tr_map = str.maketrans({
+        "ç": "c", "ğ": "g", "ı": "i", "İ": "I", "ö": "o", "ş": "s", "ü": "u",
+        "Ç": "C", "Ğ": "G", "Ö": "O", "Ş": "S", "Ü": "U",
+        "•": "-", "—": "-", "–": "-", "“": '"', "”": '"', "’": "'", "‘": "'",
+    })
+    temiz = str(metin or "").translate(tr_map)
+    return temiz.encode("latin-1", errors="ignore").decode("latin-1")
 
 
 def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
@@ -78,15 +90,17 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
     pdf.set_auto_page_break(auto=True, margin=12 if is_a4 else 10)
     pdf.add_page()
 
+    font_adi = "Helvetica"
+    tr_temizle = _latin1_guvenli_metin
     if font_path:
-        pdf.add_font("DejaVu", "", font_path)
-        pdf.add_font("DejaVu", "B", font_bold_path or font_path)
-        font_adi = "DejaVu"
-        tr_temizle = lambda s: str(s)
-    else:
-        font_adi = "Helvetica"
-        tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
-        tr_temizle = lambda s: str(s).translate(tr_map)
+        try:
+            pdf.add_font("DejaVu", "", font_path)
+            pdf.add_font("DejaVu", "B", font_bold_path or font_path)
+            font_adi = "DejaVu"
+            tr_temizle = lambda s: str(s or "")
+        except Exception:
+            font_adi = "Helvetica"
+            tr_temizle = _latin1_guvenli_metin
 
     margin_x = 12 if is_a4 else 9
     sayfa_w = 210 if is_a4 else 148
@@ -209,7 +223,7 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
             pdf.cell(
                 icerik_w,
                 4.5,
-                tr_temizle(f"• {kal}: {len(grp)} Top | {grp['_mt'].sum():.2f} mt | {grp['_kg'].sum():.2f} kg"),
+                tr_temizle(f"- {kal}: {len(grp)} Top | {grp['_mt'].sum():.2f} mt | {grp['_kg'].sum():.2f} kg"),
                 ln=True,
             )
 
@@ -226,15 +240,17 @@ def pdf_zarf_olustur(ambar_adi, firma_adi, adres_metni, telefon_metni, top_sayis
     pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
+    font_adi = "Helvetica"
+    tr_temizle = _latin1_guvenli_metin
     if font_path:
-        pdf.add_font("DejaVu", "", font_path)
-        pdf.add_font("DejaVu", "B", font_bold_path or font_path)
-        font_adi = "DejaVu"
-        tr_temizle = lambda s: str(s)
-    else:
-        font_adi = "Helvetica"
-        tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
-        tr_temizle = lambda s: str(s).translate(tr_map)
+        try:
+            pdf.add_font("DejaVu", "", font_path)
+            pdf.add_font("DejaVu", "B", font_bold_path or font_path)
+            font_adi = "DejaVu"
+            tr_temizle = lambda s: str(s or "")
+        except Exception:
+            font_adi = "Helvetica"
+            tr_temizle = _latin1_guvenli_metin
 
     # Sol üst: Ambar / Nakliyeci Adı
     pdf.set_xy(9, 9)
@@ -345,7 +361,7 @@ def stok_katalog_gorseli_olustur(hazir_stok_ozet_df):
 
         # Kalite Başlık Şeridi
         draw.rounded_rectangle([(pad_x, y), (pad_x + kutu_w, y + 48)], radius=8, fill=(30, 41, 59))
-        draw.text((pad_x + 18, y + 10), f"🧵 {kal_ad.upper()}", fill=(255, 255, 255), font=f_kalite)
+        draw.text((pad_x + 18, y + 10), f"{kal_ad.upper()}", fill=(255, 255, 255), font=f_kalite)
         ozet_sag = f"{grp_top} Top  |  {grp_mt:,.2f} mt"
         draw.text((pad_x + kutu_w - 310, y + 12), ozet_sag, fill=(125, 211, 252), font=f_kolon)
         y += 54
