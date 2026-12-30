@@ -39,10 +39,6 @@ def _tr_alfabetik_anahtar(metin):
 
 
 def _bagli_tablolarda_renk_no_guncelle(degisim_haritasi):
-    """
-    degisim_haritasi: {eski_renk_no: yeni_renk_no}
-    ws_toplar, ws_eslestirme ve ws_sevkiyat tablolarındaki renk_no sütunlarını günceller.
-    """
     if not degisim_haritasi:
         return {}
 
@@ -560,6 +556,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                             f_sifre = f_sifre[:-2]
                         f_durum = str(sr.get("portal_durum", "Aktif")).strip() or "Aktif"
                         f_tel = str(sr.get("telefon", "")).strip()
+                        f_izinli = str(sr.get("izinli_kaliteler", "")).strip()
                         durum_rozet = "✅ Aktif" if tr_kucuk(f_durum) != "pasif" else "⛔ Pasif"
                         sifre_metin = "🔒 Eski Şifre" if f_sifre.lower().startswith("sha256:") else f_sifre
 
@@ -568,6 +565,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                             bilgi_parcalari = [f"🔑 Şifre: **{sifre_metin}**"]
                             if f_tel:
                                 bilgi_parcalari.append(f"📞 {f_tel}")
+                            bilgi_parcalari.append(f"🧵 Kaliteler: **{f_izinli}**" if f_izinli else "🧵 Kaliteler: **Tümü**")
                             st.caption("  •  ".join(bilgi_parcalari))
 
                             goster_sifre = "(Mevcut şifreniz)" if f_sifre.lower().startswith("sha256:") else f_sifre
@@ -591,6 +589,17 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
     elif secili_alt_sekme == "musteri":
         st.subheader("👥 Kayıtlı Müşteri Havuzu (Sevk Adresi, Telefon & Katalog Şifresi)")
 
+        # Karteladaki benzersiz kalite isimleri (müşteri bazlı filtre atamak için)
+        tum_kalite_adlari = []
+        if not df_kartela.empty and "kalite_ad" in df_kartela.columns:
+            gorulen_norm = set()
+            for ham_k in df_kartela["kalite_ad"].dropna().astype(str):
+                k_temiz = " ".join(ham_k.strip().split())
+                if k_temiz and tr_kucuk(k_temiz) not in gorulen_norm:
+                    gorulen_norm.add(tr_kucuk(k_temiz))
+                    tum_kalite_adlari.append(k_temiz)
+            tum_kalite_adlari.sort(key=_tr_alfabetik_anahtar)
+
         def musteri_filtrele(df_kaynak, arama_str, erisim_secimi="Tümü"):
             if df_kaynak.empty:
                 return df_kaynak, pd.Series(dtype=bool)
@@ -607,11 +616,13 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                 maske &= (df_islem["portal_durum"].str.strip() == "Pasif")
             elif erisim_secimi == "Şifresi Tanımlı" and "portal_sifre" in df_islem.columns:
                 maske &= (df_islem["portal_sifre"].str.strip() != "")
+            elif erisim_secimi == "Kalite Kısıtlı" and "izinli_kaliteler" in df_islem.columns:
+                maske &= (df_islem["izinli_kaliteler"].str.strip() != "")
 
             if arama_str.strip():
                 q = tr_kucuk(arama_str.strip())
                 arama_m = pd.Series(False, index=df_islem.index)
-                for col in ["firma_adi", "telefon", "adres", "il", "ilce", "vergi_no"]:
+                for col in ["firma_adi", "telefon", "adres", "il", "ilce", "vergi_no", "izinli_kaliteler"]:
                     if col in df_islem.columns:
                         arama_m |= df_islem[col].fillna("").astype(str).apply(lambda x: q in tr_kucuk(x))
                 maske &= arama_m
@@ -619,9 +630,10 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             return df_islem, maske
 
         if admin_mi:
-            mus_alt_secenekler = ["liste", "ekle"]
+            mus_alt_secenekler = ["liste", "kalite_yetki", "ekle"]
             mus_alt_etiketler = {
                 "liste": f"📋 Müşteri Listesi ({len(df_musteriler)} Cari)",
+                "kalite_yetki": "🧵 Müşteriye Özel Stok Kalitesi",
                 "ekle": "➕ Yeni Müşteri / Excel Yükle",
             }
             if "musteri_havuzu_alt_sekme" not in st.session_state or st.session_state["musteri_havuzu_alt_sekme"] not in mus_alt_secenekler:
@@ -637,14 +649,18 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
             )
 
             if secili_mus_alt == "liste":
-                musteri_arama = st.text_input("🔍 Müşteri Ara", placeholder="Firma, tel, adres, il...", key="musteri_havuzu_arama")
+                musteri_arama = st.text_input("🔍 Müşteri Ara", placeholder="Firma, tel, adres, il, kalite...", key="musteri_havuzu_arama")
                 musteri_erisim_f = st.selectbox(
                     "Erişim Filtresi",
-                    ["Tümü", "Aktif", "Pasif", "Şifresi Tanımlı"],
+                    ["Tümü", "Aktif", "Pasif", "Şifresi Tanımlı", "Kalite Kısıtlı"],
                     key="musteri_havuzu_erisim_f"
                 )
 
-                gosterim_k = ["firma_adi", "telefon", "portal_sifre", "portal_durum", "adres", "ilce", "il", "eposta", "vergi_dairesi", "vergi_no", "not"]
+                gosterim_k = [
+                    "firma_adi", "telefon", "portal_sifre", "portal_durum",
+                    "izinli_kaliteler", "adres", "ilce", "il", "eposta",
+                    "vergi_dairesi", "vergi_no", "not"
+                ]
                 mus_ham_df = df_musteriler.copy() if not df_musteriler.empty else pd.DataFrame(columns=MUSTERI_KOLONLARI)
                 for col in MUSTERI_KOLONLARI:
                     if col not in mus_ham_df.columns:
@@ -657,7 +673,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                 if filtre_aktif_mi:
                     st.caption(f"🔎 Filtre sonucu: **{int(mus_maske.sum())}** / {len(mus_tam_df)} müşteri gösteriliyor.")
 
-                st.caption("↕️ Sıralamak için sütun başlıklarına dokunun.")
+                st.caption("💡 **İzinli Kaliteler** sütunu boş bırakılan müşteriler tüm stokları görür; virgülle kalite adı yazılanlar sadece o kaliteleri görür.")
                 gorunen_mus_df = mus_tam_df[mus_maske].reset_index(drop=True)
                 duz_m = st.data_editor(
                     gorunen_mus_df,
@@ -670,6 +686,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                         "telefon": st.column_config.TextColumn("Telefon"),
                         "portal_sifre": st.column_config.TextColumn("🔑 Katalog Şifresi"),
                         "portal_durum": st.column_config.SelectboxColumn("Erişim", options=["Aktif", "Pasif", ""], default="Aktif"),
+                        "izinli_kaliteler": st.column_config.TextColumn("🧵 İzinli Kaliteler (Boş = Tümü)"),
                         "adres": st.column_config.TextColumn("Sevk Adresi"),
                         "ilce": st.column_config.TextColumn("İlçe"),
                         "il": st.column_config.TextColumn("İl"),
@@ -681,6 +698,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     key=f"musteri_editor_tablo_{musteri_erisim_f}_{musteri_arama.strip()}"
                 )
                 if st.button("💾 Müşteri Tablosu Değişikliklerini Kaydet (Alfabetik Sırayla)", type="primary", use_container_width=True, key="btn_musteri_guncelle"):
+                    kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
                     diger_mus = mus_tam_df[~mus_maske][MUSTERI_KOLONLARI].copy()
                     guncel_mus_parca = duz_m[MUSTERI_KOLONLARI].copy()
                     guncel_mus_parca = guncel_mus_parca[guncel_mus_parca["firma_adi"].notna() & (guncel_mus_parca["firma_adi"].astype(str).str.strip() != "")]
@@ -695,6 +713,76 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     onbellegi_temizle()
                     st.session_state["basari_mesaji"] = "✅ Müşteri bilgileri alfabetik sırayla güncellendi!"
                     st.rerun()
+
+            elif secili_mus_alt == "kalite_yetki":
+                st.markdown("#### 🧵 Müşteriye Özel Portal Stok Filtresi")
+                st.caption("Seçtiğiniz müşterinin online katalogda hangi kumaş kalitelerini görebileceğini belirleyin. Hiç kalite seçilmezse müşteri **tüm stokları** görür.")
+
+                if df_musteriler.empty:
+                    st.info("Kayıtlı müşteri bulunamadı.")
+                else:
+                    mus_sirali = df_musteriler.copy()
+                    for col in MUSTERI_KOLONLARI:
+                        if col not in mus_sirali.columns:
+                            mus_sirali[col] = ""
+                        mus_sirali[col] = mus_sirali[col].fillna("").astype(str).str.strip()
+
+                    mus_sirali = mus_sirali[mus_sirali["firma_adi"] != ""].sort_values(
+                        by="firma_adi",
+                        key=lambda s: s.map(_tr_alfabetik_anahtar)
+                    ).reset_index(drop=True)
+
+                    firma_listesi = mus_sirali["firma_adi"].tolist()
+                    secilen_firma = st.selectbox(
+                        "Müşteri / Firma Seçin",
+                        firma_listesi,
+                        index=None,
+                        placeholder="Müşteri adını yazarak arayın veya seçin...",
+                        key="kalite_yetki_firma_sec",
+                    )
+
+                    if secilen_firma:
+                        secili_row = mus_sirali[mus_sirali["firma_adi"] == secilen_firma].iloc[0]
+                        mevcut_izin_str = str(secili_row.get("izinli_kaliteler", "")).strip()
+                        mevcut_parcalar = [p.strip() for p in mevcut_izin_str.split(",") if p.strip()]
+
+                        # Karteladaki gerçek isimlerle eşleştir
+                        norm_to_gercek = {tr_kucuk(k): k for k in tum_kalite_adlari}
+                        varsayilan_secimler = []
+                        secenek_havuzu = list(tum_kalite_adlari)
+                        for p in mevcut_parcalar:
+                            gercek = norm_to_gercek.get(tr_kucuk(p), p)
+                            if gercek not in secenek_havuzu:
+                                secenek_havuzu.append(gercek)
+                            if gercek not in varsayilan_secimler:
+                                varsayilan_secimler.append(gercek)
+
+                        secilen_kaliteler = st.multiselect(
+                            f"**{secilen_firma}** için görünür kumaş kaliteleri (Boş bırakılırsa TÜM stokları görür)",
+                            options=secenek_havuzu,
+                            default=varsayilan_secimler,
+                            placeholder="Tüm kaliteler açık (kısıtlamak için kalite seçin)...",
+                            key=f"ms_izinli_kaliteler_{secilen_firma}",
+                        )
+
+                        if secilen_kaliteler:
+                            st.info(f"🔒 Bu müşteri portalda yalnızca şu **{len(secilen_kaliteler)}** kaliteyi görecek: **{', '.join(secilen_kaliteler)}**")
+                        else:
+                            st.success("🌐 Kısıtlama yok — bu müşteri portalda **tüm kumaş kalitelerini** görebilir.")
+
+                        if st.button("💾 Müşteri Kalite Yetkisini Kaydet", type="primary", use_container_width=True, key="btn_kaydet_kalite_yetki"):
+                            kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+                            yeni_izin_degeri = ", ".join(secilen_kaliteler)
+                            mus_sirali.loc[mus_sirali["firma_adi"] == secilen_firma, "izinli_kaliteler"] = yeni_izin_degeri
+                            satirlar = [MUSTERI_KOLONLARI] + [
+                                [metin_hucre_temizle(r.get(k, "")) for k in MUSTERI_KOLONLARI]
+                                for _, r in mus_sirali.iterrows()
+                            ]
+                            ws_musteriler.clear()
+                            ws_musteriler.update("A1", satirlar, value_input_option="USER_ENTERED")
+                            onbellegi_temizle()
+                            st.session_state["basari_mesaji"] = f"✅ '{secilen_firma}' için portal kalite ayarları kaydedildi!"
+                            st.rerun()
 
             else:
                 st.markdown("**➕ Tekli Müşteri & Katalog Şifresi Ekle**")
@@ -711,12 +799,34 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                     tek_adres = st.text_input("Adres", key="tek_adres")
                     tek_ilce = st.text_input("İlçe", key="tek_ilce")
                     tek_vn = st.text_input("Vergi Numarası", key="tek_vn")
+
+                tek_izinli_kaliteler = st.multiselect(
+                    "🧵 Portalda Görebileceği Kumaş Kaliteleri (Boş bırakılırsa tüm stokları görür)",
+                    options=tum_kalite_adlari,
+                    default=[],
+                    placeholder="Tüm kaliteler görünür...",
+                    key="tek_izinli_kaliteler",
+                )
+
                 if st.button("Müşteriyi Kaydet", type="primary", key="btn_tek_musteri", use_container_width=True):
                     if not tek_firma.strip():
                         st.error("Müşteri adı boş olamaz.")
                     else:
                         kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
-                        ws_musteriler.append_row([tek_firma.strip(), tek_tel.strip(), tek_eposta.strip(), tek_adres.strip(), tek_il.strip(), tek_ilce.strip(), tek_vd.strip(), tek_vn.strip(), tek_sifre.strip(), tek_durum, ""], value_input_option="USER_ENTERED")
+                        ws_musteriler.append_row([
+                            tek_firma.strip(),
+                            tek_tel.strip(),
+                            tek_eposta.strip(),
+                            tek_adres.strip(),
+                            tek_il.strip(),
+                            tek_ilce.strip(),
+                            tek_vd.strip(),
+                            tek_vn.strip(),
+                            tek_sifre.strip(),
+                            tek_durum,
+                            ", ".join(tek_izinli_kaliteler),
+                            "",
+                        ], value_input_option="USER_ENTERED")
                         onbellegi_temizle()
                         st.session_state["basari_mesaji"] = f"✅ {tek_firma.strip()} eklendi!"
                         st.rerun()
@@ -740,7 +850,7 @@ def render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kull
                                     f_ad = kayit["firma_adi"]
                                     if f_ad in mevcut_sozluk:
                                         for k in MUSTERI_KOLONLARI:
-                                            if k not in ("firma_adi", "portal_sifre") and kayit.get(k):
+                                            if k not in ("firma_adi", "portal_sifre", "izinli_kaliteler") and kayit.get(k):
                                                 mevcut_sozluk[f_ad][k] = kayit[k]
                                         gunc_s += 1
                                     else:
