@@ -131,7 +131,7 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
 
     is_a4 = str(format_tipi).upper() == "A4"
     pdf = FPDF(orientation="P", unit="mm", format="A4" if is_a4 else "A5")
-    pdf.set_auto_page_break(auto=True, margin=12 if is_a4 else 10)
+    pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
     font_adi = "Helvetica"
@@ -146,130 +146,250 @@ def pdf_olustur(ceki_df, fis_no, firma_adi, tarih, format_tipi="A5"):
             font_adi = "Helvetica"
             tr_temizle = _latin1_guvenli_metin
 
-    margin_x = 12 if is_a4 else 9
-    sayfa_w = 210 if is_a4 else 148
+    sayfa_w = 210.0 if is_a4 else 148.0
+    sayfa_h = 297.0 if is_a4 else 210.0
+    margin_x = 8.0 if is_a4 else 5.0
+    ust_margin = 7.0 if is_a4 else 5.0
+    alt_sinir_y = sayfa_h - (10.0 if is_a4 else 8.0)
     icerik_w = sayfa_w - (margin_x * 2)
 
-    ust_y = 11 if is_a4 else 8
-    if logo_path and os.path.exists(logo_path):
-        logo_w = 34 if is_a4 else 26
-        pdf.image(logo_path, x=margin_x, y=ust_y, w=logo_w)
-        baslik_x = margin_x + logo_w + 4
-    else:
-        baslik_x = margin_x
+    def sayfa_ust_bilgi_ciz(ilk_sayfa=True):
+        if logo_path and os.path.exists(logo_path):
+            logo_w = 34.0 if is_a4 else 26.0
+            pdf.image(logo_path, x=margin_x, y=ust_margin, w=logo_w)
 
-    pdf.set_xy(baslik_x, ust_y)
-    pdf.set_font(font_adi, "B", 13 if is_a4 else 10.5)
-    pdf.cell(icerik_w - (baslik_x - margin_x), 6, tr_temizle("HACCAR TEKSTİL SAN. TİC. LTD. ŞTİ."), ln=True, align="L")
+        pdf.set_xy(margin_x, ust_margin + 0.5)
+        pdf.set_font(font_adi, "B", 13.5 if is_a4 else 10.5)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(icerik_w, 5.2, tr_temizle("ÇEKİ LİSTESİ"), ln=True, align="R")
 
-    pdf.set_x(baslik_x)
-    pdf.set_font(font_adi, "", 9.5 if is_a4 else 8)
-    pdf.cell(icerik_w - (baslik_x - margin_x), 5, tr_temizle("SEVKİYAT ÇEKİ LİSTESİ"), ln=True, align="L")
+        pdf.set_x(margin_x)
+        pdf.set_font(font_adi, "", 8.8 if is_a4 else 7.2)
+        pdf.set_text_color(51, 65, 85)
+        pdf.cell(icerik_w, 4.2, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
 
-    pdf.set_xy(margin_x, ust_y + (15 if is_a4 else 12))
-    pdf.set_draw_color(180, 180, 180)
-    pdf.set_line_width(0.3)
-    pdf.line(margin_x, pdf.get_y(), margin_x + icerik_w, pdf.get_y())
-    pdf.ln(3)
+        musteri_y = ust_margin + (15.0 if is_a4 else 11.5)
+        pdf.set_xy(margin_x, musteri_y)
+        pdf.set_font(font_adi, "B", 12.0 if is_a4 else 9.5)
+        pdf.set_text_color(15, 23, 42)
+        firma_temiz = str(firma_adi or "").strip().upper()
+        pdf.cell(icerik_w, 5.5, tr_temizle(f"Müşteri / Firma: {firma_temiz}"), ln=True, align="L")
 
-    pdf.set_x(margin_x)
-    pdf.set_font(font_adi, "B", 10 if is_a4 else 8.5)
-    pdf.cell(icerik_w * 0.65, 5.5, tr_temizle(f"Müşteri: {str(firma_adi).strip()}"), align="L")
-    pdf.cell(icerik_w * 0.35, 5.5, tr_temizle(f"Fiş No: {fis_no}  |  Tarih: {tarih}"), ln=True, align="R")
-    pdf.ln(2)
+        cizgi_y = musteri_y + (6.2 if is_a4 else 5.2)
+        pdf.set_draw_color(120, 120, 120)
+        pdf.set_line_width(0.25)
+        pdf.line(margin_x, cizgi_y, margin_x + icerik_w, cizgi_y)
+        return cizgi_y + (2.5 if is_a4 else 2.0)
+
+    tablo_baslangic_y = sayfa_ust_bilgi_ciz(ilk_sayfa=True)
+
+    # Çoklu yan yana sütun yapısı (A5'te 3 sütun, A4'te 4 sütun)
+    sutun_sayisi = 4 if is_a4 else 3
+    sutun_bosluk = 3.0 if is_a4 else 2.2
+    blok_w = (icerik_w - sutun_bosluk * (sutun_sayisi - 1)) / sutun_sayisi
 
     has_barkod = "Barkod" in ceki_df.columns
     if has_barkod:
-        oranlar = [0.07, 0.16, 0.28, 0.12, 0.17, 0.10, 0.10]
-        basliklar = ["No", "Barkod", "Kalite Adı", "Renk", "Renk Adı", "Metre", "Kilo"]
+        # No | Barkod | Mt | Kg
+        ic_oranlar = [0.13, 0.37, 0.26, 0.24]
     else:
-        oranlar = [0.08, 0.34, 0.14, 0.20, 0.12, 0.12]
-        basliklar = ["No", "Kalite Adı", "Renk", "Renk Adı", "Metre", "Kilo"]
+        # No | Mt | Kg
+        ic_oranlar = [0.22, 0.40, 0.38]
 
-    col_widths = [icerik_w * o for o in oranlar]
-    row_h = 6.2 if is_a4 else 5.2
+    ic_widths = [blok_w * o for o in ic_oranlar]
+    row_h = 4.3 if is_a4 else 3.55
+    grup_baslik_h = 4.6 if is_a4 else 3.8
 
-    def tablo_baslik_yaz():
-        pdf.set_x(margin_x)
-        pdf.set_fill_color(30, 41, 59)
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_font(font_adi, "B", 8.5 if is_a4 else 7.2)
-        for i, b in enumerate(basliklar):
-            align = "R" if b in ("Metre", "Kilo") else ("C" if b in ("No", "Renk") else "L")
-            pdf.cell(col_widths[i], row_h + 0.8, tr_temizle(b), border=1, align=align, fill=True)
-        pdf.ln()
+    df_work = ceki_df.copy().reset_index(drop=True)
+    df_work["_kalite"] = df_work.get("Kalite Adı", pd.Series(["-"] * len(df_work))).fillna("-").astype(str).str.strip()
+    df_work["_renk_no"] = df_work.get("Renk No", pd.Series([""] * len(df_work))).fillna("").astype(str).str.strip()
+    df_work["_renk_adi"] = df_work.get("Renk Adı", pd.Series([""] * len(df_work))).fillna("").astype(str).str.strip()
+    df_work["_mt"] = df_work["Metre (mt)"].apply(sayi_temizle)
+    df_work["_kg"] = df_work["Kilo (kg)"].apply(sayi_temizle)
+
+    # Gruplama anahtarı: Kalite Adı + Renk No + Renk Adı (orijinal sırayı korur)
+    gruplar = []
+    grup_sirasi = []
+    grup_sozluk = {}
+    for _, row in df_work.iterrows():
+        renk_parca = " ".join([p for p in [row["_renk_no"], row["_renk_adi"]] if p and p != "-"]).strip()
+        baslik_metni = f"{row['_kalite']} — {renk_parca}" if renk_parca else row["_kalite"]
+        if baslik_metni not in grup_sozluk:
+            grup_sozluk[baslik_metni] = []
+            grup_sirasi.append(baslik_metni)
+        grup_sozluk[baslik_metni].append(row)
+
+    for b in grup_sirasi:
+        gruplar.append((b, grup_sozluk[b]))
+
+    aktif_sutun = 0
+    cur_y = tablo_baslangic_y
+    sutun_max_y = [tablo_baslangic_y] * sutun_sayisi
+
+    def sutun_x_getir(s_idx):
+        return margin_x + s_idx * (blok_w + sutun_bosluk)
+
+    def sutun_baslik_ciz(s_idx, y_pos):
+        x0 = sutun_x_getir(s_idx)
+        pdf.set_draw_color(100, 116, 139)
+        pdf.set_line_width(0.25)
+        pdf.line(x0, y_pos, x0 + blok_w, y_pos)
+
+        pdf.set_xy(x0, y_pos + 0.4)
+        pdf.set_font(font_adi, "B", 6.8 if is_a4 else 5.6)
+        pdf.set_text_color(15, 23, 42)
+        if has_barkod:
+            basliklar = ["No", "Barkod", "Mt", "Kg"]
+            hizalar = ["C", "L", "R", "R"]
+        else:
+            basliklar = ["No", "Mt", "Kg"]
+            hizalar = ["C", "R", "R"]
+
+        for i, b_txt in enumerate(basliklar):
+            pdf.cell(ic_widths[i], row_h, tr_temizle(b_txt), border=0, align=hizalar[i])
+
+        alt_cizgi_y = y_pos + row_h + 0.5
+        pdf.line(x0, alt_cizgi_y, x0 + blok_w, alt_cizgi_y)
+        return alt_cizgi_y + 0.5
+
+    def sonraki_sutun_veya_sayfa():
+        nonlocal aktif_sutun, cur_y, sutun_max_y
+        if aktif_sutun + 1 < sutun_sayisi:
+            aktif_sutun += 1
+            cur_y = tablo_baslangic_y
+            cur_y = sutun_baslik_ciz(aktif_sutun, cur_y)
+        else:
+            pdf.add_page()
+            yeni_bas = sayfa_ust_bilgi_ciz(ilk_sayfa=False)
+            aktif_sutun = 0
+            sutun_max_y = [yeni_bas] * sutun_sayisi
+            cur_y = sutun_baslik_ciz(aktif_sutun, yeni_bas)
+
+    cur_y = sutun_baslik_ciz(aktif_sutun, cur_y)
+
+    for baslik_metni, satirlar in gruplar:
+        # En az grup başlığı + 1 satır sığmıyorsa yeni sütuna geç
+        min_gereken = grup_baslik_h + row_h + 1.0
+        if cur_y + min_gereken > alt_sinir_y:
+            sonraki_sutun_veya_sayfa()
+
+        x0 = sutun_x_getir(aktif_sutun)
+        pdf.set_xy(x0, cur_y)
+        pdf.set_fill_color(226, 232, 240)
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font(font_adi, "B", 6.2 if is_a4 else 5.1)
+        pdf.cell(blok_w, grup_baslik_h, tr_temizle(baslik_metni.upper()), border=0, align="C", fill=True)
+        cur_y += grup_baslik_h + 0.3
+
+        grup_mt = 0.0
+        grup_kg = 0.0
+
+        for idx, r in enumerate(satirlar):
+            if cur_y + row_h > alt_sinir_y:
+                sonraki_sutun_veya_sayfa()
+                x0 = sutun_x_getir(aktif_sutun)
+                pdf.set_xy(x0, cur_y)
+                pdf.set_fill_color(226, 232, 240)
+                pdf.set_text_color(15, 23, 42)
+                pdf.set_font(font_adi, "B", 6.2 if is_a4 else 5.1)
+                pdf.cell(blok_w, grup_baslik_h, tr_temizle(f"{baslik_metni.upper()} (DEVAM)"), border=0, align="C", fill=True)
+                cur_y += grup_baslik_h + 0.3
+
+            x0 = sutun_x_getir(aktif_sutun)
+            mt_v = float(r["_mt"])
+            kg_v = float(r["_kg"])
+            grup_mt += mt_v
+            grup_kg += kg_v
+
+            pdf.set_xy(x0, cur_y)
+            pdf.set_font(font_adi, "", 6.5 if is_a4 else 5.4)
+            pdf.set_text_color(15, 23, 42)
+
+            if has_barkod:
+                barkod_str = str(r.get("Barkod", "-")).strip()
+                hucreler = [str(idx + 1), barkod_str[:14], f"{mt_v:.2f}", f"{kg_v:.2f}"]
+                hizalar = ["C", "L", "R", "R"]
+            else:
+                hucreler = [str(idx + 1), f"{mt_v:.2f}", f"{kg_v:.2f}"]
+                hizalar = ["C", "R", "R"]
+
+            for i, val in enumerate(hucreler):
+                pdf.cell(ic_widths[i], row_h, tr_temizle(val), border=0, align=hizalar[i])
+
+            cur_y += row_h
+            pdf.set_draw_color(226, 232, 240)
+            pdf.set_line_width(0.15)
+            pdf.line(x0, cur_y, x0 + blok_w, cur_y)
+
+        # Ara Toplam satırı
+        if cur_y + row_h + 0.8 > alt_sinir_y:
+            sonraki_sutun_veya_sayfa()
+
+        x0 = sutun_x_getir(aktif_sutun)
+        pdf.set_xy(x0, cur_y + 0.2)
+        pdf.set_font(font_adi, "B", 6.4 if is_a4 else 5.3)
         pdf.set_text_color(15, 23, 42)
 
-    tablo_baslik_yaz()
-
-    toplam_mt = 0.0
-    toplam_kg = 0.0
-    pdf.set_font(font_adi, "", 8.2 if is_a4 else 7.0)
-
-    for idx, r in ceki_df.reset_index(drop=True).iterrows():
-        if pdf.get_y() > (265 if is_a4 else 185):
-            pdf.add_page()
-            tablo_baslik_yaz()
-            pdf.set_font(font_adi, "", 8.2 if is_a4 else 7.0)
-
-        mt_val = sayi_temizle(r.get("Metre (mt)", 0))
-        kg_val = sayi_temizle(r.get("Kilo (kg)", 0))
-        toplam_mt += mt_val
-        toplam_kg += kg_val
-
         if has_barkod:
-            hucreler = [
-                str(idx + 1),
-                str(r.get("Barkod", "-"))[:16],
-                str(r.get("Kalite Adı", "-"))[:26],
-                str(r.get("Renk No", "-"))[:10],
-                str(r.get("Renk Adı", "-"))[:16],
-                f"{mt_val:.2f}",
-                f"{kg_val:.2f}",
-            ]
+            sol_w = ic_widths[0] + ic_widths[1]
+            pdf.cell(sol_w, row_h + 0.3, tr_temizle(f"Ara Toplam ({len(satirlar)} Top)"), border=0, align="L")
+            pdf.cell(ic_widths[2], row_h + 0.3, f"{grup_mt:.2f}", border=0, align="R")
+            pdf.cell(ic_widths[3], row_h + 0.3, f"{grup_kg:.2f}", border=0, align="R")
         else:
-            hucreler = [
-                str(idx + 1),
-                str(r.get("Kalite Adı", "-"))[:28],
-                str(r.get("Renk No", "-"))[:12],
-                str(r.get("Renk Adı", "-"))[:18],
-                f"{mt_val:.2f}",
-                f"{kg_val:.2f}",
-            ]
+            pdf.cell(ic_widths[0], row_h + 0.3, tr_temizle(f"Ara Top ({len(satirlar)})"), border=0, align="L")
+            pdf.cell(ic_widths[1], row_h + 0.3, f"{grup_mt:.2f}", border=0, align="R")
+            pdf.cell(ic_widths[2], row_h + 0.3, f"{grup_kg:.2f}", border=0, align="R")
 
+        cur_y += row_h + 0.6
+        pdf.set_draw_color(100, 116, 139)
+        pdf.set_line_width(0.25)
+        pdf.line(x0, cur_y, x0 + blok_w, cur_y)
+        cur_y += 2.2
+        sutun_max_y[aktif_sutun] = max(sutun_max_y[aktif_sutun], cur_y)
+
+    # Alt Kumaş Toplamı ve Genel Toplam bölümü
+    en_alt_y = max(sutun_max_y) + 1.5
+    kalite_gruplari = list(df_work.groupby("_kalite", sort=False))
+    tahmini_ozet_yukseklik = 8.0 + (len(kalite_gruplari) * 4.5) + 9.0
+
+    if en_alt_y + tahmini_ozet_yukseklik > alt_sinir_y:
+        pdf.add_page()
+        en_alt_y = sayfa_ust_bilgi_ciz(ilk_sayfa=False) + 2.0
+
+    pdf.set_xy(margin_x, en_alt_y)
+    pdf.set_font(font_adi, "B", 8.5 if is_a4 else 7.0)
+    pdf.set_text_color(15, 23, 42)
+    pdf.cell(icerik_w, 4.5, tr_temizle("Kumaş Toplamı"), ln=True, align="L")
+
+    pdf.set_font(font_adi, "", 8.0 if is_a4 else 6.6)
+    for kal_adi, grp in kalite_gruplari:
         pdf.set_x(margin_x)
-        fill_row = idx % 2 == 1
-        pdf.set_fill_color(248, 250, 252)
-        for i, h_val in enumerate(hucreler):
-            align = "R" if i >= len(hucreler) - 2 else ("C" if i in (0, len(hucreler) - 4) else "L")
-            pdf.cell(col_widths[i], row_h, tr_temizle(h_val), border=1, align=align, fill=fill_row)
-        pdf.ln()
+        pdf.cell(
+            icerik_w,
+            4.2,
+            tr_temizle(f"• {kal_adi}: {len(grp)} Top  |  {grp['_mt'].sum():.2f} mt  |  {grp['_kg'].sum():.2f} kg"),
+            ln=True,
+            align="L",
+        )
 
-    pdf.set_x(margin_x)
-    pdf.set_fill_color(226, 232, 240)
-    pdf.set_font(font_adi, "B", 8.8 if is_a4 else 7.5)
-    sol_toplam_w = sum(col_widths[:-2])
-    pdf.cell(sol_toplam_w, row_h + 1, tr_temizle(f"GENEL TOPLAM: {len(ceki_df)} TOP"), border=1, align="R", fill=True)
-    pdf.cell(col_widths[-2], row_h + 1, f"{toplam_mt:.2f}", border=1, align="R", fill=True)
-    pdf.cell(col_widths[-1], row_h + 1, f"{toplam_kg:.2f}", border=1, align="R", fill=True)
-    pdf.ln(row_h + 4)
+    cizgi_son_y = pdf.get_y() + 1.2
+    pdf.set_draw_color(120, 120, 120)
+    pdf.set_line_width(0.25)
+    pdf.line(margin_x, cizgi_son_y, margin_x + icerik_w, cizgi_son_y)
 
-    if "Kalite Adı" in ceki_df.columns and not ceki_df.empty:
-        pdf.set_x(margin_x)
-        pdf.set_font(font_adi, "B", 8.5 if is_a4 else 7.2)
-        pdf.cell(icerik_w, 5, tr_temizle("Kumaş Kalite Özeti:"), ln=True)
-        pdf.set_font(font_adi, "", 8.0 if is_a4 else 6.8)
-        ozet_df = ceki_df.copy()
-        ozet_df["_mt"] = ozet_df["Metre (mt)"].apply(sayi_temizle)
-        ozet_df["_kg"] = ozet_df["Kilo (kg)"].apply(sayi_temizle)
-        for kal, grp in ozet_df.groupby("Kalite Adı", sort=False):
-            pdf.set_x(margin_x)
-            pdf.cell(
-                icerik_w,
-                4.5,
-                tr_temizle(f"• {kal}: {len(grp)} Top | {grp['_mt'].sum():.2f} mt | {grp['_kg'].sum():.2f} kg"),
-                ln=True,
-            )
+    pdf.set_xy(margin_x, cizgi_son_y + 1.5)
+    pdf.set_font(font_adi, "B", 10.0 if is_a4 else 8.2)
+    pdf.set_text_color(15, 23, 42)
+    toplam_top_sayisi = len(df_work)
+    genel_mt = float(df_work["_mt"].sum())
+    genel_kg = float(df_work["_kg"].sum())
+    pdf.cell(
+        icerik_w,
+        5.2,
+        tr_temizle(f"GENEL TOPLAM:  {toplam_top_sayisi} Top  |  {genel_mt:.2f} mt  |  {genel_kg:.2f} kg"),
+        ln=True,
+        align="R",
+    )
 
     return bytes(pdf.output())
 
