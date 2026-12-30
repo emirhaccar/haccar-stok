@@ -13,25 +13,179 @@ st.set_page_config(
 
 st.markdown("""
 <style>
+    /* --- GENEL YERLEŞİM VE MODERN TEKSTİL ERP TEMASI --- */
     .block-container {
-        padding-left: 1rem !important;
-        padding-right: 1rem !important;
+        padding-top: 1.4rem !important;
+        padding-left: 1.2rem !important;
+        padding-right: 1.2rem !important;
         max-width: 100% !important;
     }
+
+    /* Başlıklar & Tipografi */
+    h1, h2, h3 {
+        letter-spacing: -0.02em !important;
+        font-weight: 700 !important;
+    }
+    h2 {
+        font-size: 1.45rem !important;
+        padding-bottom: 0.35rem !important;
+        border-bottom: 2px solid rgba(153, 27, 27, 0.22) !important;
+        margin-bottom: 0.9rem !important;
+    }
+    h3 {
+        font-size: 1.18rem !important;
+    }
+
+    /* Metrik Kartları */
+    div[data-testid="stMetric"] {
+        background: linear-gradient(135deg, rgba(30, 41, 59, 0.04) 0%, rgba(153, 27, 27, 0.04) 100%) !important;
+        border: 1px solid rgba(148, 163, 184, 0.28) !important;
+        border-left: 4px solid #991b1b !important;
+        border-radius: 12px !important;
+        padding: 12px 16px !important;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04) !important;
+    }
+    div[data-testid="stMetricLabel"] p {
+        font-size: 12.5px !important;
+        font-weight: 600 !important;
+        text-transform: uppercase !important;
+        letter-spacing: 0.04em !important;
+        opacity: 0.78 !important;
+    }
+    div[data-testid="stMetricValue"] {
+        font-size: 1.45rem !important;
+        font-weight: 700 !important;
+    }
+
+    /* Çerçeveli Kart Konteynerleri */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        border-radius: 12px !important;
+        border: 1px solid rgba(148, 163, 184, 0.3) !important;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04) !important;
+        padding: 14px 16px !important;
+    }
+
+    /* Expander (Açılır Kutular) */
+    details[data-testid="stExpander"] {
+        border-radius: 10px !important;
+        border: 1px solid rgba(148, 163, 184, 0.28) !important;
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03) !important;
+        margin-bottom: 10px !important;
+    }
+    details[data-testid="stExpander"] summary {
+        font-weight: 600 !important;
+        font-size: 14.5px !important;
+    }
+
+    /* Tablolar ve Data Editor */
+    div[data-testid="stDataEditor"], div[data-testid="stDataFrame"] {
+        border-radius: 10px !important;
+        overflow: hidden !important;
+        border: 1px solid rgba(148, 163, 184, 0.25) !important;
+    }
     div[data-testid="stDataEditor"] td, div[data-testid="stDataFrame"] td {
-        padding-top: 6px !important;
-        padding-bottom: 6px !important;
+        padding-top: 7px !important;
+        padding-bottom: 7px !important;
         font-size: 14px !important;
+    }
+
+    /* Modern Butonlar (Haccar Kurumsal Bordo-Lacivert Aksan) */
+    button[kind="primary"] {
+        background: linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%) !important;
+        border: 1px solid #7f1d1d !important;
+        color: #ffffff !important;
+        border-radius: 9px !important;
+        font-weight: 600 !important;
+        box-shadow: 0 2px 5px rgba(153, 27, 27, 0.22) !important;
+    }
+    button[kind="primary"]:hover {
+        background: linear-gradient(135deg, #b91c1c 0%, #991b1b 100%) !important;
+        box-shadow: 0 4px 10px rgba(153, 27, 27, 0.3) !important;
+    }
+    button[kind="secondary"], div[data-testid="stDownloadButton"] button {
+        border-radius: 9px !important;
+        font-weight: 500 !important;
+        border: 1px solid rgba(148, 163, 184, 0.4) !important;
     }
     button[kind="primary"], button[kind="secondary"], div[data-testid="stDownloadButton"] button {
         height: 44px !important;
         min-height: 44px !important;
         font-size: 14px !important;
-        padding-left: 8px !important;
-        padding-right: 8px !important;
+        padding-left: 10px !important;
+        padding-right: 10px !important;
         white-space: nowrap !important;
         width: 100% !important;
     }
+
+    /* YATAY KAYAR SEKME ÇUBUĞU (Ana İçerik Alanındaki Tüm st.radio Sekmeleri İçin) */
+    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"],
+    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        -webkit-overflow-scrolling: touch !important;
+        gap: 8px !important;
+        width: 100% !important;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.32) !important;
+        padding: 4px 2px 8px 2px !important;
+        margin-bottom: 14px !important;
+        scrollbar-width: none !important;
+    }
+    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"]::-webkit-scrollbar,
+    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"]::-webkit-scrollbar {
+        display: none !important;
+    }
+    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"],
+    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"] {
+        display: inline-flex !important;
+        flex: 0 0 auto !important;
+        width: auto !important;
+        min-width: max-content !important;
+        white-space: nowrap !important;
+        background: rgba(148, 163, 184, 0.10) !important;
+        border: 1px solid rgba(148, 163, 184, 0.25) !important;
+        border-radius: 9px !important;
+        padding: 8px 15px !important;
+        margin: 0 !important;
+        cursor: pointer !important;
+        font-size: 13.5px !important;
+        font-weight: 500 !important;
+        opacity: 0.85 !important;
+    }
+    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"] > div:first-child,
+    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"] > div:first-child {
+        display: none !important;
+    }
+    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked),
+    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) {
+        background: #991b1b !important;
+        border-color: #991b1b !important;
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        opacity: 1 !important;
+        box-shadow: 0 2px 6px rgba(153, 27, 27, 0.25) !important;
+    }
+    section[data-testid="stMain"] div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) p,
+    div[data-testid="stAppViewContainer"] section.main div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) p {
+        color: #ffffff !important;
+    }
+
+    /* Sol Menü (Sidebar) Modernizasyonu */
+    section[data-testid="stSidebar"] div[role="radiogroup"] label {
+        padding: 10px 12px !important;
+        border-radius: 9px !important;
+        margin-bottom: 4px !important;
+        font-size: 14.5px !important;
+        font-weight: 500 !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {
+        background-color: rgba(153, 27, 27, 0.12) !important;
+        font-weight: 700 !important;
+    }
+
     div[data-testid="stColumn"] iframe {
         display: block !important;
         margin: 0 !important;
@@ -40,14 +194,12 @@ st.markdown("""
     div[data-testid="stElementContainer"]:has(iframe) {
         margin-bottom: 0 !important;
     }
-    section[data-testid="stSidebar"] div[role="radiogroup"] label {
-        padding: 10px 12px !important;
-        border-radius: 8px !important;
-        margin-bottom: 4px !important;
-        font-size: 15px !important;
-        font-weight: 500 !important;
-    }
+
     @media (max-width: 768px) {
+        .block-container {
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+        }
         div[data-testid="stHorizontalBlock"]:has(button):not(:has(input)):not(:has(div[data-baseweb="select"])),
         div[data-testid="stHorizontalBlock"]:has(iframe) {
             display: flex !important;
@@ -120,28 +272,29 @@ def sifre_kontrol():
     kullanici_listesi = aktif_kul["kullanici_adi"].astype(str).str.strip().tolist()
     _, c_orta, _ = st.columns([1, 1.3, 1])
     with c_orta:
-        logo_html = giris_logosu_html_getir()
-        if logo_html:
-            st.markdown(logo_html, unsafe_allow_html=True)
-        else:
-            st.markdown("<h2 style='text-align:center;'>🧵 HACCAR TEKSTİL</h2>", unsafe_allow_html=True)
-        st.markdown("<h3 style='text-align:center; margin-top:0;'>Stok & Sevkiyat Programı</h3>", unsafe_allow_html=True)
-        st.markdown("---")
-
-        secilen_kul = st.selectbox("Kullanıcı Seçin", kullanici_listesi, key="login_user_select")
-        sifre = st.text_input("Erişim Şifresi", type="password", key="login_pass_input")
-        if st.button("Giriş Yap", type="primary", use_container_width=True, key="btn_login_submit"):
-            eslesen = aktif_kul[aktif_kul["kullanici_adi"].astype(str).str.strip() == secilen_kul]
-            kayitli_sifre = str(eslesen.iloc[0]["sifre"]).strip() if not eslesen.empty else ""
-            rol_bilgisi = str(eslesen.iloc[0]["rol"]).strip() if not eslesen.empty else "Personel"
-            if sifre.strip() == kayitli_sifre or (rol_bilgisi.lower() == "admin" and sifre.strip() == str(st.secrets.get("APP_PASSWORD", "")).strip()):
-                st.session_state["giris_yapildi"] = True
-                st.session_state["aktif_kullanici"] = secilen_kul
-                st.session_state["aktif_rol"] = rol_bilgisi if rol_bilgisi else "Personel"
-                st.session_state.pop("aktif_sekme", None)
-                st.rerun()
+        with st.container(border=True):
+            logo_html = giris_logosu_html_getir()
+            if logo_html:
+                st.markdown(logo_html, unsafe_allow_html=True)
             else:
-                st.error("Hatalı şifre!")
+                st.markdown("<h2 style='text-align:center; border:none;'>🧵 HACCAR TEKSTİL</h2>", unsafe_allow_html=True)
+            st.markdown("<p style='text-align:center; font-size:15px; font-weight:600; opacity:0.8; margin-top:-6px;'>Stok & Sevkiyat Yönetim Sistemi</p>", unsafe_allow_html=True)
+            st.markdown("---")
+
+            secilen_kul = st.selectbox("Kullanıcı Seçin", kullanici_listesi, key="login_user_select")
+            sifre = st.text_input("Erişim Şifresi", type="password", key="login_pass_input")
+            if st.button("Giriş Yap", type="primary", use_container_width=True, key="btn_login_submit"):
+                eslesen = aktif_kul[aktif_kul["kullanici_adi"].astype(str).str.strip() == secilen_kul]
+                kayitli_sifre = str(eslesen.iloc[0]["sifre"]).strip() if not eslesen.empty else ""
+                rol_bilgisi = str(eslesen.iloc[0]["rol"]).strip() if not eslesen.empty else "Personel"
+                if sifre.strip() == kayitli_sifre or (rol_bilgisi.lower() == "admin" and sifre.strip() == str(st.secrets.get("APP_PASSWORD", "")).strip()):
+                    st.session_state["giris_yapildi"] = True
+                    st.session_state["aktif_kullanici"] = secilen_kul
+                    st.session_state["aktif_rol"] = rol_bilgisi if rol_bilgisi else "Personel"
+                    st.session_state.pop("aktif_sekme", None)
+                    st.rerun()
+                else:
+                    st.error("Hatalı şifre!")
     st.stop()
 
 
@@ -183,19 +336,19 @@ def sekme_degisti_otomatik_kapat():
 with st.sidebar:
     st.markdown("### 🧵 HACCAR TEKSTİL")
     rol_rozeti = "👑 Admin" if ADMIN_MI else "👤 Personel"
-    st.caption(f"**{AKTIF_KULLANICI}** ({rol_rozeti})")
+    st.caption(f"**{AKTIF_KULLANICI}** • {rol_rozeti}")
     st.markdown("---")
     aktif_sekme = st.radio("Sayfalar", SEKMELER, label_visibility="collapsed", key="aktif_sekme", on_change=sekme_degisti_otomatik_kapat)
     st.markdown("---")
     if not df_toplar.empty:
         dep_sayac = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"]
         dep_mt_ozet = float(dep_sayac["metre"].apply(sayi_temizle).sum()) if not dep_sayac.empty else 0.0
-        st.caption(f"📦 **Depoda:** {len(dep_sayac)} Top  |  {dep_mt_ozet:,.2f} mt")
+        st.caption(f"📦 **Hazır Stok:** {len(dep_sayac)} Top • {dep_mt_ozet:,.2f} mt")
 
         hatali_sayac = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Hatalı"]
         if not hatali_sayac.empty:
             hatali_mt_ozet = float(hatali_sayac["metre"].apply(sayi_temizle).sum())
-            st.caption(f"⚠️ **Hatalı Havuz:** {len(hatali_sayac)} Top  |  {hatali_mt_ozet:,.2f} mt")
+            st.caption(f"⚠️ **Hatalı Havuz:** {len(hatali_sayac)} Top • {hatali_mt_ozet:,.2f} mt")
     if not df_katalog_giris.empty:
         onayli_sayisi = sum(1 for x in df_katalog_giris["kayitli_cari_durumu"].astype(str) if x.startswith("✅"))
         st.caption(f"👁️ **Katalog Girişi:** {onayli_sayisi} onaylı / {len(df_katalog_giris)} toplam")
