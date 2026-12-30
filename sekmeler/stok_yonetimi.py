@@ -9,7 +9,6 @@ from config_db import (
     ws_sevkiyat,
     TOPLAR_KOLONLARI,
     KARTELA_KOLONLARI,
-    SEVKİYAT_KOLONLARI,
     toplar_baslik_kontrol,
     kolonlari_tamamla,
     onbellegi_temizle,
@@ -98,17 +97,6 @@ def _kartela_yeni_kayit_ekle(df_kartela, kalite_ad, renk_no, renk_adi, aktif_kul
 
 
 def _toplar_toplu_guncelle(guncelleme_haritasi):
-    """
-    guncelleme_haritasi: {
-        "123": {
-            "durum": "Hatalı" / "Depoda",
-            "metre": 54.20 (opsiyonel),
-            "kg": 16.10 (opsiyonel),
-            "raf_no": "..." (opsiyonel),
-            "not_ek": "[30.12 Hatalı Ayrıldı: ...]" (opsiyonel)
-        }
-    }
-    """
     toplar_baslik_kontrol()
     tum_top_degerler = ws_toplar.get_all_values()
     t_baslik = tum_top_degerler[0]
@@ -148,17 +136,14 @@ def _toplar_toplu_guncelle(guncelleme_haritasi):
 
 def _sevkiyat_iade_notu_ekle(top_id_set, iade_not_metni):
     try:
-        kolonlari_tamamla(ws_sevkiyat, SEVKİYAT_KOLONLARI)
         tum_svk = ws_sevkiyat.get_all_values()
         if len(tum_svk) <= 1:
             return
         s_baslik = tum_svk[0]
-        if "top_id" not in s_baslik:
+        if "top_id" not in s_baslik or "aciklama" not in s_baslik:
             return
         idx_top_id = s_baslik.index("top_id")
-        idx_aciklama = s_baslik.index("aciklama") if "aciklama" in s_baslik else -1
-        if idx_aciklama < 0:
-            return
+        idx_aciklama = s_baslik.index("aciklama")
 
         degisti = False
         yeni_satirlar = [s_baslik]
@@ -405,7 +390,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             "Bu havuzdaki toplar sağlam satış stoğundan ve müşteri kataloğundan ayrı tutulur; yanlışlıkla normal sevkiyata eklenmez."
         )
 
-        # Ortak zenginleştirilmiş tablo hazırla
         df_zengin = pd.DataFrame()
         if not df_toplar.empty:
             df_zengin = df_toplar.copy()
@@ -432,7 +416,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             if not df_zengin.empty else pd.DataFrame()
         )
 
-        # Üst özet metrikler
         hm1, hm2, hm3 = st.columns(3)
         hm1.metric("Hatalı Havuz Top Sayısı", f"{len(hatali_df)} Top")
         hm2.metric("Hatalı Havuz Toplam Metre", f"{float(hatali_df['metre_num'].sum()) if not hatali_df.empty else 0.0:.2f} mt")
@@ -452,7 +435,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             if sevk_edilmis_df.empty:
                 st.info("Sistemde şu an 'Sevk Edildi' durumunda kayıtlı top bulunmuyor. Yeni bir iade topu ise '➕ Manuel Yeni Top Ekle' sekmesinden doğrudan Hatalı Havuzuna veya Depoya girebilirsiniz.")
             else:
-                # Sevkiyat tablosundan müşteri ve fiş eşleşmesi bul
                 son_svk_map = {}
                 if df_sevkiyat is not None and not df_sevkiyat.empty and "top_id" in df_sevkiyat.columns:
                     svk_tmp = df_sevkiyat.copy()
@@ -617,7 +599,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
         if hatali_df.empty:
             st.success("✅ Hatalı stok havuzunda şu an hiç top bulunmuyor.")
         else:
-            # Kalite bazlı özet
             ozet_h = (
                 hatali_df.groupby(["kalite_ad", "renk_no", "renk_adi"], as_index=False)
                 .agg(Top=("id_int", "count"), Metre=("metre_num", "sum"), Kg=("kg_num", "sum"))
@@ -653,7 +634,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             })
             st.dataframe(gosterim_h, use_container_width=True, hide_index=True, height=360)
 
-            # Hatalı havuzundan sağlam stoğa geri döndürme (tamir / yanlış ayrım düzeltme)
             st.markdown("**♻️ Hatalı Havuzundan Sağlam Stoğa Geri Al (Tamir / Düzeltme)**")
             hatali_df["h_etiket"] = [
                 f"Top #{r_id} | {k_ad} — {r_no} {r_ad}".strip() + f" | {mt:.2f} mt" + (f" [Barkod: {bk}]" if bk else "")
