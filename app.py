@@ -13,7 +13,12 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-    /* --- GENEL YERLEŞİM VE MODERN TEKSTİL ERP TEMASI --- */
+    /* --- GENEL YERLEŞİM VE YATAY TAŞMA KORUMASI --- */
+    html, body, [data-testid="stAppViewContainer"], .main {
+        overflow-x: hidden !important;
+        max-width: 100vw !important;
+    }
+
     .stAppViewContainer .main .block-container,
     [data-testid="stAppViewContainer"] .block-container,
     .block-container {
@@ -22,6 +27,7 @@ st.markdown("""
         padding-right: 1.2rem !important;
         padding-bottom: 4.5rem !important;
         max-width: 100% !important;
+        overflow-x: hidden !important;
     }
 
     /* Başlıklar & Tipografi */
@@ -92,7 +98,7 @@ st.markdown("""
         font-size: 14px !important;
     }
 
-    /* Modern Butonlar (Haccar Kurumsal Bordo-Lacivert Aksan) */
+    /* Modern Butonlar */
     button[kind="primary"] {
         background: linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%) !important;
         border: 1px solid #7f1d1d !important;
@@ -190,6 +196,7 @@ st.markdown("""
         display: block !important;
         margin: 0 !important;
         padding: 0 !important;
+        max-width: 100% !important;
     }
     div[data-testid="stElementContainer"]:has(iframe) {
         margin-bottom: 0 !important;
@@ -203,8 +210,9 @@ st.markdown("""
             padding-left: 0.75rem !important;
             padding-right: 0.75rem !important;
         }
-        div[data-testid="stHorizontalBlock"]:has(button):not(:has(input)):not(:has(div[data-baseweb="select"])),
-        div[data-testid="stHorizontalBlock"]:has(iframe) {
+        /* İçinde büyük görsel veya form alanı olmayan sadece 2 aksiyon butonlu satırları yan yana tut */
+        div[data-testid="stHorizontalBlock"]:has(button):not(:has(img)):not(:has(input)):not(:has(div[data-baseweb="select"])),
+        div[data-testid="stHorizontalBlock"]:has(iframe):not(:has(img)):not(:has(input)) {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
@@ -212,8 +220,8 @@ st.markdown("""
             gap: 8px !important;
             width: 100% !important;
         }
-        div[data-testid="stHorizontalBlock"]:has(button):not(:has(input)):not(:has(div[data-baseweb="select"])) > div[data-testid="stColumn"],
-        div[data-testid="stHorizontalBlock"]:has(iframe) > div[data-testid="stColumn"] {
+        div[data-testid="stHorizontalBlock"]:has(button):not(:has(img)):not(:has(input)):not(:has(div[data-baseweb="select"])) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(iframe):not(:has(img)):not(:has(input)) > div[data-testid="stColumn"] {
             flex: 1 1 48% !important;
             width: 48% !important;
             min-width: 0 !important;
@@ -466,17 +474,25 @@ elif aktif_sekme == "🎨 Kartela & Renk Tanımlama":
 elif aktif_sekme == "📊 Özet, Kartela & Müşteriler":
     render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, df_katalog_giris, ADMIN_MI)
 
-# Yatay kayar sekme çubuklarını rerun sonrası seçili sekmede kilitle ve sayfayı en tepeye al
+# Yatay kayar sekme çubuklarını seçili sekmede kilitle ve sayfayı daima en tepeye/sola sabitle
 components.html(f"""
-<!-- scroll_lock_{aktif_sekme} -->
+<!-- scroll_lock_{aktif_sekme}_{time.time()} -->
 <script>
 (function() {{
     const win = window.parent;
     const doc = win.document;
 
-    const anaKonteyner = doc.querySelector('[data-testid="stAppViewContainer"]') || doc.querySelector('.main');
-    if (anaKonteyner) anaKonteyner.scrollTop = 0;
-    win.scrollTo(0, 0);
+    const basaSar = () => {{
+        const ana = doc.querySelector('[data-testid="stAppViewContainer"]');
+        const mainEl = doc.querySelector('.main');
+        if (ana) {{ ana.scrollTop = 0; ana.scrollLeft = 0; }}
+        if (mainEl) {{ mainEl.scrollTop = 0; mainEl.scrollLeft = 0; }}
+        win.scrollTo(0, 0);
+    }};
+
+    basaSar();
+    setTimeout(basaSar, 80);
+    setTimeout(basaSar, 250);
 
     const gruplar = doc.querySelectorAll('div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"]');
     gruplar.forEach((grp, idx) => {{
