@@ -232,6 +232,8 @@ from sekmeler.stok_yonetimi import render_stok_yonetimi
 from sekmeler.sevkiyat import render_sevkiyat
 from sekmeler.ceki_listesi import render_ceki_listesi
 from sekmeler.yonetim import render_renk_eslestirme, render_ozet_kartela_musteriler
+from telegram_bot import telegram_botunu_baslat
+telegram_botunu_baslat()
 
 # Müşteri Canlı Stok Kataloğu Portalı (?musteri=1)
 if str(st.query_params.get("musteri", "")).strip().lower() in ("1", "true", "evet", "katalog"):
