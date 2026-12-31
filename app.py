@@ -13,21 +13,30 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-    /* --- GENEL YERLEŞİM VE YATAY TAŞMA KORUMASI --- */
-    html, body, [data-testid="stAppViewContainer"], .main {
-        overflow-x: hidden !important;
+    /* --- KESİN MOBİL GENİŞLİK VE YATAY KAYMA KİLİDİ --- */
+    html, body,
+    [data-testid="stApp"],
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"],
+    section.main {
+        width: 100% !important;
         max-width: 100vw !important;
+        overflow-x: clip !important;
+        margin-left: 0 !important;
+        left: 0 !important;
     }
 
     .stAppViewContainer .main .block-container,
+    [data-testid="stMainBlockContainer"],
     [data-testid="stAppViewContainer"] .block-container,
     .block-container {
-        padding-top: 3.6rem !important;
-        padding-left: 1.2rem !important;
-        padding-right: 1.2rem !important;
-        padding-bottom: 4.5rem !important;
+        width: 100% !important;
         max-width: 100% !important;
-        overflow-x: hidden !important;
+        padding-top: 3.6rem !important;
+        padding-left: 1rem !important;
+        padding-right: 1rem !important;
+        padding-bottom: 4.5rem !important;
+        box-sizing: border-box !important;
     }
 
     /* Başlıklar & Tipografi */
@@ -36,13 +45,13 @@ st.markdown("""
         font-weight: 700 !important;
     }
     h2 {
-        font-size: 1.45rem !important;
+        font-size: 1.4rem !important;
         padding-bottom: 0.35rem !important;
         border-bottom: 2px solid rgba(153, 27, 27, 0.22) !important;
         margin-bottom: 0.9rem !important;
     }
     h3 {
-        font-size: 1.18rem !important;
+        font-size: 1.15rem !important;
     }
 
     /* Metrik Kartları */
@@ -62,7 +71,7 @@ st.markdown("""
         opacity: 0.78 !important;
     }
     div[data-testid="stMetricValue"] {
-        font-size: 1.45rem !important;
+        font-size: 1.4rem !important;
         font-weight: 700 !important;
     }
 
@@ -72,6 +81,7 @@ st.markdown("""
         border: 1px solid rgba(148, 163, 184, 0.3) !important;
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04) !important;
         padding: 14px 16px !important;
+        max-width: 100% !important;
     }
 
     /* Expander (Açılır Kutular) */
@@ -80,6 +90,7 @@ st.markdown("""
         border: 1px solid rgba(148, 163, 184, 0.28) !important;
         box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03) !important;
         margin-bottom: 10px !important;
+        max-width: 100% !important;
     }
     details[data-testid="stExpander"] summary {
         font-weight: 600 !important;
@@ -89,8 +100,9 @@ st.markdown("""
     /* Tablolar ve Data Editor */
     div[data-testid="stDataEditor"], div[data-testid="stDataFrame"] {
         border-radius: 10px !important;
-        overflow: hidden !important;
+        overflow-x: auto !important;
         border: 1px solid rgba(148, 163, 184, 0.25) !important;
+        max-width: 100% !important;
     }
     div[data-testid="stDataEditor"] td, div[data-testid="stDataFrame"] td {
         padding-top: 7px !important;
@@ -126,7 +138,12 @@ st.markdown("""
         width: 100% !important;
     }
 
-    /* KESİN YATAY KAYAR SEKME ÇUBUĞU (horizontal=True olan tüm st.radio bileşenleri için) */
+    /* YATAY KAYAR SEKME ÇUBUĞU (Sadece kendi iç kutusunda kayar, ana sayfayı genişletmez) */
+    div[data-testid="stRadio"] {
+        width: 100% !important;
+        max-width: 100% !important;
+        overflow: hidden !important;
+    }
     div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"] {
         display: flex !important;
         flex-direction: row !important;
@@ -150,12 +167,11 @@ st.markdown("""
         display: inline-flex !important;
         flex: 0 0 auto !important;
         width: auto !important;
-        min-width: max-content !important;
         white-space: nowrap !important;
         background: rgba(148, 163, 184, 0.12) !important;
         border: 1px solid rgba(148, 163, 184, 0.28) !important;
         border-radius: 9px !important;
-        padding: 8px 15px !important;
+        padding: 8px 14px !important;
         margin: 0 !important;
         cursor: pointer !important;
         font-size: 13.5px !important;
@@ -192,6 +208,11 @@ st.markdown("""
         font-weight: 700 !important;
     }
 
+    div[data-testid="stImage"] img {
+        max-width: 100% !important;
+        height: auto !important;
+    }
+
     div[data-testid="stColumn"] iframe {
         display: block !important;
         margin: 0 !important;
@@ -204,15 +225,16 @@ st.markdown("""
 
     @media (max-width: 768px) {
         .stAppViewContainer .main .block-container,
+        [data-testid="stMainBlockContainer"],
         [data-testid="stAppViewContainer"] .block-container,
         .block-container {
             padding-top: 3.9rem !important;
-            padding-left: 0.75rem !important;
-            padding-right: 0.75rem !important;
+            padding-left: 0.7rem !important;
+            padding-right: 0.7rem !important;
         }
-        /* İçinde büyük görsel veya form alanı olmayan sadece 2 aksiyon butonlu satırları yan yana tut */
+        /* Sadece 2 aksiyon butonlu satırları yan yana tut; selectbox/input/görsel içerenleri alt alta bırak */
         div[data-testid="stHorizontalBlock"]:has(button):not(:has(img)):not(:has(input)):not(:has(div[data-baseweb="select"])),
-        div[data-testid="stHorizontalBlock"]:has(iframe):not(:has(img)):not(:has(input)) {
+        div[data-testid="stHorizontalBlock"]:has(iframe):not(:has(img)):not(:has(input)):not(:has(div[data-baseweb="select"])) {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
@@ -221,7 +243,7 @@ st.markdown("""
             width: 100% !important;
         }
         div[data-testid="stHorizontalBlock"]:has(button):not(:has(img)):not(:has(input)):not(:has(div[data-baseweb="select"])) > div[data-testid="stColumn"],
-        div[data-testid="stHorizontalBlock"]:has(iframe):not(:has(img)):not(:has(input)) > div[data-testid="stColumn"] {
+        div[data-testid="stHorizontalBlock"]:has(iframe):not(:has(img)):not(:has(input)):not(:has(div[data-baseweb="select"])) > div[data-testid="stColumn"] {
             flex: 1 1 48% !important;
             width: 48% !important;
             min-width: 0 !important;
@@ -474,7 +496,7 @@ elif aktif_sekme == "🎨 Kartela & Renk Tanımlama":
 elif aktif_sekme == "📊 Özet, Kartela & Müşteriler":
     render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, df_katalog_giris, ADMIN_MI)
 
-# Yatay kayar sekme çubuklarını seçili sekmede kilitle ve sayfayı daima en tepeye/sola sabitle
+# Yatay kayar sekme çubuklarını seçili sekmede kilitle ve tüm konteynerlerin sola/yukarıya hizalanmasını sağla
 components.html(f"""
 <!-- scroll_lock_{aktif_sekme}_{time.time()} -->
 <script>
@@ -482,17 +504,20 @@ components.html(f"""
     const win = window.parent;
     const doc = win.document;
 
-    const basaSar = () => {{
-        const ana = doc.querySelector('[data-testid="stAppViewContainer"]');
-        const mainEl = doc.querySelector('.main');
-        if (ana) {{ ana.scrollTop = 0; ana.scrollLeft = 0; }}
-        if (mainEl) {{ mainEl.scrollTop = 0; mainEl.scrollLeft = 0; }}
+    const solaVeTepeyeAl = () => {{
+        ['[data-testid="stAppViewContainer"]', '[data-testid="stMain"]', '.main', '[data-testid="stMainBlockContainer"]'].forEach(sel => {{
+            const el = doc.querySelector(sel);
+            if (el) {{
+                el.scrollLeft = 0;
+                el.scrollTop = 0;
+            }}
+        }});
         win.scrollTo(0, 0);
     }};
 
-    basaSar();
-    setTimeout(basaSar, 80);
-    setTimeout(basaSar, 250);
+    solaVeTepeyeAl();
+    setTimeout(solaVeTepeyeAl, 60);
+    setTimeout(solaVeTepeyeAl, 220);
 
     const gruplar = doc.querySelectorAll('div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"]');
     gruplar.forEach((grp, idx) => {{
@@ -503,7 +528,7 @@ components.html(f"""
         }} else {{
             const aktifLbl = grp.querySelector('label:has(input:checked)');
             if (aktifLbl) {{
-                grp.scrollLeft = Math.max(0, aktifLbl.offsetLeft - 24);
+                grp.scrollLeft = Math.max(0, aktifLbl.offsetLeft - 20);
             }}
         }}
         grp.addEventListener('scroll', () => {{
