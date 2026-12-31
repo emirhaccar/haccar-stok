@@ -41,11 +41,11 @@ def fisi_yapay_zeka_ile_oku(image_bytes):
       ]
     }
     ÇOK ÖNEMLİ KURALLAR:
-    - Fişteki her top satırının varsa 'Barkod No / Seri No / Top No' değerini 'barkod' alanına eksiksiz yaz (yoksa "" yaz). Sıra numarası (1, 2, 3...) ile barkod numarasını karıştırma!
-    - Fişteki her top satırının 'Metre' ve 'NET Kg' (veya Kg) değerini ondalıklı sayı olarak oku (örneğin 68,10 -> 68.10, 20,80 -> 20.80).
-    - ASLA virgülü/noktayı silip 6810 veya 2080 yapma!
-    - En alttaki 'Toplam' satırını listeye EKLEME, sadece tek tek topları ekle.
-    - Fişte kilo sütunu yoksa kg değerini 0.0 yaz.
+- Fişteki her top satırının varsa 'Barkod No / Seri No / Top No' değerini 'barkod' alanına eksiksiz yaz (yoksa "" yaz). Sıra numarası (1, 2, 3...) ile barkod numarasını karıştırma!
+- Fişteki her top satırının 'Metre' ve 'NET Kg' (veya Kg) değerini ondalıklı sayı olarak oku (örneğin 68,10 -> 68.10, 20,80 -> 20.80).
+- ASLA virgülü/noktayı silip 6810 veya 2080 yapma!
+- En alttaki 'Toplam' satırını listeye EKLEME, sadece tek tek topları ekle.
+- Fişte kilo sütunu yoksa kg değerini 0.0 yaz.
     """
 
     aday_modeller = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
