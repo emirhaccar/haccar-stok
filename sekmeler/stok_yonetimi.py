@@ -166,50 +166,6 @@ def _sevkiyat_iade_notu_ekle(top_id_set, iade_not_metni):
 def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris, aktif_kullanici, admin_mi, df_sevkiyat=None):
     st.subheader("📦 Kalite Bazlı Top Listesi, Raf & Palet Yönetimi")
 
-    # Yatay kayar sekme çubuğu görünümü (asla başa atmayan kilitli yapı)
-    st.markdown("""
-    <style>
-        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] {
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            overflow-x: auto !important;
-            -webkit-overflow-scrolling: touch !important;
-            gap: 4px !important;
-            border-bottom: 1px solid rgba(128, 128, 128, 0.25) !important;
-            padding-bottom: 2px !important;
-            margin-bottom: 14px !important;
-            scrollbar-width: none !important;
-        }
-        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"]::-webkit-scrollbar {
-            display: none !important;
-        }
-        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] label {
-            flex: 0 0 auto !important;
-            white-space: nowrap !important;
-            background: transparent !important;
-            border: none !important;
-            border-bottom: 2px solid transparent !important;
-            border-radius: 0 !important;
-            padding: 8px 14px !important;
-            margin: 0 !important;
-            cursor: pointer !important;
-            font-size: 14px !important;
-            font-weight: 500 !important;
-            opacity: 0.72 !important;
-        }
-        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] label > div:first-child {
-            display: none !important;
-        }
-        div[data-testid="stMainBlockContainer"] div[data-testid="stRadio"] > div[role="radiogroup"] label:has(input:checked) {
-            border-bottom: 2px solid #ff4b4b !important;
-            color: #ff4b4b !important;
-            font-weight: 600 !important;
-            opacity: 1 !important;
-        }
-    </style>
-    """, unsafe_allow_html=True)
-
     depoda_hazir_df = pd.DataFrame()
     if not df_toplar.empty:
         tmp_dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
@@ -295,10 +251,10 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             if raf_palet_ara.strip():
                 rq = tr_kucuk(raf_palet_ara.strip())
                 maske &= (
-                    df_tam["raf_no"].apply(lambda x: rq in tr_kucuk(x)) |
-                    df_tam["konum_notu"].apply(lambda x: rq in tr_kucuk(x)) |
-                    df_tam["barkod"].apply(lambda x: rq in tr_kucuk(x)) |
-                    df_tam["renk_no"].apply(lambda x: rq in tr_kucuk(x))
+                    df_tam["raf_no"].apply(lambda x: rq in tr_kucuk(x)).astype(bool) |
+                    df_tam["konum_notu"].apply(lambda x: rq in tr_kucuk(x)).astype(bool) |
+                    df_tam["barkod"].apply(lambda x: rq in tr_kucuk(x)).astype(bool) |
+                    df_tam["renk_no"].apply(lambda x: rq in tr_kucuk(x)).astype(bool)
                 )
             gorunen_df = df_tam[maske].reset_index(drop=True)
 
@@ -423,7 +379,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
 
         st.markdown("---")
 
-        # --- BÖLÜM A: MÜŞTERİDEN İADE GELEN TOPU SİSTEME İŞLEME ---
         with st.expander("↩️ Müşteriden İade Gelen Topu Geri Al (Sağlam Stoğa veya Hatalı Havuzuna)", expanded=True):
             sevk_edilmis_df = (
                 df_zengin[df_zengin["durum_temiz"] == "Sevk Edildi"]
@@ -433,7 +388,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             )
 
             if sevk_edilmis_df.empty:
-                st.info("Sistemde şu an 'Sevk Edildi' durumunda kayıtlı top bulunmuyor. Yeni bir iade topu ise '➕ Manuel Yeni Top Ekle' sekmesinden doğrudan Hatalı Havuzuna veya Depoya girebilirsiniz.")
+                st.info("Sistemde şu an 'Sevk Edildi' durumunda kayıtlı top bulunmuyor.")
             else:
                 son_svk_map = {}
                 if df_sevkiyat is not None and not df_sevkiyat.empty and "top_id" in df_sevkiyat.columns:
@@ -536,12 +491,10 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                         )
                         st.rerun()
 
-        # --- BÖLÜM B: DEPODAKİ / PARTİDEKİ SAĞLAM TOPU HATALI HAVUZUNA AYIRMA ---
         with st.expander("🚫 Depodaki / Partideki Topu Hatalı Havuzuna Ayır", expanded=False):
             if depoda_hazir_df.empty:
                 st.info("Depoda şu an sağlam durumda ayrılacak top bulunmuyor.")
             else:
-                st.caption("Parti içinden defolu çıkan veya kalite kontrolde hatalı tespit edilen topları seçip tek seferde Hatalı Havuzuna alabilirsiniz.")
                 secilen_hatali_ayir = st.multiselect(
                     "Hatalı Havuzuna Ayrılacak Topları Seçin",
                     options=depoda_hazir_df["etiket"].tolist(),
@@ -552,7 +505,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 with ha_c1:
                     hata_sebebi_giris = st.text_input(
                         "Hata / Kusur Açıklaması *",
-                        placeholder="Örn: Çözgü izi, Boyahane lekesi, Kenar yırtığı, Parti 42 defo...",
+                        placeholder="Örn: Çözgü izi, Boyahane lekesi, Kenar yırtığı...",
                         key="depodan_hatali_sebep",
                     )
                 with ha_c2:
@@ -594,7 +547,6 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                         )
                         st.rerun()
 
-        # --- BÖLÜM C: HATALI STOK HAVUZU LİSTESİ & SAĞLAM STOĞA GERİ ALMA ---
         st.markdown("#### 📋 Hatalı Stok Havuzu Listesi")
         if hatali_df.empty:
             st.success("✅ Hatalı stok havuzunda şu an hiç top bulunmuyor.")
@@ -978,7 +930,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
     elif secili_sekme == "🖼️ Hazır Stok Görseli":
         st.markdown("#### 🖼️ Hazır Stok Listesi Görseli (Ürün & Renk Bazlı)")
         if not df_toplar.empty:
-            dep_stok = df_toplar[df_toplar["durum"] == "Depoda"].copy()
+            dep_stok = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
             dep_stok["renk_no"] = dep_stok["renk_no"].astype(str).str.strip()
             dep_stok["metre_num"] = dep_stok["metre"].apply(sayi_temizle)
             dep_stok["kg_num"] = dep_stok["kg"].apply(sayi_temizle)
@@ -1011,19 +963,36 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 if filtreli_katalog_df.empty:
                     st.warning("En az bir kumaş kalitesi seçin.")
                 else:
-                    stok_png_bytes = stok_katalog_gorseli_olustur(filtreli_katalog_df)
-                    tarih_dosya = datetime.now().strftime("%Y%m%d")
-                    stok_png_adi = f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png"
+                    try:
+                        stok_png_bytes = stok_katalog_gorseli_olustur(filtreli_katalog_df)
+                        tarih_dosya = datetime.now().strftime("%Y%m%d")
+                        stok_png_adi = f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png"
 
-                    kg_c1, kg_c2 = st.columns([1.2, 1])
-                    with kg_c1:
-                        st.image(stok_png_bytes, caption="Hazır stok kartelası", use_container_width=True)
-                    with kg_c2:
-                        st.markdown("**İndir veya Paylaş**")
-                        st.write("Depodaki güncel metreleri kumaş ve renk bazında özetler.")
-                        st.download_button("📥 Stok Görselini İndir (PNG)", stok_png_bytes, stok_png_adi, "image/png", type="primary", use_container_width=True, key="btn_stok_png_indir")
-                        st.markdown("")
-                        whatsapp_gorsel_gonder_butonu_ciz(stok_png_bytes, stok_png_adi, "📲 WhatsApp'tan Görsel Gönder", "stok_katalog_wa")
+                        kg_c1, kg_c2 = st.columns([1.2, 1])
+                        with kg_c1:
+                            st.image(stok_png_bytes, caption="Hazır stok kartelası", use_container_width=True)
+                        with kg_c2:
+                            st.markdown("**İndir veya Paylaş**")
+                            st.write("Depodaki güncel metreleri kumaş ve renk bazında özetler.")
+                            st.download_button(
+                                "📥 Stok Görselini İndir (PNG)",
+                                stok_png_bytes,
+                                stok_png_adi,
+                                "image/png",
+                                type="primary",
+                                use_container_width=True,
+                                key="btn_stok_png_indir",
+                            )
+                            st.markdown("")
+                            whatsapp_gorsel_gonder_butonu_ciz(
+                                stok_png_bytes,
+                                stok_png_adi,
+                                "📲 WhatsApp'tan Görsel Gönder",
+                                "stok_katalog_wa",
+                            )
+                    except Exception as e:
+                        st.error(f"Stok görseli oluşturulurken hata oluştu: {e}")
+                        st.dataframe(filtreli_katalog_df, use_container_width=True, hide_index=True)
         else:
             st.info("Henüz stok kaydı bulunmuyor.")
 
