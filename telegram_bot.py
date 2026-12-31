@@ -180,7 +180,6 @@ def _akilli_musteri_bul(firma_sorgu, df_musteriler):
 
 
 def _canli_depo_baglami():
-    """Gemini'ye canlı depo stoğunu, kartelayı ve müşteri listesini verir."""
     df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
     df_mus = _ws_to_df_bot(ws_musteriler, MUSTERI_KOLONLARI)
@@ -327,11 +326,12 @@ def _stok_ozeti_hesapla(arama_metni=""):
     if q and q not in ("tumu", "hepsi", "ozet", "stok", "stoklar"):
         kelimeler = [k for k in q.split() if k]
         for k in kelimeler:
-            dep = dep[
-                dep["kalite_ad"].apply(lambda x: k in _metin_normalize_tr(x))
-                | dep["renk_no"].apply(lambda x: k in _metin_normalize_tr(x))
-                | dep["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x))
-            ]
+            if dep.empty:
+                break
+            m1 = dep["kalite_ad"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+            m2 = dep["renk_no"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+            m3 = dep["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+            dep = dep[m1 | m2 | m3]
 
     if dep.empty:
         return f"🔍 *'{arama_metni}'* için depoda hazır stok bulunamadı.", None
@@ -970,7 +970,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.send_message(message.chat.id, ozet, reply_markup=markup)
             return
 
-        # Tüm serbest metinleri doğaçlama sohbet motoruna gönder
         bekle = bot.reply_to(message, "⏳ Bakıyorum...")
         try:
             cozum, hata = _dogaclama_komut_coz(message.from_user.id, metin_komut=metin)
