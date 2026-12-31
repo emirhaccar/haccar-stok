@@ -40,6 +40,7 @@ from email_service import ceki_listesi_otomatik_mail_gonder
 
 _BEKLEYEN_ISLEMLER = {}
 _KULLANICI_ADIM_BEKLEYEN = {}
+_SOHBET_GECMISI = {}
 _ISLEM_KILIDI = threading.Lock()
 
 
@@ -94,11 +95,6 @@ def _metin_normalize_tr(metin):
 
 
 def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_aday=5):
-    """
-    Kumaş veya renk tam yazılmasa bile (ör. 'tafta siyah', 'organze ekru', '5321')
-    kartela ve depodaki stokla bulanık (fuzzy) + kelime bazlı eşleştirme yapar.
-    Dönüş: [(skor, renk_no, kalite_ad, renk_adi, depoda_top_sayisi, depoda_mt), ...]
-    """
     if df_kartela.empty:
         return []
 
@@ -114,7 +110,10 @@ def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_ad
             stok_map[str(r_no).strip()] = (len(grp), float(grp["metre_num"].sum()))
 
     q_norm = _metin_normalize_tr(sorgu_metni)
-    stop_words = {"ne", "kadar", "var", "kac", "top", "metre", "mt", "stok", "durumu", "gonder", "ayir", "sevk", "et", "kumas", "renk"}
+    stop_words = {
+        "ne", "kadar", "var", "kac", "top", "metre", "mt", "stok", "durumu",
+        "gonder", "ayir", "sevk", "et", "kumas", "renk", "elimizde", "depoda", "kaldi"
+    }
     q_kelimeler = [w for w in q_norm.split() if w and w not in stop_words]
 
     if not q_kelimeler:
@@ -144,7 +143,7 @@ def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_ad
                     kelime_skorlari.append(en_iyi_w)
             skor = sum(kelime_skorlari) / len(kelime_skorlari)
 
-        if skor >= 0.58:
+        if skor >= 0.52:
             t_adet, t_mt = stok_map.get(r_no, (0, 0.0))
             adaylar.append((round(skor, 3), r_no, k_ad, r_ad, t_adet, t_mt))
 
@@ -175,49 +174,79 @@ def _akilli_musteri_bul(firma_sorgu, df_musteriler):
             en_iyi_ad = f_ad
             en_iyi_mail = str(r.get("eposta", "")).strip()
 
-    if en_iyi_skor >= 0.65:
+    if en_iyi_skor >= 0.60:
         return en_iyi_ad, en_iyi_mail, True
     return firma_sorgu, "", False
 
 
-def _sistem_baglami_ozeti():
-    """Gemini'ye mevcut kartela ve müşteri isimlerini verir ki eksik telaffuzları doğru tamamlasın."""
+def _canli_depo_baglami():
+    """Gemini'ye canlı depo stoğunu, kartelayı ve müşteri listesini verir."""
+    df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
     df_mus = _ws_to_df_bot(ws_musteriler, MUSTERI_KOLONLARI)
 
-    kaliteler = sorted(list({str(x).strip() for x in df_krt["kalite_ad"].tolist() if str(x).strip()}))[:30]
-    renkler = [
+    stok_satirlari = []
+    if not df_toplar.empty:
+        dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
+        if not dep.empty:
+            dep["renk_no"] = dep["renk_no"].astype(str).str.strip()
+            dep["metre_num"] = dep["metre"].apply(sayi_temizle)
+            if not df_krt.empty:
+                df_krt["renk_no"] = df_krt["renk_no"].astype(str).str.strip()
+                dep = dep.merge(df_krt[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
+            else:
+                dep["kalite_ad"] = ""
+                dep["renk_adi"] = ""
+            grp = dep.groupby(["renk_no", "kalite_ad", "renk_adi"], as_index=False).agg(
+                top=("id", "count"), mt=("metre_num", "sum")
+            )
+            for _, r in grp.iterrows():
+                stok_satirlari.append(
+                    f"Kod:{r['renk_no']} | Kalite:{r['kalite_ad']} | Renk:{r['renk_adi']} -> {int(r['top'])} Top ({float(r['mt']):.2f} mt)"
+                )
+
+    kartela_listesi = [
         f"{str(r['renk_no']).strip()}:{str(r['kalite_ad']).strip()} {str(r['renk_adi']).strip()}".strip()
-        for _, r in df_krt.head(60).iterrows()
+        for _, r in df_krt.head(80).iterrows()
         if str(r.get("renk_no", "")).strip()
     ]
-    musteriler = sorted(list({str(x).strip() for x in df_mus["firma_adi"].tolist() if str(x).strip()}))[:40]
-    return ", ".join(kaliteler), ", ".join(renkler), ", ".join(musteriler)
+    musteriler = sorted(list({str(x).strip() for x in df_mus["firma_adi"].tolist() if str(x).strip()}))[:50]
+    return "\n".join(stok_satirlari) or "Depo boş", ", ".join(kartela_listesi), ", ".join(musteriler)
 
 
-def _gemini_ile_komut_coz(ses_bytes=None, mime_tipi="audio/ogg", metin_komut=None):
+def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_komut=None):
     api_key = _secrets_den_deger_bul(["GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key"])
     if not api_key:
         return None, "⚠️ Secrets kasasında `GEMINI_API_KEY` bulunamadı."
 
-    kalite_listesi, renk_listesi, musteri_listesi = _sistem_baglami_ozeti()
+    canli_stok, kartela_listesi, musteri_listesi = _canli_depo_baglami()
+
+    with _ISLEM_KILIDI:
+        onceki_sohbet = _SOHBET_GECMISI.get(user_id, [])[-4:]
+    gecmis_metni = "\n".join(onceki_sohbet) if onceki_sohbet else "Yok"
 
     prompt = (
-        "Sen Haccar Tekstil'in akıllı stok ve sevkiyat asistanısın.\n"
-        "Kullanıcı kumaş adını, renk adını veya müşteri adını tam söylememiş/kısaltmış olabilir.\n"
-        f"Sistemdeki kayıtlı kaliteler: [{kalite_listesi}]\n"
-        f"Sistemdeki kayıtlı renkler (Kod:Kalite Renk): [{renk_listesi}]\n"
-        f"Sistemdeki kayıtlı müşteriler: [{musteri_listesi}]\n\n"
-        "Gelen komutu analiz et ve YALNIZCA aşağıdaki JSON formatında yanıt ver:\n"
+        "Sen Haccar Tekstil'in akıllı, samimi ve pratik depo & sevkiyat asistanısın.\n"
+        "Kullanıcı seninle doğaçlama konuşabilir; kumaş adını, renk adını veya müşteri adını yarım/eksik söyleyebilir ya da önceki mesaja atıfta bulunabilir.\n\n"
+        f"CANLI DEPO STOĞU:\n{canli_stok}\n\n"
+        f"KAYITLI KARTELA RENKLERİ:\n{kartela_listesi}\n\n"
+        f"KAYITLI MÜŞTERİLER:\n{musteri_listesi}\n\n"
+        f"SON SOHBET GEÇMİŞİ:\n{gecmis_metni}\n\n"
+        "Görevin: Kullanıcının mesajını veya ses kaydını anlamak ve YALNIZCA aşağıdaki JSON formatında yanıt vermek:\n"
         "{\n"
-        '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının anlaşılır Türkçe metni",\n'
-        '  "niyet": "stok" veya "sevkiyat",\n'
-        '  "arama": "stok sorgusuysa eşleşen kalite/renk/kod (tüm stok isteniyorsa boş string)",\n'
-        '  "firma": "sevkiyatsa en yakın müşteri adı",\n'
-        '  "renk_veya_kalite": "sevkiyatsa eşleşen renk kodu veya kalite+renk",\n'
+        '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
+        '  "aksiyon": "stok_yanit" | "sevkiyat_hazirla" | "sohbet_soru",\n'
+        '  "yanit_metni": "aksiyon stok_yanit veya sohbet_soru ise kullanıcıya doğrudan verilecek samimi, net Türkçe cevap (canlı depo stoğundaki gerçek rakamları kullan; eksik bilgi varsa doğal dille sor)",\n'
+        '  "firma": "sevkiyat_hazirla ise eşleşen müşteri adı",\n'
+        '  "renk_no": "sevkiyat_hazirla ise karteladaki tam renk_no (ör. 5321)",\n'
+        '  "renk_veya_kalite": "sevkiyat_hazirla ise kumaş/renk açıklaması",\n'
         '  "adet": 0,\n'
-        '  "ambar": "sevkiyatsa ambar/nakliyeci adı (yoksa boş string)"\n'
-        "}"
+        '  "ambar": "sevkiyat_hazirla ise ambar adı (yoksa boş string)"\n'
+        "}\n\n"
+        "KURALLAR:\n"
+        "- Kullanıcı stok soruyorsa ('abraham saten ne kadar var?', 'siyah kumaş kaldı mı?', 'depoda ne var?') aksiyon='stok_yanit' seç ve canlı depo stoğundan gerçek top/metre rakamlarıyla kısa, net cevap yaz.\n"
+        "- Kullanıcı sevkiyat istiyor AMA müşteri, kumaş/renk veya top adedinden biri eksikse (ör. 'İpekyol'a abraham saten gönderelim' deyip kaç top olduğunu söylemediyse), aksiyon='sohbet_soru' seç ve yanit_metni içinde depodaki mevcut top sayısını da belirterek kaç top ayrılacağını sor.\n"
+        "- Müşteri, kumaş/renk VE top adedi belliyse (veya önceki mesajda konuşulup şimdi eksik parça tamamlandıysa) aksiyon='sevkiyat_hazirla' seç ve alanları doldur."
     )
 
     aday_modeller = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
@@ -256,7 +285,17 @@ def _gemini_ile_komut_coz(ses_bytes=None, mime_tipi="audio/ogg", metin_komut=Non
         temiz = re.sub(r"^```[a-zA-Z]*\n?", "", temiz)
         temiz = re.sub(r"\n?```$", "", temiz).strip()
 
-    return json.loads(temiz), None
+    veri = json.loads(temiz)
+
+    with _ISLEM_KILIDI:
+        gecmis = _SOHBET_GECMISI.setdefault(user_id, [])
+        gecmis.append(f"Kullanıcı: {veri.get('transkript') or metin_komut or ''}")
+        if veri.get("yanit_metni"):
+            gecmis.append(f"Asistan: {veri.get('yanit_metni')}")
+        if len(gecmis) > 8:
+            _SOHBET_GECMISI[user_id] = gecmis[-8:]
+
+    return veri, None
 
 
 def _stok_ozeti_hesapla(arama_metni=""):
@@ -283,83 +322,38 @@ def _stok_ozeti_hesapla(arama_metni=""):
 
     dep["kalite_ad"] = dep["kalite_ad"].fillna("Tanımsız Kalite").astype(str).str.strip()
     dep["renk_adi"] = dep["renk_adi"].fillna("").astype(str).str.strip()
-    dep["raf_no"] = dep["raf_no"].fillna("").astype(str).str.strip()
 
     q = _metin_normalize_tr(arama_metni)
-    secilen_renk_filtresi = None
-    onay_markup = None
-
     if q and q not in ("tumu", "hepsi", "ozet", "stok", "stoklar"):
-        kelimeler = [k for k in q.split() if k not in ("ne", "kadar", "var", "kac", "top", "metre", "stok", "durumu")]
-        dep_tam = dep.copy()
+        kelimeler = [k for k in q.split() if k]
         for k in kelimeler:
-            dep_tam = dep_tam[
-                dep_tam["kalite_ad"].apply(lambda x: k in _metin_normalize_tr(x))
-                | dep_tam["renk_no"].apply(lambda x: k in _metin_normalize_tr(x))
-                | dep_tam["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x))
-                | dep_tam["raf_no"].apply(lambda x: k in _metin_normalize_tr(x))
+            dep = dep[
+                dep["kalite_ad"].apply(lambda x: k in _metin_normalize_tr(x))
+                | dep["renk_no"].apply(lambda x: k in _metin_normalize_tr(x))
+                | dep["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x))
             ]
 
-        if not dep_tam.empty:
-            dep = dep_tam
-        else:
-            # Tam kelime eşleşmediyse akıllı bulanık kartela adaylarını bul ve onay butonları sun
-            adaylar = _akilli_kartela_adaylari_bul(arama_metni, df_kartela, dep, max_aday=4)
-            if not adaylar:
-                return f"🔍 *'{arama_metni}'* aramasına uygun depoda stok bulunamadı.", None
-
-            en_iyi = adaylar[0]
-            secilen_renk_filtresi = f"{en_iyi[2]} — {en_iyi[1]} {en_iyi[3]}".strip()
-            dep = dep[dep["renk_no"] == en_iyi[1]].copy()
-
-            if len(adaylar) > 1:
-                onay_markup = types.InlineKeyboardMarkup()
-                for _, r_no, k_ad, r_ad, t_ad, t_mt in adaylar[1:]:
-                    etiket = f"🔎 {r_no} • {k_ad} {r_ad} ({t_ad} Top)".strip()[:48]
-                    onay_markup.row(
-                        types.InlineKeyboardButton(etiket, callback_data=f"stoksorgu_{r_no}")
-                    )
-
     if dep.empty:
-        ek_not = f" (En yakın eşleşme: *{secilen_renk_filtresi}*)" if secilen_renk_filtresi else ""
-        return f"🔍 *'{arama_metni}'*{ek_not} için depoda hazır top kalmamış.", onay_markup
+        return f"🔍 *'{arama_metni}'* için depoda hazır stok bulunamadı.", None
 
     grp = dep.groupby(["kalite_ad", "renk_no", "renk_adi"], as_index=False).agg(
         top_sayisi=("id", "count"),
         toplam_mt=("metre_num", "sum"),
-        toplam_kg=("kg_num", "sum"),
     ).sort_values(by=["kalite_ad", "renk_no"])
 
-    toplam_top = int(grp["top_sayisi"].sum())
-    genel_mt = float(grp["toplam_mt"].sum())
-
-    baslik_etiket = secilen_renk_filtresi or arama_metni.strip() or "Tümü"
-    baslik = f"📦 *ANLIK DEPO STOĞU* ({baslik_etiket})\n"
-    if secilen_renk_filtresi:
-        baslik += f"💡 _'{arama_metni}' ifadesi akıllı eşleştirildi._\n"
-    baslik += f"Toplam: *{toplam_top} Top* • *{genel_mt:,.2f} mt*\n"
+    baslik = f"📦 *ANLIK DEPO STOĞU* ({arama_metni.strip() or 'Tümü'})\n"
+    baslik += f"Toplam: *{int(grp['top_sayisi'].sum())} Top* • *{float(grp['toplam_mt'].sum()):,.2f} mt*\n"
     baslik += "────────────────────\n"
-
-    satirlar = []
-    for _, r in grp.head(35).iterrows():
-        renk_etiket = f"{r['renk_no']} {r['renk_adi']}".strip()
-        satirlar.append(
-            f"• *{r['kalite_ad']}* — `{renk_etiket}`: *{int(r['top_sayisi'])} Top* ({float(r['toplam_mt']):,.2f} mt)"
-        )
-
-    if len(grp) > 35:
-        satirlar.append(f"\n_...ve {len(grp) - 35} renk daha_")
-
-    return baslik + "\n".join(satirlar), onay_markup
+    satirlar = [
+        f"• *{r['kalite_ad']}* — `{r['renk_no']} {r['renk_adi']}`: *{int(r['top_sayisi'])} Top* ({float(r['toplam_mt']):,.2f} mt)"
+        for _, r in grp.head(35).iterrows()
+    ]
+    return baslik + "\n".join(satirlar), None
 
 
 def _sevkiyat_hazirla_akilli(firma_aranan, renk_veya_kalite, istenen_adet, ambar_adi="", zorunlu_renk_no=None):
-    if not firma_aranan or not renk_veya_kalite or istenen_adet <= 0:
-        return None, None, (
-            "⚠️ Eksik bilgi. Örnek kullanım:\n"
-            "`/sevk İpekyol | 5321 | 3 | Bursa Anadolu Ambarı`\n"
-            "veya sesli/yazılı: _\"İpekyol'a siyah taftadan 3 top gönder\"_"
-        )
+    if not firma_aranan or (not renk_veya_kalite and not zorunlu_renk_no) or istenen_adet <= 0:
+        return None, None, "⚠️ Müşteri adı, kumaş/renk ve top adedini belirtmeniz yeterli."
 
     df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
     df_kartela = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
@@ -384,18 +378,16 @@ def _sevkiyat_hazirla_akilli(firma_aranan, renk_veya_kalite, istenen_adet, ambar
     dep["kalite_ad"] = dep["kalite_ad"].fillna("Tanımsız Kalite").astype(str).str.strip()
     dep["renk_adi"] = dep["renk_adi"].fillna("").astype(str).str.strip()
 
-    gercek_firma, musteri_eposta, musteri_eslesti = _akilli_musteri_bul(firma_aranan, df_musteriler)
+    gercek_firma, musteri_eposta, _ = _akilli_musteri_bul(firma_aranan, df_musteriler)
 
-    # 1) Zorunlu renk_no seçildiyse doğrudan onu al
-    if zorunlu_renk_no:
-        aday_toplar = dep[dep["renk_no"] == str(zorunlu_renk_no).strip()].copy()
-        aday_kartelalar = _akilli_kartela_adaylari_bul(zorunlu_renk_no, df_kartela, dep, max_aday=1)
+    hedef_r_no = str(zorunlu_renk_no or "").strip()
+    if hedef_r_no and hedef_r_no in dep["renk_no"].values:
+        aday_toplar = dep[dep["renk_no"] == hedef_r_no].copy()
     else:
-        aday_kartelalar = _akilli_kartela_adaylari_bul(renk_veya_kalite, df_kartela, dep, max_aday=5)
+        aday_kartelalar = _akilli_kartela_adaylari_bul(renk_veya_kalite or hedef_r_no, df_kartela, dep, max_aday=5)
         if not aday_kartelalar:
             return None, None, f"❌ Kartelada veya depoda *'{renk_veya_kalite}'* ile eşleşen kumaş/renk bulunamadı."
 
-        # Birden fazla olası kartela rengi varsa ve ilki %100 kesin değilse önce seçenek butonları sun
         if len(aday_kartelalar) > 1 and aday_kartelalar[0][0] < 0.96:
             secim_id = uuid.uuid4().hex[:10]
             with _ISLEM_KILIDI:
@@ -408,9 +400,7 @@ def _sevkiyat_hazirla_akilli(firma_aranan, renk_veya_kalite, istenen_adet, ambar
             markup = types.InlineKeyboardMarkup()
             for _, r_no, k_ad, r_ad, t_ad, t_mt in aday_kartelalar:
                 lbl = f"{r_no} • {k_ad} {r_ad} ({t_ad} Top / {t_mt:.0f}m)".strip()[:50]
-                markup.row(
-                    types.InlineKeyboardButton(lbl, callback_data=f"svksec_{secim_id}_{r_no}")
-                )
+                markup.row(types.InlineKeyboardButton(lbl, callback_data=f"svksec_{secim_id}_{r_no}"))
             markup.row(types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{secim_id}"))
             soru_metni = (
                 f"🤔 *'{renk_veya_kalite}'* için birden fazla eşleşme bulundu.\n"
@@ -422,7 +412,7 @@ def _sevkiyat_hazirla_akilli(firma_aranan, renk_veya_kalite, istenen_adet, ambar
         aday_toplar = dep[dep["renk_no"] == secili_r_no].copy()
 
     if aday_toplar.empty:
-        return None, None, f"❌ Seçilen renkte depoda hazır top bulunmuyor."
+        return None, None, "❌ Seçilen renkte depoda hazır top bulunmuyor."
 
     aday_toplar["id_num"] = pd.to_numeric(aday_toplar["id"], errors="coerce").fillna(0).astype(int)
     aday_toplar = aday_toplar.sort_values(by="id_num")
@@ -451,22 +441,12 @@ def _sevkiyat_hazirla_akilli(firma_aranan, renk_veya_kalite, istenen_adet, ambar
             "satirlar": secilen_df.to_dict(orient="records"),
         }
 
-    k_ad_ozet = str(secilen_df.iloc[0]["kalite_ad"])
-    r_no_ozet = str(secilen_df.iloc[0]["renk_no"])
-    r_ad_ozet = str(secilen_df.iloc[0]["renk_adi"])
-    eslesme_notu = ""
-    if _metin_normalize_tr(firma_aranan) != _metin_normalize_tr(gercek_firma) or (
-        not zorunlu_renk_no and _metin_normalize_tr(renk_veya_kalite) != _metin_normalize_tr(r_no_ozet)
-    ):
-        eslesme_notu = f"🧠 _Akıllı Algılama: '{firma_aranan}' → *{gercek_firma}* | '{renk_veya_kalite}' → *{k_ad_ozet} ({r_no_ozet} {r_ad_ozet})*_\n\n"
-
     detay_satirlar = [
         f"• Top #{r['id']} — {r['kalite_ad']} ({r['renk_no']}) • *{float(r['metre_num']):.2f} mt*"
         for _, r in secilen_df.iterrows()
     ]
     ozet = (
         f"🚚 *SEVKİYAT HAZIRLIĞI (ONAY BEKLİYOR)*\n"
-        f"{eslesme_notu}"
         f"• *Müşteri:* {gercek_firma}\n"
         f"• *Fiş No:* `{fis_no}`\n"
         f"• *Ambar:* {ambar_adi or '-'}\n"
@@ -491,25 +471,19 @@ def _fis_onay_mesaji_ve_butonlari_hazirla(islem_id, islem):
         renk_etiket = f"{islem['renk_no']} — {islem.get('kartela_kalite', islem.get('kumas', ''))} {islem.get('kartela_renk_adi', '')}".strip()
         oneri_etiketi = "💡 *Akıllı Kartela Önerisi:* " if islem.get("akilli_oneri") else "✅ *Eşleşen Kartela:* "
         durum_satiri = f"{oneri_etiketi}`{renk_etiket}`\n_(Onaylarsanız boyahane kodu bu kartelaya bağlanır)_"
-        markup.row(
-            types.InlineKeyboardButton("✅ Bu Renkle Stoğa Ekle", callback_data=f"onay_{islem_id}"),
-        )
+        markup.row(types.InlineKeyboardButton("✅ Bu Renkle Stoğa Ekle", callback_data=f"onay_{islem_id}"))
         markup.row(
             types.InlineKeyboardButton("🔄 Başka Kartela Seç", callback_data=f"renksec_{islem_id}"),
             types.InlineKeyboardButton("➕ Yeni Kartela Aç", callback_data=f"yenirenk_{islem_id}"),
         )
-        markup.row(
-            types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
-        )
+        markup.row(types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"))
     else:
         durum_satiri = "⚠️ *Uyarı:* Bu boyahane renk kodu sistemde kayıtlı değil! Lütfen kartela seçin veya yeni açın:"
         markup.row(
             types.InlineKeyboardButton("📋 Mevcut Karteladan Seç", callback_data=f"renksec_{islem_id}"),
             types.InlineKeyboardButton("➕ Yeni Kartela Aç", callback_data=f"yenirenk_{islem_id}"),
         )
-        markup.row(
-            types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
-        )
+        markup.row(types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"))
 
     ozet = (
         f"📋 *BOYAHANE FİŞİ OKUNDU*\n"
@@ -526,9 +500,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
     def yetkili_mi(message):
         uid = message.from_user.id if message.from_user else None
-        if not yetkili_idler:
-            return False
-        return uid in yetkili_idler
+        return bool(yetkili_idler and uid in yetkili_idler)
 
     @bot.message_handler(commands=["start", "help", "yardim"])
     def cmd_start(message):
@@ -536,13 +508,12 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.reply_to(message, f"⛔ Yetkisiz erişim. Telegram ID: `{message.from_user.id}`")
             return
         yardim = (
-            "🧵 *Haccar Tekstil Akıllı Stok & Sevkiyat Botu*\n\n"
-            "🎙️ *Doğal Sesli veya Yazılı Komut:*\n"
-            "Tam isim ezberlemenize gerek yok; konuşur gibi yazın veya ses atın:\n"
-            "• _\"Taftadan siyah kaç metre var?\"_\n"
-            "• _\"İpekyol'a siyah süper taftadan 3 top çıkar, Bursa ambar\"_\n\n"
-            "📸 *Boyahane Fişi Girişi:*\n"
-            "Fiş fotoğrafını atın; en yakın kartela rengini akıllıca bulup onayınıza sunar."
+            "🧵 *Haccar Tekstil Akıllı Stok & Sevkiyat Asistanı*\n\n"
+            "Benimle normal konuşur gibi yazabilir veya ses kaydı atabilirsin:\n"
+            "• _\"Abraham saten petrol kaç metre kaldı?\"_\n"
+            "• _\"Depoda toplam ne kadar malımız var?\"_\n"
+            "• _\"İpekyol'a abraham satenden 3 top ayır, Bursa ambar\"_\n\n"
+            "📸 *Boyahane Fişi:* Fotoğrafını at, okuyup kartela eşleşmesini onayına sunayım."
         )
         bot.reply_to(message, yardim)
 
@@ -555,84 +526,60 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         yanit, markup = _stok_ozeti_hesapla(aranan)
         bot.edit_message_text(yanit, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
 
-    @bot.message_handler(commands=["sevk"])
-    def cmd_sevk(message):
-        if not yetkili_mi(message):
-            return
-        icerik = message.text.replace("/sevk", "", 1).strip()
-        bekle = bot.reply_to(message, "⏳ Depodaki uygun toplar hazırlanıyor...")
-        parcalar = [p.strip() for p in icerik.split("|")]
-        if len(parcalar) >= 3:
-            try:
-                adet = int(float(parcalar[2].replace(",", ".")))
-            except ValueError:
-                adet = 0
+    def _dogaclama_yanit_isle(message, bekle_msg, cozum, sesli_mi=False):
+        transkript = str(cozum.get("transkript", "")).strip()
+        aksiyon = str(cozum.get("aksiyon", "stok_yanit")).strip().lower()
+        baslik_prefix = f"🗣️ _\"{transkript}\"_\n\n" if (sesli_mi and transkript) else ""
+
+        if aksiyon == "sevkiyat_hazirla":
+            firma = str(cozum.get("firma", "")).strip()
+            renk_no = str(cozum.get("renk_no", "")).strip()
+            renk_k = str(cozum.get("renk_veya_kalite", "")).strip() or renk_no
+            adet = int(cozum.get("adet") or 0)
+            ambar = str(cozum.get("ambar", "")).strip()
+
             _, markup, mesaj_metni = _sevkiyat_hazirla_akilli(
-                parcalar[0], parcalar[1], adet, parcalar[3] if len(parcalar) >= 4 else ""
+                firma, renk_k, adet, ambar, zorunlu_renk_no=renk_no or None
             )
-            bot.edit_message_text(mesaj_metni, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
+            bot.edit_message_text(
+                baslik_prefix + mesaj_metni,
+                chat_id=message.chat.id,
+                message_id=bekle_msg.message_id,
+                reply_markup=markup,
+            )
         else:
-            cozum, hata = _gemini_ile_komut_coz(metin_komut=icerik)
-            if hata or not cozum:
-                bot.edit_message_text(hata or "⚠️ Komut anlaşılamadı.", chat_id=message.chat.id, message_id=bekle.message_id)
-                return
-            _, markup, mesaj_metni = _sevkiyat_hazirla_akilli(
-                str(cozum.get("firma", "")).strip(),
-                str(cozum.get("renk_veya_kalite", "")).strip(),
-                int(cozum.get("adet") or 0),
-                str(cozum.get("ambar", "")).strip(),
+            yanit = str(cozum.get("yanit_metni", "")).strip() or "Anlayamadım, tekrar söyler misin?"
+            bot.edit_message_text(
+                baslik_prefix + yanit,
+                chat_id=message.chat.id,
+                message_id=bekle_msg.message_id,
             )
-            bot.edit_message_text(mesaj_metni, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
 
     @bot.message_handler(content_types=["voice", "audio"])
     def handle_voice(message):
         if not yetkili_mi(message):
             return
-        bekle = bot.reply_to(message, "🎙️ Sesli mesaj dinleniyor ve akıllı eşleştiriliyor...")
+        bekle = bot.reply_to(message, "🎙️ Dinliyorum...")
         try:
             ses_obj = message.voice if message.voice else message.audio
             dosya_bilgi = bot.get_file(ses_obj.file_id)
             ses_bytes = bot.download_file(dosya_bilgi.file_path)
             mime = getattr(ses_obj, "mime_type", None) or "audio/ogg"
 
-            cozum, hata = _gemini_ile_komut_coz(ses_bytes=ses_bytes, mime_tipi=mime)
+            cozum, hata = _dogaclama_komut_coz(message.from_user.id, ses_bytes=ses_bytes, mime_tipi=mime)
             if hata or not cozum:
                 bot.edit_message_text(hata or "⚠️ Ses anlaşılamadı.", chat_id=message.chat.id, message_id=bekle.message_id)
                 return
 
-            transkript = str(cozum.get("transkript", "")).strip()
-            niyet = str(cozum.get("niyet", "stok")).strip().lower()
-
-            if niyet == "sevkiyat":
-                firma = str(cozum.get("firma", "")).strip()
-                renk_k = str(cozum.get("renk_veya_kalite", "")).strip()
-                adet = int(cozum.get("adet") or 0)
-                ambar = str(cozum.get("ambar", "")).strip()
-
-                _, markup, mesaj_metni = _sevkiyat_hazirla_akilli(firma, renk_k, adet, ambar)
-                bot.edit_message_text(
-                    f"🗣️ _\"{transkript}\"_\n\n{mesaj_metni}",
-                    chat_id=message.chat.id,
-                    message_id=bekle.message_id,
-                    reply_markup=markup,
-                )
-            else:
-                aranan = str(cozum.get("arama", "")).strip() or transkript
-                stok_yanit, markup = _stok_ozeti_hesapla(aranan)
-                bot.edit_message_text(
-                    f"🗣️ _\"{transkript}\"_\n\n{stok_yanit}",
-                    chat_id=message.chat.id,
-                    message_id=bekle.message_id,
-                    reply_markup=markup,
-                )
+            _dogaclama_yanit_isle(message, bekle, cozum, sesli_mi=True)
         except Exception as e:
-            bot.edit_message_text(f"❌ Sesli komut işlenemedi: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
+            bot.edit_message_text(f"❌ Sesli mesaj işlenemedi: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
 
     @bot.message_handler(content_types=["photo"])
     def handle_photo(message):
         if not yetkili_mi(message):
             return
-        bekle = bot.reply_to(message, "🔍 Boyahane fişi okunuyor ve kartela ile akıllı eşleştiriliyor...")
+        bekle = bot.reply_to(message, "🔍 Boyahane fişi okunuyor ve kartela ile eşleştiriliyor...")
         try:
             en_buyuk_foto = message.photo[-1]
             dosya_bilgi = bot.get_file(en_buyuk_foto.file_id)
@@ -669,7 +616,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                     renk_no = str(esl.iloc[0]["renk_no"]).strip()
                     esl_zaten_var = True
 
-            # Kayıtlı eşleşme yoksa fişteki kumaş+renk kodundan akıllı kartela önerisi bul
             if not renk_no and (kumas or b_kod):
                 adaylar = _akilli_kartela_adaylari_bul(f"{kumas} {b_kod}", df_krt, max_aday=1)
                 if adaylar and adaylar[0][0] >= 0.65:
@@ -723,13 +669,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 _KULLANICI_ADIM_BEKLEYEN.pop(call.from_user.id, None)
             bot.edit_message_text("❌ İşlem iptal edildi.", chat_id=call.message.chat.id, message_id=call.message.message_id)
             bot.answer_callback_query(call.id, "İptal edildi.")
-            return
-
-        if data.startswith("stoksorgu_"):
-            r_no = data.replace("stoksorgu_", "", 1).strip()
-            yanit, markup = _stok_ozeti_hesapla(r_no)
-            bot.edit_message_text(yanit, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup)
-            bot.answer_callback_query(call.id)
             return
 
         if data.startswith("svksec_"):
@@ -786,7 +725,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
             )
             bot.edit_message_text(
-                f"🎨 *{islem['boyahane']} (`{islem.get('b_kod') or '-'}`)* için kartela rengi seçin:\n_(Listede yoksa Yeni Kartela Aç'a basın)_",
+                f"🎨 *{islem['boyahane']} (`{islem.get('b_kod') or '-'}`)* için kartela rengi seçin:",
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
                 reply_markup=markup,
@@ -838,9 +777,8 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.send_message(
                 call.message.chat.id,
                 f"➕ *Yeni Kartela Rengi Ekle*\n"
-                f"Lütfen yeni kartela bilgilerini şu formatta mesaj olarak yazın:\n"
-                f"`Renk No | Kalite Adı | Renk Adı`\n\n"
-                f"Örnek:\n`5321 | {ornek_kumas} | Siyah`",
+                f"Yeni kartela bilgilerini şu şekilde yazın:\n"
+                f"`Renk No | Kalite Adı | Renk Adı` (Örn: `5321 | {ornek_kumas} | Siyah`)",
             )
             bot.answer_callback_query(call.id)
             return
@@ -1032,31 +970,18 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.send_message(message.chat.id, ozet, reply_markup=markup)
             return
 
-        # Cümle içinde sevkiyat niyeti geçiyorsa doğal dille sevkiyat hazırlığına yönlendir
-        norm_m = _metin_normalize_tr(metin)
-        sevk_tetikleyiciler = ("gonder", "sevk", "ayir", "cikar", "cikis yap", "yolla")
-        if any(t in norm_m for t in sevk_tetikleyiciler) and any(ch.isdigit() for ch in norm_m):
-            bekle = bot.reply_to(message, "🧠 Sevkiyat talebi algılandı, akıllı eşleştirme yapılıyor...")
-            try:
-                cozum, hata = _gemini_ile_komut_coz(metin_komut=metin)
-                if not hata and cozum and str(cozum.get("niyet", "")).lower() == "sevkiyat":
-                    _, markup, mesaj_metni = _sevkiyat_hazirla_akilli(
-                        str(cozum.get("firma", "")).strip(),
-                        str(cozum.get("renk_veya_kalite", "")).strip(),
-                        int(cozum.get("adet") or 0),
-                        str(cozum.get("ambar", "")).strip(),
-                    )
-                    bot.edit_message_text(mesaj_metni, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
-                    return
-            except Exception:
-                pass
+        # Tüm serbest metinleri doğaçlama sohbet motoruna gönder
+        bekle = bot.reply_to(message, "⏳ Bakıyorum...")
+        try:
+            cozum, hata = _dogaclama_komut_coz(message.from_user.id, metin_komut=metin)
+            if hata or not cozum:
+                yanit, markup = _stok_ozeti_hesapla(metin)
+                bot.edit_message_text(yanit, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
+                return
+            _dogaclama_yanit_isle(message, bekle, cozum, sesli_mi=False)
+        except Exception:
             yanit, markup = _stok_ozeti_hesapla(metin)
             bot.edit_message_text(yanit, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
-            return
-
-        bekle = bot.reply_to(message, "🔍 Akıllı stok araması yapılıyor...")
-        yanit, markup = _stok_ozeti_hesapla(metin)
-        bot.edit_message_text(yanit, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
 
     while True:
         try:
