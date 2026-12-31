@@ -466,26 +466,32 @@ elif aktif_sekme == "🎨 Kartela & Renk Tanımlama":
 elif aktif_sekme == "📊 Özet, Kartela & Müşteriler":
     render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, df_katalog_giris, ADMIN_MI)
 
-# Yatay kayar sekme çubuklarını rerun sonrası seçili sekmede ve aynı kaydırma konumunda kilitle
+# Yatay kayar sekme çubuklarını rerun sonrası seçili sekmede kilitle ve sayfayı en tepeye al
 components.html(f"""
 <!-- scroll_lock_{aktif_sekme} -->
 <script>
 (function() {{
-    const doc = window.parent.document;
+    const win = window.parent;
+    const doc = win.document;
+
+    const anaKonteyner = doc.querySelector('[data-testid="stAppViewContainer"]') || doc.querySelector('.main');
+    if (anaKonteyner) anaKonteyner.scrollTop = 0;
+    win.scrollTo(0, 0);
+
     const gruplar = doc.querySelectorAll('div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"]');
     gruplar.forEach((grp, idx) => {{
         const anahtar = 'haccar_tab_scroll_' + idx;
-        const kayitli = window.parent.sessionStorage.getItem(anahtar);
+        const kayitli = win.sessionStorage.getItem(anahtar);
         if (kayitli !== null) {{
             grp.scrollLeft = parseInt(kayitli, 10) || 0;
         }} else {{
             const aktifLbl = grp.querySelector('label:has(input:checked)');
             if (aktifLbl) {{
-                aktifLbl.scrollIntoView({{ behavior: 'instant', block: 'nearest', inline: 'center' }});
+                grp.scrollLeft = Math.max(0, aktifLbl.offsetLeft - 24);
             }}
         }}
         grp.addEventListener('scroll', () => {{
-            window.parent.sessionStorage.setItem(anahtar, String(grp.scrollLeft));
+            win.sessionStorage.setItem(anahtar, String(grp.scrollLeft));
         }}, {{ passive: true }});
     }});
 }})();
