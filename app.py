@@ -14,10 +14,13 @@ st.set_page_config(
 st.markdown("""
 <style>
     /* --- GENEL YERLEŞİM VE MODERN TEKSTİL ERP TEMASI --- */
+    .stAppViewContainer .main .block-container,
+    [data-testid="stAppViewContainer"] .block-container,
     .block-container {
-        padding-top: 1.4rem !important;
+        padding-top: 3.6rem !important;
         padding-left: 1.2rem !important;
         padding-right: 1.2rem !important;
+        padding-bottom: 4.5rem !important;
         max-width: 100% !important;
     }
 
@@ -193,7 +196,10 @@ st.markdown("""
     }
 
     @media (max-width: 768px) {
+        .stAppViewContainer .main .block-container,
+        [data-testid="stAppViewContainer"] .block-container,
         .block-container {
+            padding-top: 3.9rem !important;
             padding-left: 0.75rem !important;
             padding-right: 0.75rem !important;
         }
