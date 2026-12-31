@@ -1,7 +1,9 @@
 import re
+import io
 import streamlit as st
 import pandas as pd
 from datetime import datetime
+from PIL import Image
 
 from config_db import (
     ws_toplar,
@@ -68,6 +70,21 @@ def _hizli_metre_ayristir(metin):
         if deger > 0:
             sonuclar.append(round(float(deger), 2))
     return sonuclar
+
+
+def _gorsel_mobil_onizleme_kucult(png_bytes, max_genislik=1100):
+    """Mobil tarayıcıların büyük PNG'lerde beyaz ekran vermesini önlemek için önizleme boyutunu optimize eder."""
+    try:
+        im = Image.open(io.BytesIO(png_bytes))
+        w, h = im.size
+        if w > max_genislik:
+            yeni_h = int(h * (max_genislik / float(w)))
+            im = im.resize((max_genislik, yeni_h), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return png_bytes
 
 
 def _kartela_yeni_kayit_ekle(df_kartela, kalite_ad, renk_no, renk_adi, aktif_kullanici):
@@ -181,7 +198,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             tmp_dep["kalite_ad"] = tmp_dep["kalite_ad"].fillna("Tanımsız")
             tmp_dep["renk_adi"] = tmp_dep["renk_adi"].fillna("")
             tmp_dep["etiket"] = [
-                f"Top #{r_id} | {k_ad} — {r_no} {r_ad}".strip() + f" | {mt:.2f} mt" + (f" [Barkod: {bk}]" if bk else "")
+                f"#{r_id} | {k_ad} {r_no} {r_ad}".strip() + f" ({mt:.2f}m)" + (f" [{bk}]" if bk else "")
                 for r_id, k_ad, r_no, r_ad, mt, bk in zip(
                     tmp_dep["id_int"], tmp_dep["kalite_ad"], tmp_dep["renk_no"],
                     tmp_dep["renk_adi"], tmp_dep["metre_num"], tmp_dep["barkod_temiz"]
@@ -406,11 +423,8 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 for _, r in sevk_edilmis_df.iterrows():
                     tid_s = str(int(r["id_int"]))
                     svk_bilgi = son_svk_map.get(tid_s, "Sevk Kaydı")
-                    bk_ek = f" [Barkod: {r['barkod_temiz']}]" if r["barkod_temiz"] else ""
-                    etk = (
-                        f"Top #{tid_s} | {r['kalite_ad']} — {r['renk_no']} {r['renk_adi']} | "
-                        f"{r['metre_num']:.2f} mt{bk_ek} → {svk_bilgi}"
-                    )
+                    bk_ek = f" [{r['barkod_temiz']}]" if r["barkod_temiz"] else ""
+                    etk = f"#{tid_s} | {r['kalite_ad']} {r['renk_no']} ({r['metre_num']:.2f}m){bk_ek} → {svk_bilgi}"
                     iade_etiketler.append(etk)
                     iade_row_map[etk] = (r, svk_bilgi)
 
@@ -588,7 +602,7 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
 
             st.markdown("**♻️ Hatalı Havuzundan Sağlam Stoğa Geri Al (Tamir / Düzeltme)**")
             hatali_df["h_etiket"] = [
-                f"Top #{r_id} | {k_ad} — {r_no} {r_ad}".strip() + f" | {mt:.2f} mt" + (f" [Barkod: {bk}]" if bk else "")
+                f"#{r_id} | {k_ad} {r_no} {r_ad}".strip() + f" ({mt:.2f}m)" + (f" [{bk}]" if bk else "")
                 for r_id, k_ad, r_no, r_ad, mt, bk in zip(
                     hatali_df["id_int"], hatali_df["kalite_ad"], hatali_df["renk_no"],
                     hatali_df["renk_adi"], hatali_df["metre_num"], hatali_df["barkod_temiz"]
@@ -844,41 +858,46 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             st.info("Depoda metre düşümü yapılabilecek top bulunmuyor.")
         else:
             st.caption("Müşteriye kartela/numune kesildiğinde veya boyahane hatası/fire çıktığında topun metresini ve orantılı kilosunu düşer.")
+
+            # Kalite filtresi ile mobilde seçim listesini sadeleştir ve taşmayı önle
+            kaliteler_numune = ["Tümü"] + sorted(depoda_hazir_df["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar)
+            sec_k_numune = st.selectbox("Kalite Filtresi (Opsiyonel)", kaliteler_numune, key="numune_kalite_filtre")
+            havuz_numune_df = (
+                depoda_hazir_df if sec_k_numune == "Tümü"
+                else depoda_hazir_df[depoda_hazir_df["kalite_ad"] == sec_k_numune]
+            )
+
             secilen_kesim_etiket = st.selectbox(
-                "Kesim Yapılacak Topu Seçin (Barkod, Renk veya Top No yazarak arayın)",
-                options=depoda_hazir_df["etiket"].tolist(),
+                "Kesim Yapılacak Topu Seçin *",
+                options=havuz_numune_df["etiket"].tolist(),
                 index=None,
-                placeholder="Örn: #145, Tafta, 5321 veya barkod...",
-                key="numune_top_secim"
+                placeholder="Top No, Renk veya Barkod yazın...",
+                key="numune_top_secim",
             )
             if secilen_kesim_etiket:
-                sec_row = depoda_hazir_df[depoda_hazir_df["etiket"] == secilen_kesim_etiket].iloc[0]
+                sec_row = havuz_numune_df[havuz_numune_df["etiket"] == secilen_kesim_etiket].iloc[0]
                 mevcut_mt = float(sec_row["metre_num"])
                 mevcut_kg = float(sec_row["kg_num"])
 
-                kc1, kc2, kc3 = st.columns([1.2, 1, 1.8])
-                with kc1:
-                    kesim_turu = st.selectbox(
-                        "İşlem Türü",
-                        ["Kartela / Numune Kesimi", "Boyahane Hatası / Fire", "Diğer İç Kullanım"],
-                        key="numune_kesim_turu"
-                    )
-                with kc2:
-                    dusulecek_mt = st.number_input(
-                        f"Düşülecek Metre (Maks: {mevcut_mt:.2f})",
-                        min_value=0.05,
-                        max_value=max(0.05, mevcut_mt),
-                        value=min(1.0, mevcut_mt),
-                        step=0.25,
-                        format="%.2f",
-                        key="numune_dusulecek_mt"
-                    )
-                with kc3:
-                    kesim_aciklama = st.text_input(
-                        "Açıklama / Kime Kesildi?",
-                        placeholder="Örn: İpekyol kartela talebi, Kenar lekesi fire...",
-                        key="numune_kesim_aciklama"
-                    )
+                kesim_turu = st.selectbox(
+                    "İşlem Türü",
+                    ["Kartela / Numune Kesimi", "Boyahane Hatası / Fire", "Diğer İç Kullanım"],
+                    key="numune_kesim_turu",
+                )
+                dusulecek_mt = st.number_input(
+                    f"Düşülecek Metre (Maks: {mevcut_mt:.2f} mt)",
+                    min_value=0.05,
+                    max_value=max(0.05, mevcut_mt),
+                    value=min(1.0, mevcut_mt),
+                    step=0.25,
+                    format="%.2f",
+                    key="numune_dusulecek_mt",
+                )
+                kesim_aciklama = st.text_input(
+                    "Açıklama / Kime Kesildi?",
+                    placeholder="Örn: İpekyol kartela talebi, Kenar lekesi fire...",
+                    key="numune_kesim_aciklama",
+                )
 
                 kalan_mt = round(max(0.0, mevcut_mt - dusulecek_mt), 2)
                 oran = (kalan_mt / mevcut_mt) if mevcut_mt > 0 else 0.0
@@ -953,10 +972,10 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
             else:
                 kalite_secenekleri_katalog = sorted(hazir_stok_ozet["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar)
                 secilen_katalog_kaliteler = st.multiselect(
-                    "Görsele dahil edilecek kumaş kaliteleri (Tümü seçili gelir)",
+                    "Görsele dahil edilecek kumaş kaliteleri",
                     options=kalite_secenekleri_katalog,
                     default=kalite_secenekleri_katalog,
-                    key="katalog_kalite_filtre"
+                    key="katalog_kalite_filtre",
                 )
                 filtreli_katalog_df = hazir_stok_ozet[hazir_stok_ozet["kalite_ad"].isin(secilen_katalog_kaliteler)].copy()
 
@@ -965,31 +984,28 @@ def render_stok_yonetimi(df_kartela, df_toplar, df_musteriler, df_katalog_giris,
                 else:
                     try:
                         stok_png_bytes = stok_katalog_gorseli_olustur(filtreli_katalog_df)
+                        onizleme_png_bytes = _gorsel_mobil_onizleme_kucult(stok_png_bytes, max_genislik=1080)
                         tarih_dosya = datetime.now().strftime("%Y%m%d")
                         stok_png_adi = f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png"
 
-                        kg_c1, kg_c2 = st.columns([1.2, 1])
-                        with kg_c1:
-                            st.image(stok_png_bytes, caption="Hazır stok kartelası", use_container_width=True)
-                        with kg_c2:
-                            st.markdown("**İndir veya Paylaş**")
-                            st.write("Depodaki güncel metreleri kumaş ve renk bazında özetler.")
-                            st.download_button(
-                                "📥 Stok Görselini İndir (PNG)",
-                                stok_png_bytes,
-                                stok_png_adi,
-                                "image/png",
-                                type="primary",
-                                use_container_width=True,
-                                key="btn_stok_png_indir",
-                            )
-                            st.markdown("")
-                            whatsapp_gorsel_gonder_butonu_ciz(
-                                stok_png_bytes,
-                                stok_png_adi,
-                                "📲 WhatsApp'tan Görsel Gönder",
-                                "stok_katalog_wa",
-                            )
+                        st.download_button(
+                            "📥 Stok Görselini İndir (PNG)",
+                            stok_png_bytes,
+                            stok_png_adi,
+                            "image/png",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_stok_png_indir",
+                        )
+                        whatsapp_gorsel_gonder_butonu_ciz(
+                            stok_png_bytes,
+                            stok_png_adi,
+                            "📲 WhatsApp'tan Görsel Gönder",
+                            "stok_katalog_wa",
+                        )
+
+                        st.markdown("")
+                        st.image(onizleme_png_bytes, caption="Hazır stok kartelası", use_container_width=True)
                     except Exception as e:
                         st.error(f"Stok görseli oluşturulurken hata oluştu: {e}")
                         st.dataframe(filtreli_katalog_df, use_container_width=True, hide_index=True)
