@@ -105,28 +105,42 @@ def _sesli_komutu_coz(ses_bytes, mime_tipi="audio/ogg"):
         "}"
     )
 
+    aday_modeller = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
     ham_cevap = ""
-    try:
-        from google import genai
-        from google.genai import types as gtypes
-        client = genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=[
-                prompt,
-                gtypes.Part.from_bytes(data=ses_bytes, mime_type=mime_tipi),
-            ],
-        )
-        ham_cevap = resp.text or ""
-    except ImportError:
-        import google.generativeai as genai_old
-        genai_old.configure(api_key=api_key)
-        model = genai_old.GenerativeModel("gemini-2.5-flash")
-        resp = model.generate_content([
-            prompt,
-            {"mime_type": mime_tipi, "data": ses_bytes},
-        ])
-        ham_cevap = resp.text or ""
+    son_hata = None
+
+    for model_adi in aday_modeller:
+        try:
+            try:
+                from google import genai
+                from google.genai import types as gtypes
+                client = genai.Client(api_key=api_key)
+                resp = client.models.generate_content(
+                    model=model_adi,
+                    contents=[
+                        prompt,
+                        gtypes.Part.from_bytes(data=ses_bytes, mime_type=mime_tipi),
+                    ],
+                )
+                ham_cevap = resp.text or ""
+            except ImportError:
+                import google.generativeai as genai_old
+                genai_old.configure(api_key=api_key)
+                model = genai_old.GenerativeModel(model_adi)
+                resp = model.generate_content([
+                    prompt,
+                    {"mime_type": mime_tipi, "data": ses_bytes},
+                ])
+                ham_cevap = resp.text or ""
+
+            if ham_cevap.strip():
+                break
+        except Exception as e:
+            son_hata = e
+            continue
+
+    if not ham_cevap.strip():
+        raise RuntimeError(f"Ses modeli yanıt vermedi: {son_hata}")
 
     temiz = ham_cevap.strip()
     if "```" in temiz:
@@ -594,7 +608,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.answer_callback_query(call.id, "İptal edildi.")
             return
 
-        # Mevcut karteladan renk seçme listesi aç
         if data.startswith("renksec_"):
             islem_id = data.replace("renksec_", "", 1)
             with _ISLEM_KILIDI:
@@ -608,7 +621,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 bot.answer_callback_query(call.id, "Kayıtlı kartela yok, yeni kartela açın.")
                 return
 
-            # Fişteki kumaş adına yakın olanları en üste sırala
             hedef_k = tr_kucuk(islem.get("kumas", ""))
             df_krt["renk_no"] = df_krt["renk_no"].astype(str).str.strip()
             df_krt = df_krt[df_krt["renk_no"] != ""].copy()
@@ -639,7 +651,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.answer_callback_query(call.id)
             return
 
-        # Listeden bir kartela rengi seçildiğinde
         if data.startswith("secili_"):
             parcalar = data.split("_", 2)
             if len(parcalar) < 3:
@@ -670,7 +681,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.answer_callback_query(call.id, f"{secilen_r_no} seçildi")
             return
 
-        # Yeni kartela rengi açma isteği
         if data.startswith("yenirenk_"):
             islem_id = data.replace("yenirenk_", "", 1)
             with _ISLEM_KILIDI:
@@ -876,7 +886,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         if not metin:
             return
 
-        # Eğer kullanıcıdan "Yeni Kartela Rengi" bilgisi bekleniyorsa:
         with _ISLEM_KILIDI:
             bekleyen_adim = _KULLANICI_ADIM_BEKLEYEN.get(message.from_user.id)
 
