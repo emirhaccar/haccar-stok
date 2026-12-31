@@ -94,6 +94,39 @@ def _metin_normalize_tr(metin):
     return re.sub(r"[^\w\s]", " ", s).strip()
 
 
+def _tum_musteri_kayitlarini_getir():
+    """Müşteriler sayfasındaki kolon adı ne olursa olsun (firma_adi, Firma Adı, vb.) tüm müşterileri döndürür."""
+    df_mus = _ws_to_df_bot(ws_musteriler, MUSTERI_KOLONLARI)
+    if df_mus.empty:
+        return []
+
+    aday_kolonlar = [
+        c for c in df_mus.columns
+        if _metin_normalize_tr(c) in ("firma adi", "firma", "musteri adi", "musteri", "unvan", "cari adi")
+    ]
+    ad_kolonu = aday_kolonlar[0] if aday_kolonlar else df_mus.columns[0]
+
+    mail_kolonlar = [
+        c for c in df_mus.columns
+        if _metin_normalize_tr(c) in ("eposta", "e posta", "mail", "email")
+    ]
+    mail_kolonu = mail_kolonlar[0] if mail_kolonlar else None
+
+    sonuc = []
+    gorulen = set()
+    for _, r in df_mus.iterrows():
+        ad = str(r.get(ad_kolonu, "")).strip()
+        if not ad or _metin_normalize_tr(ad) in ("firma adi", "musteri adi"):
+            continue
+        key = _metin_normalize_tr(ad)
+        if key in gorulen:
+            continue
+        gorulen.add(key)
+        eposta = str(r.get(mail_kolonu, "")).strip() if mail_kolonu else ""
+        sonuc.append((ad, eposta))
+    return sonuc
+
+
 def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_aday=5):
     if df_kartela.empty:
         return []
@@ -151,38 +184,46 @@ def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_ad
     return adaylar[:max_aday]
 
 
-def _akilli_musteri_bul(firma_sorgu, df_musteriler):
-    if not firma_sorgu or df_musteriler.empty or "firma_adi" not in df_musteriler.columns:
-        return firma_sorgu, "", False
+def _akilli_musteri_adaylari_bul(firma_sorgu, max_aday=4):
+    """
+    'Emir Haccar kumaş ticareti' gibi uzatılmış veya eksik söylenen ifadelerde
+    hem 'sorgu in kayıt' hem de 'kayıt in sorgu' kontrolü yaparak en yakın müşterileri döndürür.
+    Dönüş: [(skor, firma_adi, eposta), ...]
+    """
+    musteriler = _tum_musteri_kayitlarini_getir()
+    if not firma_sorgu or not musteriler:
+        return []
 
     qf = _metin_normalize_tr(firma_sorgu)
-    en_iyi_skor = 0.0
-    en_iyi_ad = firma_sorgu
-    en_iyi_mail = ""
+    q_kelimeler = [w for w in qf.split() if len(w) >= 2]
+    adaylar = []
 
-    for _, r in df_musteriler.iterrows():
-        f_ad = str(r.get("firma_adi", "")).strip()
-        if not f_ad:
-            continue
+    for f_ad, f_mail in musteriler:
         fn = _metin_normalize_tr(f_ad)
-        if qf == fn or qf in fn:
-            skor = 0.98 if qf == fn else 0.90
-        else:
-            skor = difflib.SequenceMatcher(None, qf, fn).ratio()
-        if skor > en_iyi_skor:
-            en_iyi_skor = skor
-            en_iyi_ad = f_ad
-            en_iyi_mail = str(r.get("eposta", "")).strip()
+        f_kelimeler = [w for w in fn.split() if len(w) >= 2]
 
-    if en_iyi_skor >= 0.60:
-        return en_iyi_ad, en_iyi_mail, True
-    return firma_sorgu, "", False
+        if qf == fn:
+            skor = 1.0
+        elif fn in qf or qf in fn:
+            # Örn: kayıt 'Emir Haccar', söylenen 'Emir Haccar kumaş ticareti' -> doğrudan 0.96
+            skor = 0.96
+        else:
+            ortak = sum(1 for fw in f_kelimeler if any(fw in qw or qw in fw for qw in q_kelimeler))
+            kelime_orani = (ortak / len(f_kelimeler)) if f_kelimeler else 0.0
+            benzerlik = difflib.SequenceMatcher(None, qf, fn).ratio()
+            skor = max(kelime_orani * 0.92, benzerlik)
+
+        if skor >= 0.45:
+            adaylar.append((round(skor, 3), f_ad, f_mail))
+
+    adaylar.sort(key=lambda x: x[0], reverse=True)
+    return adaylar[:max_aday]
 
 
 def _canli_depo_baglami():
     df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
-    df_mus = _ws_to_df_bot(ws_musteriler, MUSTERI_KOLONLARI)
+    musteri_kayitlari = _tum_musteri_kayitlarini_getir()
 
     stok_satirlari = []
     if not df_toplar.empty:
@@ -206,10 +247,10 @@ def _canli_depo_baglami():
 
     kartela_listesi = [
         f"{str(r['renk_no']).strip()}:{str(r['kalite_ad']).strip()} {str(r['renk_adi']).strip()}".strip()
-        for _, r in df_krt.head(80).iterrows()
+        for _, r in df_krt.iterrows()
         if str(r.get("renk_no", "")).strip()
     ]
-    musteriler = sorted(list({str(x).strip() for x in df_mus["firma_adi"].tolist() if str(x).strip()}))[:50]
+    musteriler = [m[0] for m in musteri_kayitlari]
     return "\n".join(stok_satirlari) or "Depo boş", ", ".join(kartela_listesi), ", ".join(musteriler)
 
 
@@ -221,12 +262,12 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
     canli_stok, kartela_listesi, musteri_listesi = _canli_depo_baglami()
 
     with _ISLEM_KILIDI:
-        onceki_sohbet = _SOHBET_GECMISI.get(user_id, [])[-4:]
+        onceki_sohbet = _SOHBET_GECMISI.get(user_id, [])[-6:]
     gecmis_metni = "\n".join(onceki_sohbet) if onceki_sohbet else "Yok"
 
     prompt = (
         "Sen Haccar Tekstil'in akıllı, samimi ve pratik depo & sevkiyat asistanısın.\n"
-        "Kullanıcı seninle doğaçlama konuşabilir; kumaş adını, renk adını veya müşteri adını yarım/eksik söyleyebilir ya da önceki mesaja atıfta bulunabilir.\n\n"
+        "Kullanıcı seninle doğaçlama konuşabilir; kumaş adını, renk adını veya müşteri adını yarım/fazla söyleyebilir ya da önceki mesaja atıfta bulunabilir.\n\n"
         f"CANLI DEPO STOĞU:\n{canli_stok}\n\n"
         f"KAYITLI KARTELA RENKLERİ:\n{kartela_listesi}\n\n"
         f"KAYITLI MÜŞTERİLER:\n{musteri_listesi}\n\n"
@@ -235,17 +276,18 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "{\n"
         '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
         '  "aksiyon": "stok_yanit" | "sevkiyat_hazirla" | "sohbet_soru",\n'
-        '  "yanit_metni": "aksiyon stok_yanit veya sohbet_soru ise kullanıcıya doğrudan verilecek samimi, net Türkçe cevap (canlı depo stoğundaki gerçek rakamları kullan; eksik bilgi varsa doğal dille sor)",\n'
-        '  "firma": "sevkiyat_hazirla ise eşleşen müşteri adı",\n'
-        '  "renk_no": "sevkiyat_hazirla ise karteladaki tam renk_no (ör. 5321)",\n'
-        '  "renk_veya_kalite": "sevkiyat_hazirla ise kumaş/renk açıklaması",\n'
+        '  "yanit_metni": "aksiyon stok_yanit veya sohbet_soru ise kullanıcıya doğrudan verilecek samimi, net Türkçe cevap",\n'
+        '  "firma": "sevkiyat veya müşteri konuşmasıysa kayıtlı müşterilerden en yakın olanın TAM ADI (listede birebir yoksa kullanıcının söylediği adı yaz)",\n'
+        '  "renk_no": "karteladaki tam renk_no (ör. 5321)",\n'
+        '  "renk_veya_kalite": "kumaş/renk açıklaması",\n'
         '  "adet": 0,\n'
-        '  "ambar": "sevkiyat_hazirla ise ambar adı (yoksa boş string)"\n'
+        '  "ambar": "ambar adı (yoksa boş string)"\n'
         "}\n\n"
-        "KURALLAR:\n"
-        "- Kullanıcı stok soruyorsa ('abraham saten ne kadar var?', 'siyah kumaş kaldı mı?', 'depoda ne var?') aksiyon='stok_yanit' seç ve canlı depo stoğundan gerçek top/metre rakamlarıyla kısa, net cevap yaz.\n"
-        "- Kullanıcı sevkiyat istiyor AMA müşteri, kumaş/renk veya top adedinden biri eksikse (ör. 'İpekyol'a abraham saten gönderelim' deyip kaç top olduğunu söylemediyse), aksiyon='sohbet_soru' seç ve yanit_metni içinde depodaki mevcut top sayısını da belirterek kaç top ayrılacağını sor.\n"
-        "- Müşteri, kumaş/renk VE top adedi belliyse (veya önceki mesajda konuşulup şimdi eksik parça tamamlandıysa) aksiyon='sevkiyat_hazirla' seç ve alanları doldur."
+        "ÖNEMLİ KURALLAR:\n"
+        "- Kullanıcı 'Emir Haccar kumaş ticareti' gibi bir müşteri adı söylediğinde, KAYITLI MÜŞTERİLER listesindeki 'Emir Haccar' kaydıyla mutlaka eşleştir! Asla 'kayıtlı müşterimiz yok' deme; en yakın kayıtlı müşteriyi 'firma' alanına yaz.\n"
+        "- Son sohbet geçmişinde bir sevkiyat konuşuluyorduysa ve kullanıcı şimdi sadece müşteri adını veya top adedini tamamladıysa, önceki mesajdaki kumaş/adet/müşteri bilgilerini birleştir!\n"
+        "- Müşteri, kumaş/renk VE top adedi belliyse aksiyon='sevkiyat_hazirla' seç ve alanları doldur.\n"
+        "- Sadece stok soruluyorsa aksiyon='stok_yanit' seç ve canlı depo stoğundan gerçek rakamlarla yanıt ver."
     )
 
     aday_modeller = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
@@ -291,8 +333,8 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         gecmis.append(f"Kullanıcı: {veri.get('transkript') or metin_komut or ''}")
         if veri.get("yanit_metni"):
             gecmis.append(f"Asistan: {veri.get('yanit_metni')}")
-        if len(gecmis) > 8:
-            _SOHBET_GECMISI[user_id] = gecmis[-8:]
+        if len(gecmis) > 10:
+            _SOHBET_GECMISI[user_id] = gecmis[-10:]
 
     return veri, None
 
@@ -351,13 +393,19 @@ def _stok_ozeti_hesapla(arama_metni=""):
     return baslik + "\n".join(satirlar), None
 
 
-def _sevkiyat_hazirla_akilli(firma_aranan, renk_veya_kalite, istenen_adet, ambar_adi="", zorunlu_renk_no=None):
-    if not firma_aranan or (not renk_veya_kalite and not zorunlu_renk_no) or istenen_adet <= 0:
+def _sevkiyat_hazirla_akilli(
+    firma_aranan,
+    renk_veya_kalite,
+    istenen_adet,
+    ambar_adi="",
+    zorunlu_renk_no=None,
+    zorunlu_firma_adi=None,
+):
+    if (not firma_aranan and not zorunlu_firma_adi) or (not renk_veya_kalite and not zorunlu_renk_no) or istenen_adet <= 0:
         return None, None, "⚠️ Müşteri adı, kumaş/renk ve top adedini belirtmeniz yeterli."
 
     df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
     df_kartela = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
-    df_musteriler = _ws_to_df_bot(ws_musteriler, MUSTERI_KOLONLARI)
     df_sevkiyat = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI)
 
     dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
@@ -378,8 +426,45 @@ def _sevkiyat_hazirla_akilli(firma_aranan, renk_veya_kalite, istenen_adet, ambar
     dep["kalite_ad"] = dep["kalite_ad"].fillna("Tanımsız Kalite").astype(str).str.strip()
     dep["renk_adi"] = dep["renk_adi"].fillna("").astype(str).str.strip()
 
-    gercek_firma, musteri_eposta, _ = _akilli_musteri_bul(firma_aranan, df_musteriler)
+    # 1) Müşteri akıllı eşleştirme
+    if zorunlu_firma_adi:
+        gercek_firma = zorunlu_firma_adi
+        tum_m = _tum_musteri_kayitlarini_getir()
+        musteri_eposta = next((m[1] for m in tum_m if m[0] == zorunlu_firma_adi), "")
+    else:
+        musteri_adaylari = _akilli_musteri_adaylari_bul(firma_aranan, max_aday=4)
+        if musteri_adaylari and musteri_adaylari[0][0] >= 0.85:
+            gercek_firma = musteri_adaylari[0][1]
+            musteri_eposta = musteri_adaylari[0][2]
+        elif musteri_adaylari:
+            # Birden fazla yakın müşteri varsa butonla onaylat
+            secim_id = uuid.uuid4().hex[:10]
+            with _ISLEM_KILIDI:
+                _BEKLEYEN_ISLEMLER[secim_id] = {
+                    "tip": "sevk_musteri_secim",
+                    "renk_veya_kalite": renk_veya_kalite,
+                    "zorunlu_renk_no": zorunlu_renk_no,
+                    "adet": istenen_adet,
+                    "ambar": ambar_adi,
+                }
+            markup = types.InlineKeyboardMarkup()
+            for idx, (_, m_ad, _) in enumerate(musteri_adaylari):
+                markup.row(
+                    types.InlineKeyboardButton(f"🏢 {m_ad}"[:48], callback_data=f"svkmus_{secim_id}_{idx}")
+                )
+            with _ISLEM_KILIDI:
+                _BEKLEYEN_ISLEMLER[secim_id]["adaylar"] = [m[1] for m in musteri_adaylari]
+            markup.row(types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{secim_id}"))
+            return (
+                secim_id,
+                markup,
+                f"🤔 *'{firma_aranan}'* için hangi müşteriyi seçelim?",
+            )
+        else:
+            gercek_firma = firma_aranan
+            musteri_eposta = ""
 
+    # 2) Renk / Kalite akıllı eşleştirme
     hedef_r_no = str(zorunlu_renk_no or "").strip()
     if hedef_r_no and hedef_r_no in dep["renk_no"].values:
         aday_toplar = dep[dep["renk_no"] == hedef_r_no].copy()
@@ -512,7 +597,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             "Benimle normal konuşur gibi yazabilir veya ses kaydı atabilirsin:\n"
             "• _\"Abraham saten petrol kaç metre kaldı?\"_\n"
             "• _\"Depoda toplam ne kadar malımız var?\"_\n"
-            "• _\"İpekyol'a abraham satenden 3 top ayır, Bursa ambar\"_\n\n"
+            "• _\"Emir Haccar'a abraham satenden 3 top ayır\"_\n\n"
             "📸 *Boyahane Fişi:* Fotoğrafını at, okuyup kartela eşleşmesini onayına sunayım."
         )
         bot.reply_to(message, yardim)
@@ -549,10 +634,23 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             )
         else:
             yanit = str(cozum.get("yanit_metni", "")).strip() or "Anlayamadım, tekrar söyler misin?"
+            # Eğer asistan müşteri konusunda kararsız kaldıysa mevcut müşterilerden butonlu seçenek çıkar
+            firma_adayi = str(cozum.get("firma", "")).strip()
+            markup = None
+            if firma_adayi and any(w in _metin_normalize_tr(yanit) for w in ("musteri", "kayitli", "sec", "firma")):
+                m_adaylar = _akilli_musteri_adaylari_bul(firma_adayi, max_aday=4)
+                if m_adaylar:
+                    markup = types.InlineKeyboardMarkup()
+                    for _, m_ad, _ in m_adaylar:
+                        markup.row(
+                            types.InlineKeyboardButton(f"🏢 {m_ad}"[:48], callback_data=f"musyanit_{m_ad[:35]}")
+                        )
+
             bot.edit_message_text(
                 baslik_prefix + yanit,
                 chat_id=message.chat.id,
                 message_id=bekle_msg.message_id,
+                reply_markup=markup,
             )
 
     @bot.message_handler(content_types=["voice", "audio"])
@@ -671,6 +769,39 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.answer_callback_query(call.id, "İptal edildi.")
             return
 
+        if data.startswith("musyanit_"):
+            secilen_m = data.replace("musyanit_", "", 1).strip()
+            bot.answer_callback_query(call.id, f"{secilen_m} seçildi")
+            cozum, hata = _dogaclama_komut_coz(call.from_user.id, metin_komut=f"Müşteri olarak {secilen_m} seçildi.")
+            if not hata and cozum:
+                _dogaclama_yanit_isle(call.message, call.message, cozum, sesli_mi=False)
+            return
+
+        if data.startswith("svkmus_"):
+            parcalar = data.split("_", 2)
+            if len(parcalar) < 3:
+                return
+            secim_id, idx_str = parcalar[1], parcalar[2]
+            with _ISLEM_KILIDI:
+                secim_veri = _BEKLEYEN_ISLEMLER.pop(secim_id, None)
+            if not secim_veri:
+                bot.answer_callback_query(call.id, "İşlem süresi dolmuş.")
+                return
+            adaylar = secim_veri.get("adaylar", [])
+            idx = int(idx_str) if idx_str.isdigit() else 0
+            secilen_firma = adaylar[idx] if idx < len(adaylar) else ""
+            _, markup, mesaj_metni = _sevkiyat_hazirla_akilli(
+                secilen_firma,
+                secim_veri["renk_veya_kalite"],
+                secim_veri["adet"],
+                secim_veri["ambar"],
+                zorunlu_renk_no=secim_veri.get("zorunlu_renk_no"),
+                zorunlu_firma_adi=secilen_firma,
+            )
+            bot.edit_message_text(mesaj_metni, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup)
+            bot.answer_callback_query(call.id)
+            return
+
         if data.startswith("svksec_"):
             parcalar = data.split("_", 2)
             if len(parcalar) < 3:
@@ -687,6 +818,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 secim_veri["adet"],
                 secim_veri["ambar"],
                 zorunlu_renk_no=secilen_r_no,
+                zorunlu_firma_adi=secim_veri["firma"],
             )
             bot.edit_message_text(mesaj_metni, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup)
             bot.answer_callback_query(call.id)
