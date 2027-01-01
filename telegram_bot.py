@@ -5,6 +5,7 @@ import uuid
 import json
 import difflib
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import pandas as pd
 import streamlit as st
@@ -51,7 +52,7 @@ _BEKLEYEN_ISLEMLER = {}
 _KULLANICI_ADIM_BEKLEYEN = {}
 _SOHBET_GECMISI = {}
 _VERI_CACHE = {}
-_CACHE_TTL_SN = 30.0
+_CACHE_TTL_SN = 300.0
 _ISLEM_KILIDI = threading.Lock()
 _HAFIZA_WS_CACHE = None
 
@@ -119,13 +120,13 @@ def _sohbet_gecmisi_ekle(user_id, rol, icerik):
     metin = str(icerik or "").strip()
     if not metin:
         return
-    if len(metin) > 450:
-        metin = metin[:450] + "..."
+    if len(metin) > 400:
+        metin = metin[:400] + "..."
     with _ISLEM_KILIDI:
         gecmis = _SOHBET_GECMISI.setdefault(user_id, [])
         gecmis.append(f"{rol}: {metin}")
-        if len(gecmis) > 10:
-            _SOHBET_GECMISI[user_id] = gecmis[-10:]
+        if len(gecmis) > 8:
+            _SOHBET_GECMISI[user_id] = gecmis[-8:]
 
 
 def _ws_to_df_bot(ws, beklenen_kolonlar, cache_key=None, taze=False):
@@ -432,11 +433,18 @@ def _akilli_musteri_adaylari_bul(firma_sorgu, max_aday=4):
 
 
 def _tam_sistem_baglami():
-    df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar")
-    df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela")
-    df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI, cache_key="sevkiyat")
-    musteri_kayitlari = _tum_musteri_kayitlarini_getir()
-    kalici_notlar = _kalici_hafiza_notlarini_getir()
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        f_toplar = ex.submit(_ws_to_df_bot, ws_toplar, TOPLAR_KOLONLARI, "toplar")
+        f_krt = ex.submit(_ws_to_df_bot, ws_kartela, KARTELA_KOLONLARI, "kartela")
+        f_svk = ex.submit(_ws_to_df_bot, ws_sevkiyat, SEVKIYAT_KOLONLARI, "sevkiyat")
+        f_mus = ex.submit(_tum_musteri_kayitlarini_getir)
+        f_not = ex.submit(_kalici_hafiza_notlarini_getir)
+
+        df_toplar = f_toplar.result()
+        df_krt = f_krt.result()
+        df_svk = f_svk.result()
+        musteri_kayitlari = f_mus.result()
+        kalici_notlar = f_not.result()
 
     krt_map = {}
     kartela_listesi = []
@@ -464,31 +472,31 @@ def _tam_sistem_baglami():
             for r_no, grp in dep.groupby("renk_no_s"):
                 k_ad, r_ad = krt_map.get(r_no, ("Tanımsız", ""))
                 ozet_satirlar.append(
-                    f"Kod:{r_no} | {k_ad} {r_ad} -> {len(grp)} Top ({float(grp['mt_num'].sum()):.2f} mt)"
+                    f"Kod:{r_no}|{k_ad} {r_ad}->{len(grp)} Top({float(grp['mt_num'].sum()):.1f}m)"
                 )
 
-            for _, r in dep.head(140).iterrows():
+            for _, r in dep.head(50).iterrows():
                 r_no = str(r.get("renk_no", "")).strip()
                 k_ad, r_ad = krt_map.get(r_no, ("Tanımsız", ""))
                 mt_v = sayi_temizle(r.get("metre", 0))
                 raf = str(r.get("raf_no", "")).strip()
                 tarih_giris = str(r.get("ekleme_tarihi", "")).strip().split(" ")[0]
                 depoda_satirlar.append(
-                    f"ID:{int(r['id_num'])}|{k_ad} {r_no} {r_ad}|{mt_v:.2f}m|Raf:{raf or '-'}|Grs:{tarih_giris or '-'}"
+                    f"ID:{int(r['id_num'])}|{k_ad} {r_no} {r_ad}|{mt_v:.1f}m|Raf:{raf or '-'}|Grs:{tarih_giris or '-'}"
                 )
 
         hat = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Hatalı"].copy()
-        for _, r in hat.head(50).iterrows():
+        for _, r in hat.head(30).iterrows():
             r_no = str(r.get("renk_no", "")).strip()
             k_ad, r_ad = krt_map.get(r_no, ("Tanımsız", ""))
             mt_v = sayi_temizle(r.get("metre", 0))
             not_s = str(r.get("konum_notu", "")).strip()
-            hatali_satirlar.append(f"ID:{int(r['id_num'])}|{k_ad} {r_no} {r_ad}|{mt_v:.2f}m|{not_s}")
+            hatali_satirlar.append(f"ID:{int(r['id_num'])}|{k_ad} {r_no} {r_ad}|{mt_v:.1f}m|{not_s}")
 
     svk_satirlar = []
     if not df_svk.empty:
         firma_kol = _svk_firma_kolonu_bul(df_svk)
-        for _, r in df_svk.tail(45).iloc[::-1].iterrows():
+        for _, r in df_svk.tail(25).iloc[::-1].iterrows():
             r_no = str(r.get("renk_no", "")).strip()
             k_ad, r_ad = krt_map.get(r_no, ("", ""))
             kumas_bilgi = f"{k_ad} {r_ad}".strip() or r_no
@@ -520,7 +528,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
     baglam = _tam_sistem_baglami()
 
     with _ISLEM_KILIDI:
-        onceki_sohbet = _SOHBET_GECMISI.get(user_id, [])[-8:]
+        onceki_sohbet = _SOHBET_GECMISI.get(user_id, [])[-6:]
     gecmis_metni = "\n".join(onceki_sohbet) if onceki_sohbet else "Yok"
 
     prompt = (
@@ -528,9 +536,9 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         f"BUGÜNÜN TARİHİ: {baglam['bugun']} (Saat: {baglam['saat']})\n\n"
         "SENİN DÜŞÜNME BİÇİMİN VE İŞLETME JARGONU:\n"
         "1. Patron (Emir Bey) seninle yazılım komutu gibi değil, sahadaki depo şefiyle konuşur gibi doğal, kısa ve eksiltili cümlelerle konuşur. Satır aralarını ve gerçek niyeti tıpkı tecrübeli bir insan gibi çıkar.\n"
-        "2. SOHBET SÜREKLİLİĞİ (ÇOK ÖNEMLİ): Eğer kullanıcı yarım veya zamirli bir takip cümlesi kurarsa (ör: 'peki bu ay?', 'iadeleri de düş', 'bunu PDF gönder', 'Genç Ümit için olanı?', '2 top daha ekle', 'onu hatalıya ayır'), MUTLAKA '7. SON SOHBET GEÇMİŞİ' içindeki bir önceki konuyu, firmayı, fiş numarasını veya kumaşı devralarak niyeti tamamla.\n"
+        "2. SOHBET SÜREKLİLİĞİ: Eğer kullanıcı yarım veya zamirli bir takip cümlesi kurarsa ('peki bu ay?', 'iadeleri de düş', 'bunu PDF gönder', 'Genç Ümit için olanı?', '2 top daha ekle', 'onu hatalıya ayır'), MUTLAKA '7. SON SOHBET GEÇMİŞİ' içindeki bir önceki konuyu, firmayı, fiş numarasını veya kumaşı devralarak niyeti tamamla.\n"
         "3. TEKSTİL & DOKUMA SEKTÖRÜ SÖZLÜĞÜ:\n"
-        "   - Kaliteler: Süper tafta, memory tafta, vera organze, turlu krep, aerobin crinkle saten, abraham saten, ipek şantuk vb. Yazım hatalarını veya kısaltmaları ('krep', 'tafta', 'satn', 'organza', 'emri haccar' -> 'Emir Haccar') kartela ve müşteri listesindeki en yakın gerçek kayıtla eşleştir.\n"
+        "   - Kaliteler: Süper tafta, memory tafta, vera organze, turlu krep, aerobin crinkle saten, abraham saten, ipek şantuk vb. Yazım hatalarını veya kısaltmaları kartela ve müşteri listesindeki en yakın gerçek kayıtla eşleştir.\n"
         "   - 'Top / Rulo': Tekstil rulosu (her birinin benzersiz ID numarası ve metresi vardır).\n"
         "   - 'Çeki / Çeki listesi / İrsaliye / Fiş': Sevkiyat belgesi ve PDF'i.\n"
         "   - 'Defolu / İkinci kalite / Hatalı / Lekeli / Patlak': Hatalı havuzu.\n"
@@ -588,12 +596,12 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', çeki listesi/fiş PDF -> 'fis_pdf_gonder', cari açma -> 'musteri_ekle', kartela açma -> 'kartela_ekle', fiş iptali -> 'sevkiyat_iptal'."
     )
 
-    aday_modeller = ["gemini-3.8-pro", "gemini-3.8-flash"]
-    ham_cevap = ""
+    aday_modeller = ["gemini-3.8-flash", "gemini-3.8-pro"]
+    veri = None
     son_hata = None
     client = genai.Client(api_key=api_key)
 
-    for model_adi in aday_modeller:
+    for idx, model_adi in enumerate(aday_modeller):
         try:
             if ses_bytes is not None:
                 icerik = [prompt, gtypes.Part.from_bytes(data=ses_bytes, mime_type=mime_tipi)]
@@ -608,26 +616,37 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
                     temperature=0.1,
                 ),
             )
-            ham_cevap = resp.text or ""
-            if ham_cevap.strip():
-                break
+            ham_cevap = (resp.text or "").strip()
+            if not ham_cevap:
+                continue
+
+            if "```" in ham_cevap:
+                ham_cevap = re.sub(r"^```[a-zA-Z]*\n?", "", ham_cevap)
+                ham_cevap = re.sub(r"\n?```$", "", ham_cevap).strip()
+
+            parsed = json.loads(ham_cevap)
+            if isinstance(parsed, list):
+                parsed = parsed[0] if (parsed and isinstance(parsed[0], dict)) else {}
+            if not isinstance(parsed, dict):
+                parsed = {"aksiyon": "yanit_ver", "yanit_metni": str(parsed)}
+
+            # Flash belirsiz/eksik yanıt dönerse Pro ile derin akıl yürütme dene
+            if (
+                idx == 0
+                and parsed.get("aksiyon") == "yanit_ver"
+                and len(str(parsed.get("yanit_metni", "")).strip()) < 15
+            ):
+                veri = parsed
+                continue
+
+            veri = parsed
+            break
         except Exception as e:
             son_hata = e
             continue
 
-    if not ham_cevap.strip():
+    if veri is None:
         raise RuntimeError(f"Yapay zeka yanıt vermedi: {son_hata}")
-
-    temiz = ham_cevap.strip()
-    if "```" in temiz:
-        temiz = re.sub(r"^```[a-zA-Z]*\n?", "", temiz)
-        temiz = re.sub(r"\n?```$", "", temiz).strip()
-
-    veri = json.loads(temiz)
-    if isinstance(veri, list):
-        veri = veri[0] if (veri and isinstance(veri[0], dict)) else {}
-    if not isinstance(veri, dict):
-        veri = {"aksiyon": "yanit_ver", "yanit_metni": str(veri)}
 
     _sohbet_gecmisi_ekle(user_id, "Emir", veri.get("transkript") or metin_komut or "")
     return veri, None
@@ -1558,10 +1577,17 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             "• _\"Genç Ümit'e 4 top siyah süper tafta çıkalım\"_\n"
             "• _\"Bugün boyahaneden inenleri göster\"_\n"
             "• _\"Hatalıdaki 142 nolu toptan 25 metre kesmişiz, Genç Ümit'e yaz\"_\n"
-            "• _\"Bundan sonra Genç Ümit deyince Genç Ümit Tekstil'i anla\"_ (Kalıcı hafızaya alır)\n"
-            "• _\"İpek şantuk hariç hazır stok görselini at\"_"
+            "• _\"Bundan sonra Genç Ümit deyince Genç Ümit Tekstil'i anla\"_\n"
+            "• `/yenile` — Google Sheets verilerini anında tazeler"
         )
         bot.reply_to(message, yardim)
+
+    @bot.message_handler(commands=["yenile", "tazele"])
+    def cmd_yenile(message):
+        if not yetkili_mi(message):
+            return
+        _cache_temizle()
+        bot.reply_to(message, "🔄 Veritabanı önbelleği sıfırlandı; bir sonraki sorguda canlı tablo okunacak.")
 
     @bot.message_handler(commands=["stok"])
     def cmd_stok(message):
@@ -1797,8 +1823,11 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             kumas = str(okunan.get("kumas_cinsi", "")).strip()
             b_kod = str(okunan.get("boyahane_renk_kodu", "")).strip()
 
-            df_esl = _ws_to_df_bot(ws_eslestirme, ESLESTIRME_KOLONLARI, cache_key="eslestirme")
-            df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela")
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                f_esl = ex.submit(_ws_to_df_bot, ws_eslestirme, ESLESTIRME_KOLONLARI, "eslestirme")
+                f_krt = ex.submit(_ws_to_df_bot, ws_kartela, KARTELA_KOLONLARI, "kartela")
+                df_esl = f_esl.result()
+                df_krt = f_krt.result()
 
             renk_no = ""
             esl_zaten_var = False
@@ -2289,6 +2318,11 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             return
         metin = (message.text or "").strip()
         if not metin:
+            return
+
+        if _metin_normalize_tr(metin) in ("yenile", "tazele", "verileri yenile", "verileri tazele", "cache temizle"):
+            _cache_temizle()
+            bot.reply_to(message, "🔄 Veritabanı önbelleği sıfırlandı; canlı veriler çekilecek.")
             return
 
         with _ISLEM_KILIDI:
