@@ -888,10 +888,9 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                 else:
                     st.caption(
                         f"📦 **{sec_iade_firma}** firmasına sevk edilen toplar ({len(mus_sevk)} adet). "
-                        f"**İade ✓** kutusunu işaretleyin (satır boyanır); sağdaki **Depo ▾** sütununa dokunarak **Depo** veya **Hatalı** seçin:"
+                        f"**İade ✓** kutusunu işaretleyin; çerçeveli **Dönen (mt) ✏️** kutusundan metreyi düzenleyebilir, **Depo ▾** sütunundan havuz seçebilirsiniz:"
                     )
 
-                    # Sabit key: seçim yapıldığında tablo en üste atmaz, kaydırma konumunu korur
                     state_veriler_key = f"iade_kalici_satirlar_{sec_iade_firma}"
                     editor_widget_key = f"iade_editor_sabit_{sec_iade_firma}"
 
@@ -958,11 +957,29 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                     })
 
                     def _satir_vurgula(row):
-                        if bool(row.get("İade", False)):
-                            if "Hatalı" in str(row.get("Depo", "")):
-                                return ["background-color: #fde68a; color: #78350f; font-weight: 600;"] * len(row)
-                            return ["background-color: #fecaca; color: #7f1d1d; font-weight: 600;"] * len(row)
-                        return [""] * len(row)
+                        secili_mi = bool(row.get("İade", False))
+                        hatali_mi = "Hatalı" in str(row.get("Depo", ""))
+                        if secili_mi:
+                            baz = (
+                                "background-color: #fde68a; color: #78350f; font-weight: 600;"
+                                if hatali_mi
+                                else "background-color: #fecaca; color: #7f1d1d; font-weight: 600;"
+                            )
+                        else:
+                            baz = ""
+
+                        stiller = []
+                        for col_name in row.index:
+                            if col_name == "Dönen Mt":
+                                kutu_stili = (
+                                    "border: 1.5px solid #dc2626; background-color: #ffffff; color: #111827; font-weight: 700;"
+                                    if secili_mi
+                                    else "border: 1.5px solid #94a3b8; background-color: #f8fafc; font-weight: 600;"
+                                )
+                                stiller.append(kutu_stili)
+                            else:
+                                stiller.append(baz)
+                        return stiller
 
                     stil_tablo = secim_tablosu_df.style.apply(_satir_vurgula, axis=1)
 
@@ -978,7 +995,14 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                             "Renk": st.column_config.TextColumn("Renk", width="medium"),
                             "Barkod / Top": st.column_config.TextColumn("Barkod / Top", width="small"),
                             "Sevk Mt": st.column_config.NumberColumn("Giden (mt)", format="%.2f", width="small"),
-                            "Dönen Mt": st.column_config.NumberColumn("Dönen (mt)", min_value=0.1, step=0.5, format="%.2f", width="small"),
+                            "Dönen Mt": st.column_config.NumberColumn(
+                                "Dönen (mt) ✏️",
+                                help="Metreyi değiştirmek için kutuya dokunun",
+                                min_value=0.1,
+                                step=0.5,
+                                format="%.2f",
+                                width="small",
+                            ),
                             "Depo": st.column_config.SelectboxColumn(
                                 "Depo ▾",
                                 help="Dokunarak Depo veya Hatalı seçin",
