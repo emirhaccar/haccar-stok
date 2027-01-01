@@ -1,3 +1,4 @@
+import io
 import threading
 import time
 import uuid
@@ -37,7 +38,7 @@ from utils import (
     metin_hucre_temizle,
 )
 from ai_ocr import fisi_yapay_zeka_ile_oku
-from pdf_service import pdf_olustur
+from pdf_service import pdf_olustur, sabit_logo_yol_getir
 from email_service import ceki_listesi_otomatik_mail_gonder
 
 _BEKLEYEN_ISLEMLER = {}
@@ -136,7 +137,6 @@ def _tum_musteri_kayitlarini_getir():
 
 
 def _gercek_musteri_listesi_getir(arama=""):
-    """Google Sheets Müşteriler tablosundaki gerçek carileri ve kesin toplam sayıyı döndürür."""
     musteriler = _tum_musteri_kayitlarini_getir()
     if not musteriler:
         return "Sistemde kayıtlı müşteri/cari bulunmuyor."
@@ -166,6 +166,156 @@ def _gercek_musteri_listesi_getir(arama=""):
         satirlar.append(f"{idx}. *{ad}*{ek}")
 
     return baslik + "\n".join(satirlar)
+
+
+def _hazir_stok_gorseli_uret(kalite_filtre=""):
+    """Web panelindeki Hazır Stok Görseli kartelasının birebir PNG çıktısını üretir."""
+    df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
+    df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
+
+    if df_toplar.empty:
+        return None, "Depoda kayıtlı top bulunmuyor."
+
+    dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
+    if dep.empty:
+        return None, "Depoda hazır stok bulunmuyor."
+
+    dep["renk_no"] = dep["renk_no"].astype(str).str.strip()
+    dep["metre_num"] = dep["metre"].apply(sayi_temizle)
+    dep["kg_num"] = dep["kg"].apply(sayi_temizle)
+
+    if not df_krt.empty:
+        df_krt["renk_no"] = df_krt["renk_no"].astype(str).str.strip()
+        dep = dep.merge(df_krt[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
+    else:
+        dep["kalite_ad"] = ""
+        dep["renk_adi"] = ""
+
+    dep["kalite_ad"] = dep["kalite_ad"].fillna("Tanımsız Kalite").astype(str).str.strip()
+    dep["renk_adi"] = dep["renk_adi"].fillna("").astype(str).str.strip()
+
+    q = _metin_normalize_tr(kalite_filtre)
+    if q and q not in ("tumu", "hepsi", "hazir", "stok", "gorsel", "gorseli"):
+        for k in [w for w in q.split() if w]:
+            if dep.empty:
+                break
+            m1 = dep["kalite_ad"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+            m2 = dep["renk_no"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+            m3 = dep["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+            dep = dep[m1 | m2 | m3]
+
+    if dep.empty:
+        return None, f"'{kalite_filtre}' filtresine uygun hazır stok bulunamadı."
+
+    grp = (
+        dep.groupby(["kalite_ad", "renk_no", "renk_adi"], as_index=False)
+        .agg(top_sayisi=("id", "count"), toplam_mt=("metre_num", "sum"), toplam_kg=("kg_num", "sum"))
+        .sort_values(by=["kalite_ad", "renk_no"])
+        .reset_index(drop=True)
+    )
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    def _font_bul(boyut, kalin=False):
+        adaylar = (
+            [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "C:/Windows/Fonts/arialbd.ttf",
+            ]
+            if kalin
+            else [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            ]
+        )
+        for yol in adaylar:
+            try:
+                return ImageFont.truetype(yol, boyut)
+            except Exception:
+                continue
+        return ImageFont.load_default()
+
+    f_baslik = _font_bul(30, kalin=True)
+    f_alt = _font_bul(18, kalin=False)
+    f_th = _font_bul(19, kalin=True)
+    f_td = _font_bul(19, kalin=False)
+    f_td_b = _font_bul(19, kalin=True)
+    f_ozet = _font_bul(21, kalin=True)
+
+    W = 1080
+    ust_h = 155
+    th_h = 48
+    satir_h = 44
+    alt_h = 95
+    H = ust_h + th_h + (len(grp) * satir_h) + alt_h
+
+    img = Image.new("RGB", (W, H), "#FFFFFF")
+    draw = ImageDraw.Draw(img)
+
+    # Üst Kurumsal Başlık Bandı
+    draw.rectangle([0, 0, W, ust_h], fill="#1E293B")
+    draw.rectangle([0, ust_h - 6, W, ust_h], fill="#991B1B")
+
+    sol_x = 40
+    logo_yol = sabit_logo_yol_getir()
+    if logo_yol:
+        try:
+            logo = Image.open(logo_yol).convert("RGBA")
+            oran = 86 / max(1, logo.height)
+            logo = logo.resize((int(logo.width * oran), 86))
+            arka = Image.new("RGBA", (logo.width + 16, logo.height + 16), (255, 255, 255, 245))
+            arka.paste(logo, (8, 8), logo)
+            img.paste(arka.convert("RGB"), (36, 26))
+            sol_x = 36 + arka.width + 24
+        except Exception:
+            pass
+
+    draw.text((sol_x, 34), "HACCAR TEKSTİL — HAZIR STOK LİSTESİ", fill="#FFFFFF", font=f_baslik)
+    alt_etiket = f"Tarih: {datetime.now().strftime('%d.%m.%Y %H:%M')}"
+    if kalite_filtre and _metin_normalize_tr(kalite_filtre) not in ("tumu", "hepsi", "hazir", "stok"):
+        alt_etiket += f"   |   Filtre: {kalite_filtre.upper()}"
+    draw.text((sol_x, 82), alt_etiket, fill="#CBD5E1", font=f_alt)
+
+    # Tablo Başlık Satırı
+    y = ust_h
+    draw.rectangle([28, y + 8, W - 28, y + th_h], fill="#991B1B")
+    kol_x = [46, 360, 500, 760, 910]
+    draw.text((kol_x[0], y + 17), "KUMAŞ KALİTESİ", fill="#FFFFFF", font=f_th)
+    draw.text((kol_x[1], y + 17), "RENK NO", fill="#FFFFFF", font=f_th)
+    draw.text((kol_x[2], y + 17), "RENK ADI", fill="#FFFFFF", font=f_th)
+    draw.text((kol_x[3], y + 17), "TOP ADEDİ", fill="#FFFFFF", font=f_th)
+    draw.text((kol_x[4], y + 17), "TOPLAM MT", fill="#FFFFFF", font=f_th)
+
+    y += th_h
+    for idx, r in grp.iterrows():
+        bg = "#F8FAFC" if idx % 2 == 0 else "#FFFFFF"
+        draw.rectangle([28, y, W - 28, y + satir_h], fill=bg)
+        draw.line([28, y + satir_h, W - 28, y + satir_h], fill="#E2E8F0", width=1)
+
+        draw.text((kol_x[0], y + 11), str(r["kalite_ad"])[:26], fill="#0F172A", font=f_td_b)
+        draw.text((kol_x[1], y + 11), str(r["renk_no"])[:14], fill="#991B1B", font=f_td_b)
+        draw.text((kol_x[2], y + 11), str(r["renk_adi"])[:22], fill="#334155", font=f_td)
+        draw.text((kol_x[3], y + 11), f"{int(r['top_sayisi'])} Top", fill="#0F172A", font=f_td_b)
+        draw.text((kol_x[4], y + 11), f"{float(r['toplam_mt']):,.2f} mt", fill="#0F172A", font=f_td_b)
+        y += satir_h
+
+    # Alt Toplam Bandı
+    draw.rectangle([28, y + 12, W - 28, y + 72], fill="#F1F5F9", outline="#CBD5E1", width=2)
+    toplam_top = int(grp["top_sayisi"].sum())
+    toplam_mt = float(grp["toplam_mt"].sum())
+    draw.text(
+        (48, y + 29),
+        f"GENEL HAZIR STOK TOPLAMI:   {toplam_top} Top   •   {toplam_mt:,.2f} mt",
+        fill="#991B1B",
+        font=f_ozet,
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf.getvalue(), f"🖼️ *Hazır Stok Görseli* ({toplam_top} Top • {toplam_mt:,.2f} mt)"
 
 
 def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_aday=5):
@@ -362,11 +512,16 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "YALNIZCA aşağıdaki JSON nesnesini döndür:\n"
         "{\n"
         '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
-        '  "aksiyon": "yanit_ver" | "top_listesi" | "musteri_listesi" | "sevkiyat_hazirla" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder",\n'
+        '  "aksiyon": "yanit_ver" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "sevkiyat_hazirla" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
         '  "yanit_metni": "aksiyon yanit_ver ise yalnızca veritabanındaki gerçek verilere dayalı kısa ve net Türkçe cevap",\n'
-        '  "arama_filtre": "musteri_listesi için varsa firma filtresi (yoksa boş string)",\n'
-        '  "firma": "sevkiyat için kayıtlı müşterilerden en yakın olanın TAM ADI",\n'
+        '  "arama_filtre": "hazir_stok_gorseli veya musteri_listesi için varsa kalite/firma filtresi (yoksa boş string)",\n'
+        '  "firma": "sevkiyat veya musteri_ekle için firma adı",\n'
+        '  "telefon": "musteri_ekle için telefon numarası (varsa)",\n'
+        '  "eposta": "musteri_ekle için e-posta adresi (varsa)",\n'
+        '  "adres": "musteri_ekle için adres (varsa)",\n'
         '  "renk_no": "ilgili kartela renk_no",\n'
+        '  "kalite_ad": "kartela_ekle için kalite adı",\n'
+        '  "renk_adi": "kartela_ekle için renk adı",\n'
         '  "renk_veya_kalite": "ilgili kumaş/renk açıklaması",\n'
         '  "top_idleri": [],\n'
         '  "adet": 0,\n'
@@ -377,11 +532,12 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "fis_no": ""\n'
         "}\n\n"
         "AKSİYON SEÇİMİ:\n"
-        "- Kullanıcı müşteri/cari listesini görmek istiyorsa ('müşteri listesini getir', 'carileri listele', 'müşteriler kimler') -> aksiyon='musteri_listesi' seç.\n"
-        "- Kullanıcı sadece toplam cari/müşteri sayısını soruyorsa ('toplam kaç cari var') -> aksiyon='yanit_ver' ve 'yanit_metni': 'Sistemde toplam " + str(baglam['musteri_sayisi']) + " kayıtlı cari müşteri bulunmaktadır.' yaz.\n"
+        "- Kullanıcı 'hazır stok görseli', 'stok görselini at', 'kartela görselini gönder' derse -> aksiyon='hazir_stok_gorseli' seç (varsa kalite filtresini 'arama_filtre' içine yaz, yoksa boş bırak).\n"
+        "- Kullanıcı müşteri/cari listesini görmek istiyorsa -> aksiyon='musteri_listesi' seç.\n"
+        "- Kullanıcı sadece toplam cari/müşteri sayısını soruyorsa -> aksiyon='yanit_ver' ve 'yanit_metni': 'Sistemde toplam " + str(baglam['musteri_sayisi']) + " kayıtlı cari müşteri bulunmaktadır.' yaz.\n"
         "- Kullanıcı topların teker teker listesini istiyorsa -> aksiyon='top_listesi' seç.\n"
         "- Kullanıcı sevkiyat talimatı veriyorsa ('bugün gelen turlu krepler Emir Haccar'a sevk olacak', 'X firmasına 3 top gönder') -> aksiyon='sevkiyat_hazirla' seç, ilgili tarih/kaliteye uyan top ID'lerini 'top_idleri' dizisine koy.\n"
-        "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', eski çeki listesi PDF -> 'fis_pdf_gonder'."
+        "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', eski çeki listesi PDF -> 'fis_pdf_gonder', yeni müşteri kaydı -> 'musteri_ekle', yeni kartela rengi -> 'kartela_ekle', sevkiyat iptali -> 'sevkiyat_iptal'."
     )
 
     aday_modeller = ["gemini-3.5-flash", "gemini-2.5-pro", "gemini-3.5-flash-lite"]
@@ -801,6 +957,78 @@ def _top_guncelleme_islem_yap(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", 
     return "✅ *İşlem Tamamlandı:*\n" + "\n".join(f"• {b}" for b in islenen_bilgi)
 
 
+def _musteri_ekle_bot(firma, telefon="", eposta="", adres=""):
+    if not firma.strip():
+        return "⚠️ Müşteri/Firma adı belirtilmedi."
+    kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+    mevcut = _tum_musteri_kayitlarini_getir()
+    if any(_metin_normalize_tr(m[0]) == _metin_normalize_tr(firma) for m in mevcut):
+        return f"ℹ️ *{firma.strip()}* sistemde zaten kayıtlı."
+    ws_musteriler.append_row(
+        [metin_hucre_temizle(firma.strip()), metin_hucre_temizle(telefon.strip()), metin_hucre_temizle(eposta.strip()), metin_hucre_temizle(adres.strip())],
+        value_input_option="USER_ENTERED",
+    )
+    return f"✅ *Yeni Cari Eklendi:* *{firma.strip()}*"
+
+
+def _kartela_ekle_bot(renk_no, kalite_ad, renk_adi=""):
+    if not renk_no.strip() or not kalite_ad.strip():
+        return "⚠️ Renk No ve Kalite Adı gereklidir."
+    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+    df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
+    if not df_krt.empty and renk_no.strip() in df_krt["renk_no"].astype(str).str.strip().values:
+        return f"ℹ️ `{renk_no.strip()}` kartela kodu sistemde zaten kayıtlı."
+    ws_kartela.append_row(
+        [metin_hucre_temizle(renk_no.strip()), metin_hucre_temizle(kalite_ad.strip()), metin_hucre_temizle(renk_adi.strip()), ""],
+        value_input_option="USER_ENTERED",
+    )
+    return f"✅ *Kartela Rengi Eklendi:* `{renk_no.strip()}` — *{kalite_ad.strip()} {renk_adi.strip()}*"
+
+
+def _sevkiyat_iptal_bot(fis_no):
+    if not fis_no.strip():
+        return "⚠️ İptal edilecek Fiş No belirtilmedi."
+    hedef_fis = fis_no.strip().upper()
+    svk_satirlar = ws_sevkiyat.get_all_values()
+    if len(svk_satirlar) <= 1:
+        return "Sevkiyat kaydı bulunamadı."
+
+    baslik = svk_satirlar[0]
+    idx_fis = baslik.index("fis_no") if "fis_no" in baslik else 1
+    idx_top = baslik.index("top_id") if "top_id" in baslik else 7
+
+    kalan_svk = [baslik]
+    geri_alinacak_idler = set()
+    silinen_sayac = 0
+
+    for r in svk_satirlar[1:]:
+        f_val = str(r[idx_fis]).strip().upper() if len(r) > idx_fis else ""
+        if f_val == hedef_fis:
+            silinen_sayac += 1
+            if len(r) > idx_top and str(r[idx_top]).strip():
+                geri_alinacak_idler.add(str(r[idx_top]).strip())
+        else:
+            kalan_svk.append(r)
+
+    if silinen_sayac == 0:
+        return f"`{fis_no}` numaralı sevkiyat fişi bulunamadı."
+
+    ws_sevkiyat.clear()
+    ws_sevkiyat.update("A1", kalan_svk, value_input_option="USER_ENTERED")
+
+    if geri_alinacak_idler:
+        tum_idler = ws_toplar.col_values(1)
+        hucreler = []
+        for tid in geri_alinacak_idler:
+            if tid in tum_idler:
+                satir_no = tum_idler.index(tid) + 1
+                hucreler.append(gspread.Cell(satir_no, 7, "Depoda"))
+        if hucreler:
+            ws_toplar.update_cells(hucreler, value_input_option="USER_ENTERED")
+
+    return f"✅ *Sevkiyat İptal Edildi:* `{fis_no}` ({silinen_sayac} top tekrar depoya alındı)."
+
+
 def _gecmis_fis_pdf_getir(fis_no):
     df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
@@ -915,11 +1143,12 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.reply_to(message, f"⛔ Yetkisiz erişim. Telegram ID: `{message.from_user.id}`")
             return
         yardim = (
-            "🧵 *Haccar Tekstil ERP Asistanı*\n\n"
+            "🧵 *Haccar Tekstil Tam Yetkili ERP Asistanı*\n\n"
             "Yazılı veya sesli olarak doğrudan talimat verebilirsiniz:\n"
+            "• _\"Hazır stok görselini gönder\"_\n"
             "• _\"Bugün gelen turlu krepler Emir Haccar'a sevk olacak\"_\n"
             "• _\"Siyah Abraham Saten toplarını teker teker listele\"_\n"
-            "• _\"Müşteri listesini getir\"_ veya _\"Toplam kaç cari var\"_\n"
+            "• _\"Müşteri listesini getir\"_ veya _\"Yeni müşteri ekle: ...\"_\n"
             "• _\"145 numaralı toptan 2.5 metre numune kesildi\"_\n"
             "• Boyahane fişi fotoğrafı göndererek stoğa giriş yapabilirsiniz."
         )
@@ -940,10 +1169,44 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         baslik_prefix = f"🗣️ _\"{transkript}\"_\n\n" if (sesli_mi and transkript) else ""
         kullanici_adi = f"Telegram ({message.from_user.first_name or 'Bot'})"
 
+        if aksiyon == "hazir_stok_gorseli":
+            filtre = str(cozum.get("arama_filtre", "")).strip()
+            img_bytes, bilgi = _hazir_stok_gorseli_uret(kalite_filtre=filtre)
+            if img_bytes:
+                bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
+                bot.send_photo(message.chat.id, photo=("Hazir_Stok_Listesi.png", img_bytes))
+            else:
+                bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
+            return
+
         if aksiyon == "musteri_listesi":
             filtre = str(cozum.get("arama_filtre", "")).strip()
             liste_metni = _gercek_musteri_listesi_getir(arama=filtre)
             _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + liste_metni)
+            return
+
+        if aksiyon == "musteri_ekle":
+            sonuc = _musteri_ekle_bot(
+                str(cozum.get("firma", "")),
+                str(cozum.get("telefon", "")),
+                str(cozum.get("eposta", "")),
+                str(cozum.get("adres", "")),
+            )
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            return
+
+        if aksiyon == "kartela_ekle":
+            sonuc = _kartela_ekle_bot(
+                str(cozum.get("renk_no", "")),
+                str(cozum.get("kalite_ad", "")),
+                str(cozum.get("renk_adi", "")),
+            )
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            return
+
+        if aksiyon == "sevkiyat_iptal":
+            sonuc = _sevkiyat_iptal_bot(str(cozum.get("fis_no", "")))
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
             return
 
         if aksiyon == "top_listesi":
