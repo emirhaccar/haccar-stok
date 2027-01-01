@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+from datetime import datetime
 
 from config_db import (
     ws_toplar,
@@ -37,6 +38,25 @@ _TR_SIRA_MAP = {ch: idx for idx, ch in enumerate(_TR_ALFABE)}
 def _tr_alfabetik_anahtar(metin):
     s = tr_kucuk(str(metin or "").strip())
     return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
+
+
+def _iade_fisi_mi(fis_no):
+    s = tr_kucuk(str(fis_no or "").strip())
+    return s.startswith("iade-") or s.startswith("iade_")
+
+
+def _sonraki_iade_fis_no_getir(df_sevkiyat):
+    bugun_str = datetime.now().strftime("%Y%m%d")
+    on_ek = f"IADE-{bugun_str}-"
+    max_sira = 0
+    if df_sevkiyat is not None and not df_sevkiyat.empty and "fis_no" in df_sevkiyat.columns:
+        for fn in df_sevkiyat["fis_no"].dropna().astype(str):
+            fn_temiz = fn.strip().upper()
+            if fn_temiz.startswith(on_ek):
+                kalan = fn_temiz[len(on_ek):]
+                if kalan.isdigit():
+                    max_sira = max(max_sira, int(kalan))
+    return f"{on_ek}{max_sira + 1:03d}"
 
 
 def _musteri_eposta_bul(df_musteriler, firma_adi):
@@ -95,7 +115,6 @@ def _musteri_eposta_kaydet(firma_adi, yeni_eposta, aktif_kullanici):
                 ws_musteriler.update_cell(satir_no, eposta_idx + 1, eposta_temiz)
                 return True
 
-        # Firma tabloda hiç yoksa yeni satır olarak ekle
         son_id = 0
         for r in tum_degerler[1:]:
             if r and str(r[0]).strip().isdigit():
@@ -183,6 +202,139 @@ def ceki_listesi_iptal_ve_stoga_iade(hedef_fis_no, aktif_kullanici):
     ws_sevkiyat.clear()
     ws_sevkiyat.update("A1", kalan, value_input_option="USER_ENTERED")
     return iade_say
+
+
+def iade_fisi_iptal_et(hedef_fis_no):
+    tum_svk = ws_sevkiyat.get_all_values()
+    if len(tum_svk) <= 1:
+        return 0
+    svk_baslik = tum_svk[0]
+    fis_idx = svk_baslik.index("fis_no") if "fis_no" in svk_baslik else 1
+    top_id_idx = svk_baslik.index("top_id") if "top_id" in svk_baslik else -1
+
+    silinecek, kalan = [], [svk_baslik]
+    for row in tum_svk[1:]:
+        if len(row) > fis_idx and str(row[fis_idx]).strip() == str(hedef_fis_no).strip():
+            silinecek.append(row)
+        else:
+            kalan.append(row)
+    if not silinecek:
+        return 0
+
+    silinecek_top_idler = {
+        str(r[top_id_idx]).strip()
+        for r in silinecek
+        if top_id_idx != -1 and len(r) > top_id_idx and str(r[top_id_idx]).strip()
+    }
+
+    tum_toplar = ws_toplar.get_all_values()
+    if len(tum_toplar) > 1 and silinecek_top_idler:
+        top_baslik = tum_toplar[0]
+        kalan_toplar = [top_baslik]
+        for t_r in tum_toplar[1:]:
+            tid = str(t_r[0]).strip() if t_r else ""
+            # İade sırasında yeni oluşturulmuş ve henüz tekrar sevk edilmemiş topu stoktan geri çek
+            if tid in silinecek_top_idler and len(t_r) > 2 and "iade" in tr_kucuk(str(t_r[2])) and str(t_r[6]).strip() != "Sevk Edildi":
+                continue
+            kalan_toplar.append(t_r)
+        ws_toplar.clear()
+        ws_toplar.update("A1", kalan_toplar, value_input_option="USER_ENTERED")
+
+    ws_sevkiyat.clear()
+    ws_sevkiyat.update("A1", kalan, value_input_option="USER_ENTERED")
+    return len(silinecek)
+
+
+def manuel_iade_kaydet(firma, fis_no, tarih_str, kalemler_df, aktif_kullanici):
+    sevkiyat_baslik_kontrol()
+    tum_toplar = ws_toplar.get_all_values()
+    if tum_toplar:
+        top_baslik = tum_toplar[0]
+        for k in TOPLAR_KOLONLARI:
+            if k not in top_baslik:
+                top_baslik.append(k)
+        top_satirlar = [r + [""] * (len(top_baslik) - len(r)) if len(r) < len(top_baslik) else r[:len(top_baslik)] for r in tum_toplar[1:]]
+    else:
+        top_baslik = TOPLAR_KOLONLARI.copy()
+        top_satirlar = []
+
+    idler = [int(r[0]) for r in top_satirlar if r and str(r[0]).strip().isdigit()]
+    son_top_id = max(idler) if idler else 0
+
+    tum_svk = ws_sevkiyat.get_all_values()
+    svk_baslik = tum_svk[0] if tum_svk else SEVKIYAT_KOLONLARI.copy()
+    for k in SEVKIYAT_KOLONLARI:
+        if k not in svk_baslik:
+            svk_baslik.append(k)
+    svk_idler = [int(r[0]) for r in tum_svk[1:] if r and str(r[0]).strip().isdigit()]
+    son_svk_id = max(svk_idler) if svk_idler else 0
+
+    raf_idx = top_baslik.index("raf_no") if "raf_no" in top_baslik else -1
+    konum_idx = top_baslik.index("konum_notu") if "konum_notu" in top_baslik else -1
+
+    yeni_top_satirlari = []
+    yeni_svk_satirlari = []
+    zaman_damgasi = simdi_damga()
+    bugun_barkod_prefix = datetime.now().strftime("%y%m%d")
+
+    for _, row in kalemler_df.iterrows():
+        renk_no = str(row.get("Renk No", "")).strip()
+        mt_val = sayi_temizle(row.get("Metre (mt)", 0))
+        kg_val = sayi_temizle(row.get("Kilo (kg)", 0))
+        havuz_durum = str(row.get("Durum", "Depoda")).strip() or "Depoda"
+        raf_val = str(row.get("Raf No", "")).strip()
+        not_val = str(row.get("İade Notu", "")).strip()
+
+        if not renk_no or mt_val <= 0:
+            continue
+
+        son_top_id += 1
+        yeni_barkod = f"IAD{bugun_barkod_prefix}{son_top_id:04d}"
+        konum_metni = f"Müşteri İade ({firma})" + (f" - {not_val}" if not_val else "")
+
+        t_satir = [""] * len(top_baslik)
+        t_satir[0] = str(son_top_id)
+        t_satir[1] = renk_no
+        t_satir[2] = f"İade ({fis_no.strip()})"
+        t_satir[3] = yeni_barkod
+        t_satir[4] = tr_sayi_yaz(mt_val)
+        t_satir[5] = tr_sayi_yaz(kg_val)
+        t_satir[6] = havuz_durum
+        t_satir[7] = ""
+        t_satir[8] = aktif_kullanici
+        t_satir[9] = zaman_damgasi
+        if raf_idx != -1:
+            t_satir[raf_idx] = raf_val
+        if konum_idx != -1:
+            t_satir[konum_idx] = konum_metni
+        yeni_top_satirlari.append(t_satir)
+
+        son_svk_id += 1
+        s_satir = [
+            str(son_svk_id),
+            fis_no.strip(),
+            tarih_str.strip(),
+            firma.strip(),
+            renk_no,
+            tr_sayi_yaz(-abs(mt_val)),
+            tr_sayi_yaz(-abs(kg_val)),
+            str(son_top_id),
+            f"{aktif_kullanici} (İade)",
+            zaman_damgasi,
+        ]
+        s_satir = s_satir[:len(svk_baslik)] + [""] * max(0, len(svk_baslik) - len(s_satir))
+        yeni_svk_satirlari.append(s_satir)
+
+    if not yeni_top_satirlari:
+        return 0
+
+    if not tum_toplar:
+        ws_toplar.update("A1", [top_baslik] + yeni_top_satirlari, value_input_option="USER_ENTERED")
+    else:
+        ws_toplar.append_rows(yeni_top_satirlari, value_input_option="USER_ENTERED")
+
+    ws_sevkiyat.append_rows(yeni_svk_satirlari, value_input_option="USER_ENTERED")
+    return len(yeni_top_satirlari)
 
 
 def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, guncel_satirlar_df, eklenecek_yeni_top_idler, aktif_kullanici):
@@ -274,46 +426,53 @@ def ceki_listesi_guncelle(eski_fis_no, yeni_fis_no, yeni_firma, yeni_tarih, gunc
     return iade_say, eklenen_say
 
 
-def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici):
-    st.subheader("📄 Müşteri Çeki Listeleri")
-
-    if "mail_sonucu" in st.session_state:
-        durum_tip, durum_metin = st.session_state["mail_sonucu"]
-        if durum_tip == "success":
-            st.success(durum_metin)
-        else:
-            st.error(durum_metin)
-        del st.session_state["mail_sonucu"]
-
-    if df_sevkiyat.empty:
-        st.info("Henüz kesilmiş sevkiyat fişi yok.")
-        return
-
+def _veriyi_hazirla(df_kartela, df_toplar, df_sevkiyat):
     svk_tam = df_sevkiyat.copy()
-    svk_tam["renk_no"] = svk_tam["renk_no"].astype(str)
+    svk_tam["fis_no_str"] = svk_tam["fis_no"].fillna("").astype(str).str.strip()
+    svk_tam["renk_no"] = svk_tam["renk_no"].astype(str).str.strip()
     svk_tam["metre_num"] = svk_tam["metre"].apply(sayi_temizle)
     svk_tam["kg_num"] = svk_tam["kg"].apply(sayi_temizle)
+    svk_tam["iade_mi"] = svk_tam["fis_no_str"].apply(_iade_fisi_mi) | (svk_tam["metre_num"] < 0)
     svk_tam["sevk_eden"] = svk_tam["sevk_eden"].fillna("").astype(str) if "sevk_eden" in svk_tam.columns else ""
     zaman_kolonu = "tarih_saat" if "tarih_saat" in svk_tam.columns else ("islem_zamani" if "islem_zamani" in svk_tam.columns else "")
     svk_tam["islem_zamani"] = svk_tam[zaman_kolonu].fillna("").astype(str) if zaman_kolonu else ""
     svk_tam["top_id_str"] = svk_tam["top_id"].fillna("").astype(str).str.strip() if "top_id" in svk_tam.columns else ""
 
     top_barkod_map = {}
-    if not df_toplar.empty and "id" in df_toplar.columns and "barkod" in df_toplar.columns:
+    top_durum_map = {}
+    top_raf_map = {}
+    top_guncel_mt_map = {}
+    if df_toplar is not None and not df_toplar.empty and "id" in df_toplar.columns:
         for _, tr in df_toplar.iterrows():
             tid_k = metin_hucre_temizle(tr.get("id", ""))
             if tid_k:
                 top_barkod_map[tid_k] = barkod_temizle(tr.get("barkod", ""))
-    svk_tam["barkod_str"] = svk_tam["top_id_str"].map(top_barkod_map).fillna("")
+                top_durum_map[tid_k] = str(tr.get("durum", "")).strip()
+                top_raf_map[tid_k] = str(tr.get("raf_no", "")).strip() if "raf_no" in df_toplar.columns else ""
+                top_guncel_mt_map[tid_k] = sayi_temizle(tr.get("metre", 0))
 
-    k_map = df_kartela.copy()
-    k_map["renk_no"] = k_map["renk_no"].astype(str)
+    svk_tam["barkod_str"] = svk_tam["top_id_str"].map(top_barkod_map).fillna("")
+    svk_tam["top_guncel_durum"] = svk_tam["top_id_str"].map(top_durum_map).fillna("Bilinmiyor")
+    svk_tam["top_guncel_raf"] = svk_tam["top_id_str"].map(top_raf_map).fillna("")
+    svk_tam["top_guncel_mt"] = svk_tam["top_id_str"].map(top_guncel_mt_map).fillna(0.0)
+
+    k_map = df_kartela.copy() if not df_kartela.empty else pd.DataFrame(columns=["renk_no", "kalite_ad", "renk_adi"])
+    k_map["renk_no"] = k_map["renk_no"].astype(str).str.strip()
     svk_tam = svk_tam.merge(k_map[["renk_no", "kalite_ad", "renk_adi"]], on="renk_no", how="left")
     svk_tam["kalite_ad"] = svk_tam["kalite_ad"].fillna("-")
     svk_tam["renk_adi"] = svk_tam["renk_adi"].fillna("")
+    return svk_tam, k_map
+
+
+def _render_normal_ceki_listeleri(svk_normal, k_map, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici):
+    st.subheader("📄 Müşteri Çeki Listeleri")
+
+    if svk_normal.empty:
+        st.info("Henüz kesilmiş sevkiyat fişi yok.")
+        return
 
     ozet_liste = []
-    for fis_no_grp, grp in svk_tam.groupby("fis_no", sort=False):
+    for fis_no_grp, grp in svk_normal.groupby("fis_no_str", sort=False):
         tarih_str = str(grp["tarih"].iloc[0])
         tarih_dt = pd.to_datetime(tarih_str, format="%d.%m.%Y", errors="coerce")
         yapanlar = sorted({x.strip() for x in grp["sevk_eden"].tolist() if x.strip()}, key=_tr_alfabetik_anahtar)
@@ -443,7 +602,7 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
                 del st.session_state["iptal_onay_fis"]
                 st.rerun()
 
-    detay = svk_tam[svk_tam["fis_no"] == sec_fis_no].copy()
+    detay = svk_normal[svk_normal["fis_no_str"] == sec_fis_no].copy()
 
     if st.session_state.get("duzenleme_modu_fis") == sec_fis_no:
         with st.container(border=True):
@@ -647,3 +806,463 @@ def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif
         if musteri_eposta_secili:
             bilgi_parcalari.append(f"📧 E-posta: **{musteri_eposta_secili}**")
         st.caption("  |  ".join(bilgi_parcalari))
+
+
+def _render_iade_listeleri(svk_iade, k_map, df_sevkiyat, df_musteriler, aktif_kullanici):
+    st.subheader("↩️ Gelen İade Listeleri")
+
+    with st.expander("➕ Yeni İade Girişi Yap (Manuel Depo Kabul)", expanded=svk_iade.empty):
+        st.caption("Telegram dışında bilgisayardan veya depodan gelen müşteri iadelerini doğrudan stoğa ve iade listesine işleyin.")
+        ic1, ic2, ic3 = st.columns([2, 1, 1])
+        with ic1:
+            iade_firma, _, iade_mus_detay = musteri_secici_bileseni(
+                df_musteriler,
+                df_sevkiyat,
+                "manuel_iade_mus",
+                "İade Gönderen Müşteri / Firma *",
+            )
+        with ic2:
+            iade_fis_no = st.text_input(
+                "İade Fiş No",
+                value=_sonraki_iade_fis_no_getir(df_sevkiyat),
+                key="manuel_iade_fis_no",
+            )
+        with ic3:
+            iade_tarih = st.text_input(
+                "İade Tarihi",
+                value=datetime.now().strftime("%d.%m.%Y"),
+                key="manuel_iade_tarih",
+            )
+
+        renk_secenek_map = {}
+        if not k_map.empty:
+            for _, kr in k_map.iterrows():
+                r_no = str(kr["renk_no"]).strip()
+                k_ad = str(kr["kalite_ad"]).strip()
+                r_ad = str(kr["renk_adi"]).strip()
+                etiket = f"{r_no} | {k_ad}" + (f" ({r_ad})" if r_ad else "")
+                renk_secenek_map[etiket] = r_no
+
+        secenek_listesi = sorted(renk_secenek_map.keys(), key=_tr_alfabetik_anahtar)
+
+        baslangic_satir = pd.DataFrame([
+            {
+                "Kartela / Renk": secenek_listesi[0] if secenek_listesi else "",
+                "Metre (mt)": 0.0,
+                "Kilo (kg)": 0.0,
+                "Durum": "Depoda",
+                "Raf No": "",
+                "İade Notu": "",
+            }
+        ])
+
+        girilen_iade_df = st.data_editor(
+            baslangic_satir,
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Kartela / Renk": st.column_config.SelectboxColumn(
+                    "Kartela / Renk *",
+                    options=secenek_listesi if secenek_listesi else None,
+                    width="large",
+                ),
+                "Metre (mt)": st.column_config.NumberColumn("Metre (mt) *", min_value=0.0, step=0.5, format="%.2f", width="small"),
+                "Kilo (kg)": st.column_config.NumberColumn("Kilo (kg)", min_value=0.0, step=0.5, format="%.2f", width="small"),
+                "Durum": st.column_config.SelectboxColumn("Havuz *", options=["Depoda", "Hatalı"], default="Depoda", width="small"),
+                "Raf No": st.column_config.TextColumn("Raf No", width="small"),
+                "İade Notu": st.column_config.TextColumn("İade Nedeni / Not", width="medium"),
+            },
+            key="manuel_iade_editor",
+        )
+
+        if st.button("✅ İadeyi Stoğa Al ve Fiş Oluştur", type="primary", use_container_width=True, key="btn_manuel_iade_kaydet"):
+            if not iade_firma or not iade_fis_no.strip():
+                st.error("Müşteri seçimi ve İade Fiş No zorunludur.")
+            else:
+                hazir_kalemler = []
+                for _, gr in girilen_iade_df.iterrows():
+                    sec_etiket = str(gr.get("Kartela / Renk", "")).strip()
+                    r_kodu = renk_secenek_map.get(sec_etiket, sec_etiket.split("|")[0].strip())
+                    mt_v = sayi_temizle(gr.get("Metre (mt)", 0))
+                    if r_kodu and mt_v > 0:
+                        hazir_kalemler.append({
+                            "Renk No": r_kodu,
+                            "Metre (mt)": mt_v,
+                            "Kilo (kg)": sayi_temizle(gr.get("Kilo (kg)", 0)),
+                            "Durum": str(gr.get("Durum", "Depoda")).strip() or "Depoda",
+                            "Raf No": str(gr.get("Raf No", "")).strip(),
+                            "İade Notu": str(gr.get("İade Notu", "")).strip(),
+                        })
+                if not hazir_kalemler:
+                    st.error("En az 1 geçerli renk ve 0'dan büyük metre girmelisiniz.")
+                else:
+                    with st.spinner("İade topları stoğa işleniyor..."):
+                        yeni_musteri_sisteme_kaydet(df_musteriler, iade_firma, iade_mus_detay, aktif_kullanici)
+                        kayit_say = manuel_iade_kaydet(
+                            iade_firma,
+                            iade_fis_no.strip(),
+                            iade_tarih.strip(),
+                            pd.DataFrame(hazir_kalemler),
+                            aktif_kullanici,
+                        )
+                    onbellegi_temizle()
+                    st.session_state["basari_mesaji"] = f"↩️ **{iade_fis_no.strip()}** ({iade_firma}) iade fişi kaydedildi ve **{kayit_say} top** stoğa eklendi!"
+                    st.rerun()
+
+    if svk_iade.empty:
+        st.info("Henüz kaydedilmiş müşteri iade fişi bulunmuyor.")
+        return
+
+    iade_ozet_liste = []
+    for fis_no_grp, grp in svk_iade.groupby("fis_no_str", sort=False):
+        tarih_str = str(grp["tarih"].iloc[0])
+        tarih_dt = pd.to_datetime(tarih_str, format="%d.%m.%Y", errors="coerce")
+        yapanlar = sorted({x.strip() for x in grp["sevk_eden"].tolist() if x.strip()}, key=_tr_alfabetik_anahtar)
+        zamanlar = [x.strip() for x in grp["islem_zamani"].tolist() if x.strip()]
+
+        durum_sayim = grp["top_guncel_durum"].value_counts().to_dict()
+        durum_parca = []
+        if durum_sayim.get("Depoda", 0):
+            durum_parca.append(f"🟢 {durum_sayim['Depoda']} Depoda")
+        if durum_sayim.get("Hatalı", 0):
+            durum_parca.append(f"⚠️ {durum_sayim['Hatalı']} Hatalı")
+        if durum_sayim.get("Sevk Edildi", 0):
+            durum_parca.append(f"🚚 {durum_sayim['Sevk Edildi']} Tekrar Sevk")
+
+        iade_ozet_liste.append({
+            "Tarih": tarih_dt if pd.notna(tarih_dt) else pd.NaT,
+            "Tarih_Metin": tarih_str,
+            "İade Fiş No": str(fis_no_grp),
+            "Müşteri / Firma": str(grp["firma"].iloc[0]).strip(),
+            "Kumaşlar": ", ".join(sorted(grp["kalite_ad"].unique().tolist(), key=_tr_alfabetik_anahtar)),
+            "Renkler": ", ".join(sorted(grp["renk_no"].unique().tolist(), key=_tr_alfabetik_anahtar)),
+            "Top": len(grp),
+            "İade Metre (mt)": round(float(grp["metre_num"].abs().sum()), 2),
+            "İade Kilo (kg)": round(float(grp["kg_num"].abs().sum()), 2),
+            "Güncel Stok Durumu": " | ".join(durum_parca) if durum_parca else "-",
+            "Kaydeden": ", ".join(yapanlar) if yapanlar else "-",
+            "İşlem Zamanı": zamanlar[-1] if zamanlar else tarih_str,
+        })
+
+    iade_ozet_df = pd.DataFrame(iade_ozet_liste).iloc[::-1].reset_index(drop=True)
+
+    if1, if2 = st.columns([1.4, 1.0])
+    with if1:
+        iade_arama = st.text_input(
+            "🔍 İade Listesi Ara",
+            placeholder="Müşteri, kumaş, renk veya İade Fiş No...",
+            key="iade_arama",
+        )
+    with if2:
+        iade_musteriler = ["Tümü"] + sorted(
+            [m for m in iade_ozet_df["Müşteri / Firma"].unique().tolist() if m],
+            key=_tr_alfabetik_anahtar,
+        )
+        secili_iade_musteri = st.selectbox("Müşteri Filtrele", iade_musteriler, key="iade_musteri_filtre")
+
+    gosterilen_iadeler = iade_ozet_df.copy()
+    if secili_iade_musteri != "Tümü":
+        gosterilen_iadeler = gosterilen_iadeler[gosterilen_iadeler["Müşteri / Firma"] == secili_iade_musteri]
+
+    if iade_arama.strip():
+        q = tr_kucuk(iade_arama.strip())
+        maske = (
+            gosterilen_iadeler["Müşteri / Firma"].apply(lambda x: q in tr_kucuk(x)) |
+            gosterilen_iadeler["Kumaşlar"].apply(lambda x: q in tr_kucuk(x)) |
+            gosterilen_iadeler["Renkler"].apply(lambda x: q in tr_kucuk(x)) |
+            gosterilen_iadeler["İade Fiş No"].apply(lambda x: q in tr_kucuk(x))
+        )
+        gosterilen_iadeler = gosterilen_iadeler[maske]
+
+    gosterilen_iadeler = gosterilen_iadeler.reset_index(drop=True)
+
+    if gosterilen_iadeler.empty:
+        st.warning("Filtre ile eşleşen iade fişi bulunamadı.")
+        return
+
+    im1, im2, im3, im4 = st.columns(4)
+    im1.metric("İade Fişi", f"{len(gosterilen_iadeler)} Fiş")
+    im2.metric("Dönen Top", f"{int(gosterilen_iadeler['Top'].sum())} Top")
+    im3.metric("Toplam İade (mt)", f"{float(gosterilen_iadeler['İade Metre (mt)'].sum()):.2f} mt")
+    im4.metric("Toplam İade (kg)", f"{float(gosterilen_iadeler['İade Kilo (kg)'].sum()):.2f} kg")
+
+    st.caption("↕️ Detay görmek ve iade makbuzu PDF'i indirmek için bir satıra dokunun.")
+
+    iade_secim = st.dataframe(
+        gosterilen_iadeler[["Tarih", "İade Fiş No", "Müşteri / Firma", "Kumaşlar", "Top", "İade Metre (mt)", "Güncel Stok Durumu"]],
+        use_container_width=True,
+        hide_index=True,
+        height=440,
+        on_select="rerun",
+        selection_mode="single-row",
+        column_config={
+            "Tarih": st.column_config.DateColumn("Tarih", format="DD.MM.YYYY", width="small"),
+            "İade Fiş No": st.column_config.TextColumn("İade Fiş No", width="medium"),
+            "Müşteri / Firma": st.column_config.TextColumn("Müşteri / Firma", width="medium"),
+            "Kumaşlar": st.column_config.TextColumn("Kumaşlar", width="large"),
+            "Top": st.column_config.NumberColumn("Top", format="%d", width="small"),
+            "İade Metre (mt)": st.column_config.NumberColumn("İade (mt)", format="%.2f", width="small"),
+            "Güncel Stok Durumu": st.column_config.TextColumn("Güncel Stok Durumu", width="medium"),
+        },
+        key=f"iade_tablosu_secim_{secili_iade_musteri}",
+    )
+
+    secili_indeksler = iade_secim.selection.rows if iade_secim and iade_secim.selection else []
+    if not secili_indeksler or secili_indeksler[0] >= len(gosterilen_iadeler):
+        return
+
+    sec_satir = gosterilen_iadeler.iloc[secili_indeksler[0]]
+    sec_iade_fis = sec_satir["İade Fiş No"]
+    iade_firma_secili = sec_satir["Müşteri / Firma"]
+    iade_tarih_secili = sec_satir["Tarih_Metin"]
+    _, iade_tel_secili = musteri_tam_adres_bul(df_musteriler, iade_firma_secili)
+    iade_eposta_secili = _musteri_eposta_bul(df_musteriler, iade_firma_secili)
+
+    st.markdown("---")
+    h_c1, h_c2 = st.columns([3, 1])
+    with h_c1:
+        st.markdown(f"#### ↩️ İade Fişi: **{sec_iade_fis}** — {iade_firma_secili} ({iade_tarih_secili})")
+        st.caption(f"👤 **Kaydeden:** {sec_satir['Kaydeden']}  |  🕒 **İşlem Zamanı:** {sec_satir['İşlem Zamanı']}")
+    with h_c2:
+        if st.button("🗑️ İade Fişini Sil", use_container_width=True, key=f"btn_iade_sil_{sec_iade_fis}"):
+            st.session_state["iade_iptal_onay"] = sec_iade_fis
+
+    if st.session_state.get("iade_iptal_onay") == sec_iade_fis:
+        st.warning(f"⚠️ **{sec_iade_fis}** numaralı iade kaydını sildiğinizde bu fişle stoğa eklenen toplar geri silinecektir.")
+        ic_o1, ic_o2 = st.columns(2)
+        with ic_o1:
+            if st.button("✅ Evet, İade Kaydını Sil", type="primary", use_container_width=True, key="btn_iade_sil_onay"):
+                silinen_say = iade_fisi_iptal_et(sec_iade_fis)
+                onbellegi_temizle()
+                del st.session_state["iade_iptal_onay"]
+                st.session_state["basari_mesaji"] = f"🗑️ İade fişi **{sec_iade_fis}** ({silinen_say} kalem) silindi."
+                st.rerun()
+        with ic_o2:
+            if st.button("❌ Vazgeç", use_container_width=True, key="btn_iade_sil_vazgec"):
+                del st.session_state["iade_iptal_onay"]
+                st.rerun()
+
+    iade_detay = svk_iade[svk_iade["fis_no_str"] == sec_iade_fis].sort_values(
+        by=["kalite_ad", "renk_no"],
+        key=lambda s: s.map(_tr_alfabetik_anahtar),
+    ).reset_index(drop=True)
+
+    durum_rozet_map = {
+        "Depoda": "🟢 Depoda",
+        "Hatalı": "⚠️ Hatalı Havuz",
+        "Sevk Edildi": "🚚 Tekrar Sevk Edildi",
+    }
+
+    ekran_iade_df = pd.DataFrame({
+        "Barkod": iade_detay["barkod_str"].replace("", "-"),
+        "Kalite Adı": iade_detay["kalite_ad"],
+        "Renk No": iade_detay["renk_no"],
+        "Renk Adı": iade_detay["renk_adi"],
+        "İade Metre (mt)": iade_detay["metre_num"].abs(),
+        "İade Kilo (kg)": iade_detay["kg_num"].abs(),
+        "Güncel Durum": iade_detay["top_guncel_durum"].map(durum_rozet_map).fillna(iade_detay["top_guncel_durum"]),
+        "Raf": iade_detay["top_guncel_raf"].replace("", "-"),
+    })
+    st.dataframe(ekran_iade_df, use_container_width=True, hide_index=True)
+
+    # PDF Makbuz için pozitif metrajlı standart tablo
+    pdf_iade_df = pd.DataFrame({
+        "Barkod": iade_detay["barkod_str"].replace("", "-"),
+        "Kalite Adı": iade_detay["kalite_ad"],
+        "Renk No": iade_detay["renk_no"],
+        "Renk Adı": iade_detay["renk_adi"],
+        "Metre (mt)": iade_detay["metre_num"].abs(),
+        "Kilo (kg)": iade_detay["kg_num"].abs(),
+    })
+
+    iade_kagit = st.radio("Makbuz Sayfa Boyutu", ["A5", "A4 (Yedek)"], horizontal=True, key="iade_pdf_kagit_boyutu")
+    iade_format = "A4" if iade_kagit.startswith("A4") else "A5"
+    iade_pdf_bytes = pdf_olustur(pdf_iade_df, sec_iade_fis, f"{iade_firma_secili} (İADE TESLİM ALMA)", iade_tarih_secili, format_tipi=iade_format)
+    guvenli_f = "".join([c if c.isalnum() or c in (" ", "-", "_") else "_" for c in iade_firma_secili]).strip()
+    iade_dosya_adi = f"Iade_Makbuzu_{sec_iade_fis}_{guvenli_f}.pdf"
+
+    st.markdown("#### İade Makbuzu İşlemleri")
+    ir1, ir2, ir3 = st.columns(3)
+    with ir1:
+        pdf_direkt_ac_butonu_ciz(iade_pdf_bytes, iade_dosya_adi, f"iade_prev_{sec_iade_fis}_{iade_format}")
+    with ir2:
+        st.download_button("📥 PDF İndir", iade_pdf_bytes, iade_dosya_adi, "application/pdf", type="primary", use_container_width=True, key=f"btn_iade_indir_{sec_iade_fis}")
+    with ir3:
+        whatsapp_pdf_gonder_butonu_ciz(iade_pdf_bytes, iade_dosya_adi, iade_firma_secili, iade_tel_secili, "📲 WhatsApp", f"iade_wa_{sec_iade_fis}_{iade_format}")
+
+    if iade_eposta_secili and "@" in iade_eposta_secili:
+        if st.button(f"📧 İade Makbuzunu Müşteriye Mail At ({iade_eposta_secili})", use_container_width=True, key=f"btn_iade_mail_{sec_iade_fis}"):
+            with st.spinner("İade makbuzu gönderiliyor..."):
+                mail_ok, mail_mesaj = ceki_listesi_otomatik_mail_gonder(
+                    musteri_eposta=iade_eposta_secili,
+                    firma_adi=iade_firma_secili,
+                    fis_no=sec_iade_fis,
+                    tarih=iade_tarih_secili,
+                    top_sayisi=len(pdf_iade_df),
+                    toplam_mt=float(pdf_iade_df["Metre (mt)"].sum()),
+                    toplam_kg=float(pdf_iade_df["Kilo (kg)"].sum()),
+                    pdf_bytes=iade_pdf_bytes,
+                    dosya_adi=iade_dosya_adi,
+                    sadece_musteri=True,
+                )
+            st.session_state["mail_sonucu"] = ("success" if mail_ok else "error", f"{'✅' if mail_ok else '⚠️'} {mail_mesaj}")
+            st.rerun()
+
+
+def _render_sevk_iade_ozeti(svk_tam):
+    st.subheader("⚖️ Müşteri Sevk & İade Özeti")
+
+    df_analiz = svk_tam.copy()
+    df_analiz["tarih_dt"] = pd.to_datetime(df_analiz["tarih"], format="%d.%m.%Y", errors="coerce")
+
+    bugun = datetime.now().date()
+    bu_ay_basi = bugun.replace(day=1)
+    gecen_ay_sonu = bu_ay_basi - pd.Timedelta(days=1)
+    gecen_ay_basi = gecen_ay_sonu.replace(day=1)
+    uc_ay_once = bugun - pd.Timedelta(days=90)
+
+    fc1, fc2 = st.columns([1.2, 1.2])
+    with fc1:
+        donem_secimi = st.selectbox(
+            "Dönem Seçin",
+            ["Bu Ay", "Geçen Ay", "Son 90 Gün", "Tüm Zamanlar"],
+            index=0,
+            key="ozet_donem_sec",
+        )
+    with fc2:
+        tum_firmalar = sorted(
+            [f.strip() for f in df_analiz["firma"].dropna().astype(str).unique().tolist() if f.strip()],
+            key=_tr_alfabetik_anahtar,
+        )
+        secili_firma = st.selectbox("Müşteri Filtrele", ["Tümü"] + tum_firmalar, key="ozet_firma_sec")
+
+    if donem_secimi == "Bu Ay":
+        df_analiz = df_analiz[df_analiz["tarih_dt"].dt.date >= bu_ay_basi]
+    elif donem_secimi == "Geçen Ay":
+        df_analiz = df_analiz[(df_analiz["tarih_dt"].dt.date >= gecen_ay_basi) & (df_analiz["tarih_dt"].dt.date <= gecen_ay_sonu)]
+    elif donem_secimi == "Son 90 Gün":
+        df_analiz = df_analiz[df_analiz["tarih_dt"].dt.date >= uc_ay_once]
+
+    if secili_firma != "Tümü":
+        df_analiz = df_analiz[df_analiz["firma"].astype(str).str.strip() == secili_firma]
+
+    if df_analiz.empty:
+        st.info("Seçili dönem ve filtrede kayıt bulunmuyor.")
+        return
+
+    normal_kayit = df_analiz[~df_analiz["iade_mi"]]
+    iade_kayit = df_analiz[df_analiz["iade_mi"]]
+
+    brut_sevk_mt = float(normal_kayit["metre_num"].sum())
+    brut_sevk_top = int(len(normal_kayit))
+    toplam_iade_mt = float(iade_kayit["metre_num"].abs().sum())
+    toplam_iade_top = int(len(iade_kayit))
+    net_satis_mt = round(brut_sevk_mt - toplam_iade_mt, 2)
+    iade_orani = (toplam_iade_mt / brut_sevk_mt * 100.0) if brut_sevk_mt > 0 else 0.0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("🚚 Brüt Sevk", f"{brut_sevk_mt:,.2f} mt", f"{brut_sevk_top} Top")
+    k2.metric("↩️ Toplam İade", f"{toplam_iade_mt:,.2f} mt", f"{toplam_iade_top} Top")
+    k3.metric("⚖️ Net Kalan Satış", f"{net_satis_mt:,.2f} mt", f"{brut_sevk_top - toplam_iade_top} Net Top")
+    k4.metric("📊 İade Oranı", f"%{iade_orani:.1f}")
+
+    st.markdown("---")
+    st.markdown("#### 🏢 Müşteri Bazlı Sevk & İade Dengesi")
+
+    df_analiz["firma_temiz"] = df_analiz["firma"].fillna("Tanımsız").astype(str).str.strip()
+    musteri_satirlari = []
+    for firma_adi, grp in df_analiz.groupby("firma_temiz"):
+        g_sevk = grp[~grp["iade_mi"]]
+        g_iade = grp[grp["iade_mi"]]
+        s_mt = round(float(g_sevk["metre_num"].sum()), 2)
+        i_mt = round(float(g_iade["metre_num"].abs().sum()), 2)
+        n_mt = round(s_mt - i_mt, 2)
+        oran = round((i_mt / s_mt * 100.0), 1) if s_mt > 0 else (100.0 if i_mt > 0 else 0.0)
+        musteri_satirlari.append({
+            "Müşteri / Firma": firma_adi,
+            "Sevk Fişi": int(g_sevk["fis_no_str"].nunique()),
+            "Brüt Sevk (mt)": s_mt,
+            "İade Fişi": int(g_iade["fis_no_str"].nunique()),
+            "İade (mt)": i_mt,
+            "Net Satış (mt)": n_mt,
+            "İade %": oran,
+        })
+
+    ozet_tablo_df = pd.DataFrame(musteri_satirlari).sort_values("Net Satış (mt)", ascending=False).reset_index(drop=True)
+
+    st.dataframe(
+        ozet_tablo_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Sevk Fişi": st.column_config.NumberColumn(format="%d", width="small"),
+            "Brüt Sevk (mt)": st.column_config.NumberColumn(format="%.2f", width="small"),
+            "İade Fişi": st.column_config.NumberColumn(format="%d", width="small"),
+            "İade (mt)": st.column_config.NumberColumn(format="%.2f", width="small"),
+            "Net Satış (mt)": st.column_config.NumberColumn(format="%.2f", width="small"),
+            "İade %": st.column_config.NumberColumn(format="%.1f%%", width="small"),
+        },
+    )
+
+    st.markdown("#### 🧵 Kumaş Kalitesi Bazlı Net Satış & İade Dağılımı")
+    kalite_satirlari = []
+    for k_ad, grp in df_analiz.groupby("kalite_ad"):
+        g_sevk = grp[~grp["iade_mi"]]
+        g_iade = grp[grp["iade_mi"]]
+        s_mt = round(float(g_sevk["metre_num"].sum()), 2)
+        i_mt = round(float(g_iade["metre_num"].abs().sum()), 2)
+        kalite_satirlari.append({
+            "Kumaş Kalitesi": k_ad,
+            "Brüt Sevk (mt)": s_mt,
+            "İade (mt)": i_mt,
+            "Net Satış (mt)": round(s_mt - i_mt, 2),
+        })
+    kalite_ozet_df = pd.DataFrame(kalite_satirlari).sort_values("Net Satış (mt)", ascending=False).reset_index(drop=True)
+    st.dataframe(
+        kalite_ozet_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Brüt Sevk (mt)": st.column_config.NumberColumn(format="%.2f"),
+            "İade (mt)": st.column_config.NumberColumn(format="%.2f"),
+            "Net Satış (mt)": st.column_config.NumberColumn(format="%.2f"),
+        },
+    )
+
+
+def render_ceki_listesi(df_kartela, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici):
+    if "mail_sonucu" in st.session_state:
+        durum_tip, durum_metin = st.session_state["mail_sonucu"]
+        if durum_tip == "success":
+            st.success(durum_metin)
+        else:
+            st.error(durum_metin)
+        del st.session_state["mail_sonucu"]
+
+    alt_sekmeler = ["📋 Çeki Listeleri", "↩️ İade Listeleri", "⚖️ Sevk & İade Özeti"]
+    secilen_alt_sekme = st.radio(
+        "Çeki ve İade Görünümü",
+        alt_sekmeler,
+        horizontal=True,
+        label_visibility="collapsed",
+        key="ceki_alt_sekme_secimi",
+    )
+
+    if df_sevkiyat is None or df_sevkiyat.empty:
+        if secilen_alt_sekme == "↩️ İade Listeleri":
+            _render_iade_listeleri(pd.DataFrame(), df_kartela, pd.DataFrame(), df_musteriler, aktif_kullanici)
+        else:
+            st.info("Henüz kesilmiş sevkiyat veya iade fişi bulunmuyor.")
+        return
+
+    svk_tam, k_map = _veriyi_hazirla(df_kartela, df_toplar, df_sevkiyat)
+    svk_normal = svk_tam[~svk_tam["iade_mi"]].copy()
+    svk_iade = svk_tam[svk_tam["iade_mi"]].copy()
+
+    if secilen_alt_sekme == "📋 Çeki Listeleri":
+        _render_normal_ceki_listeleri(svk_normal, k_map, df_toplar, df_sevkiyat, df_musteriler, aktif_kullanici)
+    elif secilen_alt_sekme == "↩️ İade Listeleri":
+        _render_iade_listeleri(svk_iade, k_map, df_sevkiyat, df_musteriler, aktif_kullanici)
+    elif secilen_alt_sekme == "⚖️ Sevk & İade Özeti":
+        _render_sevk_iade_ozeti(svk_tam)
