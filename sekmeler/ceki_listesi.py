@@ -888,24 +888,13 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                 else:
                     st.caption(
                         f"📦 **{sec_iade_firma}** firmasına sevk edilen toplar ({len(mus_sevk)} adet). "
-                        f"Dönen topların **İade** kutusunu işaretleyin (işaretlenen satırlar kırmızı vurgulanır), "
-                        f"**Depo / Hatalı** hedefini ve parça döndüyse **Dönen (mt)** miktarını seçin:"
+                        f"Dönen topların **İade** kutusunu işaretleyin, **Depo / Hatalı** hedefini ve parça döndüyse **Dönen (mt)** miktarını seçin:"
                     )
 
                     editor_key = f"iade_sevk_secim_editor_{sec_iade_firma}"
-                    onceki_state = st.session_state.get(editor_key, {})
-                    duzenlenen_hucreler = onceki_state.get("edited_rows", {}) if isinstance(onceki_state, dict) else {}
-
-                    isaretli_indeksler = set()
-                    for r_idx_str, degisiklik in duzenlenen_hucreler.items():
-                        if isinstance(degisiklik, dict) and degisiklik.get("İade") is True:
-                            try:
-                                isaretli_indeksler.add(int(r_idx_str))
-                            except (ValueError, TypeError):
-                                pass
 
                     secim_tablosu_df = pd.DataFrame({
-                        "İade": [i in isaretli_indeksler for i in range(len(mus_sevk))],
+                        "İade": [False] * len(mus_sevk),
                         "Sevk Tarihi": mus_sevk["tarih"].astype(str).values,
                         "Sevk Fişi": mus_sevk["fis_no_str"].values,
                         "Barkod / Top": [
@@ -924,15 +913,8 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                         "İade Notu": [""] * len(mus_sevk),
                     })
 
-                    def _secili_satir_boya(row):
-                        if bool(row.get("İade", False)):
-                            return ["background-color: rgba(220, 38, 38, 0.22); font-weight: 600;"] * len(row)
-                        return [""] * len(row)
-
-                    stil_tablo = secim_tablosu_df.style.apply(_secili_satir_boya, axis=1)
-
                     duzenlenen_iade_secim = st.data_editor(
-                        stil_tablo,
+                        secim_tablosu_df,
                         use_container_width=True,
                         hide_index=True,
                         height=min(360, max(140, 42 + len(secim_tablosu_df) * 35)),
@@ -960,10 +942,23 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                     sec_toplam_mt = float(secili_satirlar["Dönen Mt"].apply(sayi_temizle).sum()) if sec_top_say > 0 else 0.0
                     depo_say = int((secili_satirlar["Havuz"] == "Depo").sum()) if sec_top_say > 0 else 0
                     hatali_say = int((secili_satirlar["Havuz"] == "Hatalı").sum()) if sec_top_say > 0 else 0
-                    st.caption(
-                        f"↩️ **Seçili İade:** {sec_top_say} Top (**{sec_toplam_mt:.2f} mt**)  |  "
-                        f"🟢 Depo: **{depo_say}**  •  ⚠️ Hatalı: **{hatali_say}**  →  Fiş: **{iade_fis_no.strip()}**"
-                    )
+
+                    if sec_top_say > 0:
+                        secili_etiketler = []
+                        for _, sr in secili_satirlar.iterrows():
+                            hedef_rozet = "⚠️ Hatalı" if str(sr["Havuz"]).strip() == "Hatalı" else "🟢 Depo"
+                            secili_etiketler.append(
+                                f"**{sr['Barkod / Top']}** ({sr['Kalite']} {sr['Renk']} — **{sayi_temizle(sr['Dönen Mt']):.2f} mt** → {hedef_rozet})"
+                            )
+                        st.error(
+                            f"🔴 **İade İçin İşaretlenen Toplar ({sec_top_say} Top | {sec_toplam_mt:.2f} mt):**\n\n"
+                            + " • ".join(secili_etiketler)
+                        )
+                    else:
+                        st.caption(
+                            f"↩️ **Seçili İade:** 0 Top (0.00 mt)  |  "
+                            f"🟢 Depo: **{depo_say}**  •  ⚠️ Hatalı: **{hatali_say}**  →  Fiş: **{iade_fis_no.strip()}**"
+                        )
 
                     if st.button("✅ Seçilenleri İade Al ve İade Listesi Oluştur", type="primary", use_container_width=True, key="btn_sevkten_iade_kaydet"):
                         if secili_satirlar.empty:
