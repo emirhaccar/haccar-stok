@@ -38,7 +38,11 @@ from utils import (
     metin_hucre_temizle,
 )
 from ai_ocr import fisi_yapay_zeka_ile_oku
-from pdf_service import pdf_olustur, sabit_logo_yol_getir
+from pdf_service import (
+    pdf_olustur,
+    sabit_logo_yol_getir,
+    stok_katalog_gorseli_olustur,
+)
 from email_service import ceki_listesi_otomatik_mail_gonder
 
 _BEKLEYEN_ISLEMLER = {}
@@ -168,8 +172,8 @@ def _gercek_musteri_listesi_getir(arama=""):
     return baslik + "\n".join(satirlar)
 
 
-def _hazir_stok_gorseli_uret(kalite_filtre=""):
-    """Web panelindeki Hazır Stok Görseli kartelasının birebir PNG çıktısını üretir."""
+def _hazir_stok_gorseli_uret(kalite_filtre="", haric_filtre=""):
+    """Web panelindeki Stok Yönetimi -> Hazır Stok Görseli kartelasının birebir PNG çıktısını üretir."""
     df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
 
@@ -191,11 +195,12 @@ def _hazir_stok_gorseli_uret(kalite_filtre=""):
         dep["kalite_ad"] = ""
         dep["renk_adi"] = ""
 
-    dep["kalite_ad"] = dep["kalite_ad"].fillna("Tanımsız Kalite").astype(str).str.strip()
+    dep["kalite_ad"] = dep["kalite_ad"].fillna("Diğer Kumaşlar").astype(str).str.strip()
     dep["renk_adi"] = dep["renk_adi"].fillna("").astype(str).str.strip()
 
+    # Dahil etme filtresi (varsa)
     q = _metin_normalize_tr(kalite_filtre)
-    if q and q not in ("tumu", "hepsi", "hazir", "stok", "gorsel", "gorseli"):
+    if q and q not in ("tumu", "hepsi", "hazir", "stok", "gorsel", "gorseli", "sistemdeki"):
         for k in [w for w in q.split() if w]:
             if dep.empty:
                 break
@@ -204,118 +209,45 @@ def _hazir_stok_gorseli_uret(kalite_filtre=""):
             m3 = dep["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
             dep = dep[m1 | m2 | m3]
 
-    if dep.empty:
-        return None, f"'{kalite_filtre}' filtresine uygun hazır stok bulunamadı."
+    # Hariç tutma filtresi (örn: "ipek şantuk olmasın" -> haric_filtre="ipek şantuk")
+    hq = _metin_normalize_tr(haric_filtre)
+    if hq and not dep.empty:
+        haric_parcalar = [p.strip() for p in re.split(r"[,;/]+", hq) if p.strip()]
+        for parca in haric_parcalar:
+            kelimeler = [w for w in parca.split() if w]
+            if not kelimeler:
+                continue
+            eslesme = pd.Series(True, index=dep.index)
+            for k in kelimeler:
+                m1 = dep["kalite_ad"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+                m2 = dep["renk_no"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+                m3 = dep["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
+                eslesme &= (m1 | m2 | m3)
+            dep = dep[~eslesme]
 
-    grp = (
+    if dep.empty:
+        return None, "Belirtilen filtrelere uygun hazır stok bulunamadı."
+
+    # Web panelindeki stok_yonetimi.py ile birebir aynı özet tablo yapısı
+    hazir_stok_ozet = (
         dep.groupby(["kalite_ad", "renk_no", "renk_adi"], as_index=False)
-        .agg(top_sayisi=("id", "count"), toplam_mt=("metre_num", "sum"), toplam_kg=("kg_num", "sum"))
-        .sort_values(by=["kalite_ad", "renk_no"])
+        .agg(Top=("id", "count"), Metre=("metre_num", "sum"), Kg=("kg_num", "sum"))
+        .sort_values(["kalite_ad", "Metre"], ascending=[True, False])
         .reset_index(drop=True)
     )
 
-    from PIL import Image, ImageDraw, ImageFont
+    png_bytes = stok_katalog_gorseli_olustur(hazir_stok_ozet)
+    toplam_top = int(hazir_stok_ozet["Top"].sum())
+    toplam_mt = float(hazir_stok_ozet["Metre"].sum())
 
-    def _font_bul(boyut, kalin=False):
-        adaylar = (
-            [
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-                "C:/Windows/Fonts/arialbd.ttf",
-            ]
-            if kalin
-            else [
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                "C:/Windows/Fonts/arial.ttf",
-            ]
-        )
-        for yol in adaylar:
-            try:
-                return ImageFont.truetype(yol, boyut)
-            except Exception:
-                continue
-        return ImageFont.load_default()
+    notlar = []
+    if q and q not in ("tumu", "hepsi", "hazir", "stok", "gorsel", "gorseli", "sistemdeki"):
+        notlar.append(f"Filtre: {kalite_filtre}")
+    if hq:
+        notlar.append(f"Hariç: {haric_filtre}")
+    ek_bilgi = f" [{', '.join(notlar)}]" if notlar else ""
 
-    f_baslik = _font_bul(30, kalin=True)
-    f_alt = _font_bul(18, kalin=False)
-    f_th = _font_bul(19, kalin=True)
-    f_td = _font_bul(19, kalin=False)
-    f_td_b = _font_bul(19, kalin=True)
-    f_ozet = _font_bul(21, kalin=True)
-
-    W = 1080
-    ust_h = 155
-    th_h = 48
-    satir_h = 44
-    alt_h = 95
-    H = ust_h + th_h + (len(grp) * satir_h) + alt_h
-
-    img = Image.new("RGB", (W, H), "#FFFFFF")
-    draw = ImageDraw.Draw(img)
-
-    # Üst Kurumsal Başlık Bandı
-    draw.rectangle([0, 0, W, ust_h], fill="#1E293B")
-    draw.rectangle([0, ust_h - 6, W, ust_h], fill="#991B1B")
-
-    sol_x = 40
-    logo_yol = sabit_logo_yol_getir()
-    if logo_yol:
-        try:
-            logo = Image.open(logo_yol).convert("RGBA")
-            oran = 86 / max(1, logo.height)
-            logo = logo.resize((int(logo.width * oran), 86))
-            arka = Image.new("RGBA", (logo.width + 16, logo.height + 16), (255, 255, 255, 245))
-            arka.paste(logo, (8, 8), logo)
-            img.paste(arka.convert("RGB"), (36, 26))
-            sol_x = 36 + arka.width + 24
-        except Exception:
-            pass
-
-    draw.text((sol_x, 34), "HACCAR TEKSTİL — HAZIR STOK LİSTESİ", fill="#FFFFFF", font=f_baslik)
-    alt_etiket = f"Tarih: {datetime.now().strftime('%d.%m.%Y %H:%M')}"
-    if kalite_filtre and _metin_normalize_tr(kalite_filtre) not in ("tumu", "hepsi", "hazir", "stok"):
-        alt_etiket += f"   |   Filtre: {kalite_filtre.upper()}"
-    draw.text((sol_x, 82), alt_etiket, fill="#CBD5E1", font=f_alt)
-
-    # Tablo Başlık Satırı
-    y = ust_h
-    draw.rectangle([28, y + 8, W - 28, y + th_h], fill="#991B1B")
-    kol_x = [46, 360, 500, 760, 910]
-    draw.text((kol_x[0], y + 17), "KUMAŞ KALİTESİ", fill="#FFFFFF", font=f_th)
-    draw.text((kol_x[1], y + 17), "RENK NO", fill="#FFFFFF", font=f_th)
-    draw.text((kol_x[2], y + 17), "RENK ADI", fill="#FFFFFF", font=f_th)
-    draw.text((kol_x[3], y + 17), "TOP ADEDİ", fill="#FFFFFF", font=f_th)
-    draw.text((kol_x[4], y + 17), "TOPLAM MT", fill="#FFFFFF", font=f_th)
-
-    y += th_h
-    for idx, r in grp.iterrows():
-        bg = "#F8FAFC" if idx % 2 == 0 else "#FFFFFF"
-        draw.rectangle([28, y, W - 28, y + satir_h], fill=bg)
-        draw.line([28, y + satir_h, W - 28, y + satir_h], fill="#E2E8F0", width=1)
-
-        draw.text((kol_x[0], y + 11), str(r["kalite_ad"])[:26], fill="#0F172A", font=f_td_b)
-        draw.text((kol_x[1], y + 11), str(r["renk_no"])[:14], fill="#991B1B", font=f_td_b)
-        draw.text((kol_x[2], y + 11), str(r["renk_adi"])[:22], fill="#334155", font=f_td)
-        draw.text((kol_x[3], y + 11), f"{int(r['top_sayisi'])} Top", fill="#0F172A", font=f_td_b)
-        draw.text((kol_x[4], y + 11), f"{float(r['toplam_mt']):,.2f} mt", fill="#0F172A", font=f_td_b)
-        y += satir_h
-
-    # Alt Toplam Bandı
-    draw.rectangle([28, y + 12, W - 28, y + 72], fill="#F1F5F9", outline="#CBD5E1", width=2)
-    toplam_top = int(grp["top_sayisi"].sum())
-    toplam_mt = float(grp["toplam_mt"].sum())
-    draw.text(
-        (48, y + 29),
-        f"GENEL HAZIR STOK TOPLAMI:   {toplam_top} Top   •   {toplam_mt:,.2f} mt",
-        fill="#991B1B",
-        font=f_ozet,
-    )
-
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    buf.seek(0)
-    return buf.getvalue(), f"🖼️ *Hazır Stok Görseli* ({toplam_top} Top • {toplam_mt:,.2f} mt)"
+    return png_bytes, f"🖼️ *Hazır Stok Görseli*{ek_bilgi} ({toplam_top} Top • {toplam_mt:,.2f} mt)"
 
 
 def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_aday=5):
@@ -514,7 +446,8 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
         '  "aksiyon": "yanit_ver" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "sevkiyat_hazirla" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
         '  "yanit_metni": "aksiyon yanit_ver ise yalnızca veritabanındaki gerçek verilere dayalı kısa ve net Türkçe cevap",\n'
-        '  "arama_filtre": "hazir_stok_gorseli veya musteri_listesi için varsa kalite/firma filtresi (yoksa boş string)",\n'
+        '  "arama_filtre": "dahil edilecek kalite/renk/firma filtresi (yoksa boş string)",\n'
+        '  "haric_filtre": "hariç tutulacak, listede OLMAMASI istenen kalite veya renk (örn: \'ipek şantuk olmasın\' ise \'ipek şantuk\', birden fazlaysa virgülle ayır, yoksa boş string)",\n'
         '  "firma": "sevkiyat veya musteri_ekle için firma adı",\n'
         '  "telefon": "musteri_ekle için telefon numarası (varsa)",\n'
         '  "eposta": "musteri_ekle için e-posta adresi (varsa)",\n'
@@ -532,7 +465,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "fis_no": ""\n'
         "}\n\n"
         "AKSİYON SEÇİMİ:\n"
-        "- Kullanıcı 'hazır stok görseli', 'stok görselini at', 'kartela görselini gönder' derse -> aksiyon='hazir_stok_gorseli' seç (varsa kalite filtresini 'arama_filtre' içine yaz, yoksa boş bırak).\n"
+        "- Kullanıcı 'hazır stok görseli', 'sistemdeki hazır stok görseli', 'stok görselini at', 'kartela görselini gönder' derse -> aksiyon='hazir_stok_gorseli' seç. 'şu olmasın / hariç' dediyse 'haric_filtre' içine yaz; sadece belli bir kaliteyi istediyse 'arama_filtre' içine yaz.\n"
         "- Kullanıcı müşteri/cari listesini görmek istiyorsa -> aksiyon='musteri_listesi' seç.\n"
         "- Kullanıcı sadece toplam cari/müşteri sayısını soruyorsa -> aksiyon='yanit_ver' ve 'yanit_metni': 'Sistemde toplam " + str(baglam['musteri_sayisi']) + " kayıtlı cari müşteri bulunmaktadır.' yaz.\n"
         "- Kullanıcı topların teker teker listesini istiyorsa -> aksiyon='top_listesi' seç.\n"
@@ -1145,7 +1078,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         yardim = (
             "🧵 *Haccar Tekstil Tam Yetkili ERP Asistanı*\n\n"
             "Yazılı veya sesli olarak doğrudan talimat verebilirsiniz:\n"
-            "• _\"Hazır stok görselini gönder\"_\n"
+            "• _\"Hazır stok görselini gönder\"_ veya _\"İpek şantuk hariç hazır stok görselini at\"_\n"
             "• _\"Bugün gelen turlu krepler Emir Haccar'a sevk olacak\"_\n"
             "• _\"Siyah Abraham Saten toplarını teker teker listele\"_\n"
             "• _\"Müşteri listesini getir\"_ veya _\"Yeni müşteri ekle: ...\"_\n"
@@ -1171,10 +1104,12 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
         if aksiyon == "hazir_stok_gorseli":
             filtre = str(cozum.get("arama_filtre", "")).strip()
-            img_bytes, bilgi = _hazir_stok_gorseli_uret(kalite_filtre=filtre)
+            haric = str(cozum.get("haric_filtre", "")).strip()
+            img_bytes, bilgi = _hazir_stok_gorseli_uret(kalite_filtre=filtre, haric_filtre=haric)
             if img_bytes:
+                tarih_dosya = datetime.now().strftime("%Y%m%d")
                 bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
-                bot.send_photo(message.chat.id, photo=("Hazir_Stok_Listesi.png", img_bytes))
+                bot.send_photo(message.chat.id, photo=(f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png", img_bytes))
             else:
                 bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
             return
