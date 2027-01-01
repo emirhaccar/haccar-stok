@@ -489,7 +489,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "top_idleri": [],\n'
         '  "satilacak_metre": 0.0,\n'
         '  "yeni_metreler": [],\n'
-        '  "hedef_durum": "Depoda",\n'
+        '  "hedef_durum": "Depoda" | "Hatalı",\n'
         '  "adet": 0,\n'
         '  "ambar": "",\n'
         '  "dusulecek_metre": 0.0,\n'
@@ -502,14 +502,14 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "- Kullanıcı tek başına kayıtlı bir müşteri adı yazarsa (ör: 'Emri haccar kumaş ticareti', 'Genc umit') veya 'sevkiyat var' derse -> aksiyon='musteri_mutabakat', 'firma'=yazılan müşteri adı, 'donem_ay'='tumu'.\n"
         "- 'hazır stok görseli' -> 'hazir_stok_gorseli'.\n"
         "- Müşteri listesi -> 'musteri_listesi'. Sadece müşteri sayısı sorulursa -> 'yanit_ver'.\n"
-        "- Depodaki topların tek tek listesi -> 'top_listesi'.\n"
+        "- Depodaki veya hatalı havuzundaki topların teker teker listesi istenirse -> 'top_listesi'. Hatalı toplar istenirse 'hedef_durum'='Hatalı' yap.\n"
         "- Hatalı havuzundan satış/kesim -> 'hatali_satis'.\n"
         "- Normal depodan sevkiyat talimatı -> 'sevkiyat_hazirla'.\n"
         "- İade stoğa alma -> 'iade_stok_ekle'.\n"
         "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', eski fiş PDF -> 'fis_pdf_gonder', yeni müşteri -> 'musteri_ekle', yeni kartela -> 'kartela_ekle', sevkiyat iptali -> 'sevkiyat_iptal'."
     )
 
-    aday_modeller = ["gemini-2.5-flash", "gemini-2.5-pro"]
+    aday_modeller = ["gemini-3.8-flash", "gemini-3.8-pro"]
     ham_cevap = ""
     son_hata = None
     client = genai.Client(api_key=api_key)
@@ -920,16 +920,17 @@ def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hede
     )
 
 
-def _teker_teker_top_listesi_getir(renk_no="", renk_veya_kalite="", top_idleri=None):
+def _teker_teker_top_listesi_getir(renk_no="", renk_veya_kalite="", top_idleri=None, durum_filtre="Depoda"):
     df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar")
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela")
 
     if df_toplar.empty:
         return "Depoda kayıtlı top bulunmuyor."
 
-    dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == "Depoda"].copy()
+    hedef_durum = "Hatalı" if str(durum_filtre).strip().lower().startswith("hat") else "Depoda"
+    dep = df_toplar[df_toplar["durum"].astype(str).str.strip() == hedef_durum].copy()
     if dep.empty:
-        return "Depoda hazır top bulunmuyor."
+        return f"{hedef_durum} havuzunda kayıtlı top bulunmuyor."
 
     dep["renk_no"] = dep["renk_no"].astype(str).str.strip()
     dep["metre_num"] = dep["metre"].apply(sayi_temizle)
@@ -949,6 +950,8 @@ def _teker_teker_top_listesi_getir(renk_no="", renk_veya_kalite="", top_idleri=N
     hedef_idler = [int(x) for x in (top_idleri or []) if str(x).strip().isdigit()]
     if hedef_idler:
         secilen_df = dep[dep["id_num"].isin(hedef_idler)].copy()
+    elif hedef_durum == "Hatalı" and not renk_no and not renk_veya_kalite:
+        secilen_df = dep.copy()
     else:
         hedef_r_no = str(renk_no or "").strip()
         if hedef_r_no and hedef_r_no in dep["renk_no"].values:
@@ -956,18 +959,18 @@ def _teker_teker_top_listesi_getir(renk_no="", renk_veya_kalite="", top_idleri=N
         else:
             adaylar = _akilli_kartela_adaylari_bul(renk_veya_kalite or hedef_r_no, df_krt, dep, max_aday=1)
             if not adaylar:
-                return f"'{renk_veya_kalite or hedef_r_no}' için depoda top bulunamadı."
+                return f"'{renk_veya_kalite or hedef_r_no}' için {hedef_durum} havuzunda top bulunamadı."
             secilen_df = dep[dep["renk_no"] == adaylar[0][1]].copy()
 
     if secilen_df.empty:
-        return "Eşleşen hazır top bulunamadı."
+        return f"Eşleşen {hedef_durum.lower()} top bulunamadı."
 
     secilen_df = secilen_df.sort_values("id_num", ascending=True)
     ilk = secilen_df.iloc[0]
     baslik_adi = (
         f"{ilk['kalite_ad']} — `{ilk['renk_no']}` {ilk['renk_adi']}"
         if secilen_df["renk_no"].nunique() == 1
-        else (renk_veya_kalite or "Seçili Toplar")
+        else (f"⚠️ {hedef_durum} Havuzu Top Listesi" if hedef_durum == "Hatalı" else (renk_veya_kalite or "Seçili Toplar"))
     )
     baslik = (
         f"📋 *{baslik_adi}*\n"
@@ -980,16 +983,19 @@ def _teker_teker_top_listesi_getir(renk_no="", renk_veya_kalite="", top_idleri=N
         bk = barkod_temizle(r.get("barkod", ""))
         raf = str(r.get("raf_no", "")).strip()
         giris = str(r.get("ekleme_tarihi", "")).strip()
+        not_s = str(r.get("konum_notu", "")).strip()
         ekler = []
         if secilen_df["renk_no"].nunique() > 1:
-            ekler.append(f"{r['kalite_ad']} {r['renk_no']}")
+            ekler.append(f"{r['kalite_ad']} {r['renk_no']} {r['renk_adi']}".strip())
         if float(r["kg_num"]) > 0:
             ekler.append(f"{float(r['kg_num']):.2f} kg")
         if bk:
             ekler.append(f"Brk:{bk}")
         if raf:
             ekler.append(f"Raf:{raf}")
-        if giris:
+        if not_s and hedef_durum == "Hatalı":
+            ekler.append(not_s)
+        elif giris:
             ekler.append(f"Giriş:{giris.split(' ')[0]}")
         ek_str = f" _({', '.join(ekler)})_" if ekler else ""
         satirlar.append(f"{idx}. Top `#{int(r['id_num'])}` — *{float(r['metre_num']):.2f} mt*{ek_str}")
@@ -1475,8 +1481,9 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         yardim = (
             "🧵 *Haccar Tekstil Tam Yetkili ERP Asistanı*\n\n"
             "Yazılı veya sesli olarak doğrudan talimat verebilirsiniz:\n"
-            "• _\"Bu ay Emir Haccar'a ne kadar sevk edildi, ne kadar iade alındı?\"_\n"
+            "• _\"Emir Haccar'a sevk edilen krep saten listesini getir\"_\n"
             "• _\"Hazır stok görselini gönder\"_ veya _\"İpek şantuk hariç hazır stok görselini at\"_\n"
+            "• _\"Elimizdeki hatalı top listesini çıkar\"_\n"
             "• _\"Bugün gelen turlu krepler Emir Haccar'a sevk olacak\"_\n"
             "• _\"Hatalı havuzdaki 142 numaralı toptan 25 metre kesildi, Emir Haccar'a sevk olacak\"_\n"
             "• _\"Emir Haccar'dan iade geldi: 80, 90, 70 metre Turlu Krep Ekru stoğa ekle\"_\n"
@@ -1592,7 +1599,15 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             renk_no = str(cozum.get("renk_no", "")).strip()
             renk_k = str(cozum.get("renk_veya_kalite", "")).strip()
             top_idleri = cozum.get("top_idleri") or []
-            liste_metni = _teker_teker_top_listesi_getir(renk_no=renk_no, renk_veya_kalite=renk_k, top_idleri=top_idleri)
+            durum_f = str(cozum.get("hedef_durum", "Depoda")).strip()
+            if "hatal" in _metin_normalize_tr(f"{transkript} {renk_k}"):
+                durum_f = "Hatalı"
+            liste_metni = _teker_teker_top_listesi_getir(
+                renk_no=renk_no,
+                renk_veya_kalite=renk_k,
+                top_idleri=top_idleri,
+                durum_filtre=durum_f,
+            )
             _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + liste_metni)
             return
 
