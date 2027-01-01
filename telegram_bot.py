@@ -198,7 +198,6 @@ def _hazir_stok_gorseli_uret(kalite_filtre="", haric_filtre=""):
     dep["kalite_ad"] = dep["kalite_ad"].fillna("Diğer Kumaşlar").astype(str).str.strip()
     dep["renk_adi"] = dep["renk_adi"].fillna("").astype(str).str.strip()
 
-    # Dahil etme filtresi (varsa)
     q = _metin_normalize_tr(kalite_filtre)
     if q and q not in ("tumu", "hepsi", "hazir", "stok", "gorsel", "gorseli", "sistemdeki"):
         for k in [w for w in q.split() if w]:
@@ -209,7 +208,6 @@ def _hazir_stok_gorseli_uret(kalite_filtre="", haric_filtre=""):
             m3 = dep["renk_adi"].apply(lambda x: k in _metin_normalize_tr(x)).astype(bool)
             dep = dep[m1 | m2 | m3]
 
-    # Hariç tutma filtresi (örn: "ipek şantuk olmasın" -> haric_filtre="ipek şantuk")
     hq = _metin_normalize_tr(haric_filtre)
     if hq and not dep.empty:
         haric_parcalar = [p.strip() for p in re.split(r"[,;/]+", hq) if p.strip()]
@@ -228,7 +226,6 @@ def _hazir_stok_gorseli_uret(kalite_filtre="", haric_filtre=""):
     if dep.empty:
         return None, "Belirtilen filtrelere uygun hazır stok bulunamadı."
 
-    # Web panelindeki stok_yonetimi.py ile birebir aynı özet tablo yapısı
     hazir_stok_ozet = (
         dep.groupby(["kalite_ad", "renk_no", "renk_adi"], as_index=False)
         .agg(Top=("id", "count"), Metre=("metre_num", "sum"), Kg=("kg_num", "sum"))
@@ -444,11 +441,11 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "YALNIZCA aşağıdaki JSON nesnesini döndür:\n"
         "{\n"
         '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
-        '  "aksiyon": "yanit_ver" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "sevkiyat_hazirla" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
+        '  "aksiyon": "yanit_ver" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "sevkiyat_hazirla" | "iade_stok_ekle" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
         '  "yanit_metni": "aksiyon yanit_ver ise yalnızca veritabanındaki gerçek verilere dayalı kısa ve net Türkçe cevap",\n'
         '  "arama_filtre": "dahil edilecek kalite/renk/firma filtresi (yoksa boş string)",\n'
         '  "haric_filtre": "hariç tutulacak, listede OLMAMASI istenen kalite veya renk (örn: \'ipek şantuk olmasın\' ise \'ipek şantuk\', birden fazlaysa virgülle ayır, yoksa boş string)",\n'
-        '  "firma": "sevkiyat veya musteri_ekle için firma adı",\n'
+        '  "firma": "sevkiyat, iade veya musteri_ekle için firma adı",\n'
         '  "telefon": "musteri_ekle için telefon numarası (varsa)",\n'
         '  "eposta": "musteri_ekle için e-posta adresi (varsa)",\n'
         '  "adres": "musteri_ekle için adres (varsa)",\n'
@@ -457,6 +454,8 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "renk_adi": "kartela_ekle için renk adı",\n'
         '  "renk_veya_kalite": "ilgili kumaş/renk açıklaması",\n'
         '  "top_idleri": [],\n'
+        '  "yeni_metreler": [],\n'
+        '  "hedef_durum": "Depoda" | "Hatalı",\n'
         '  "adet": 0,\n'
         '  "ambar": "",\n'
         '  "dusulecek_metre": 0.0,\n'
@@ -470,10 +469,11 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "- Kullanıcı sadece toplam cari/müşteri sayısını soruyorsa -> aksiyon='yanit_ver' ve 'yanit_metni': 'Sistemde toplam " + str(baglam['musteri_sayisi']) + " kayıtlı cari müşteri bulunmaktadır.' yaz.\n"
         "- Kullanıcı topların teker teker listesini istiyorsa -> aksiyon='top_listesi' seç.\n"
         "- Kullanıcı sevkiyat talimatı veriyorsa ('bugün gelen turlu krepler Emir Haccar'a sevk olacak', 'X firmasına 3 top gönder') -> aksiyon='sevkiyat_hazirla' seç, ilgili tarih/kaliteye uyan top ID'lerini 'top_idleri' dizisine koy.\n"
+        "- Kullanıcı müşteriden iade gelen kesilmiş/yeniden paketlenmiş topları yeni metrajlarıyla stoğa almak istiyorsa (örn: 'Emir Haccar'dan iade geldi, 80, 90, 70 metre turlu krep ekru stoğa ekle') -> aksiyon='iade_stok_ekle' seç, 'yeni_metreler' dizisine metrajları ([80.0, 90.0, 70.0]) yaz. Eğer sadece 'X firmasından iade geldi' deyip hangi kumaş/metre olduğunu söylemediyse aksiyon='yanit_ver' seç ve o firmanın son sevkiyatlarını listeleyerek kaç metre olarak hangi havuza (Sağlam/Hatalı) alınacağını sor.\n"
         "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', eski çeki listesi PDF -> 'fis_pdf_gonder', yeni müşteri kaydı -> 'musteri_ekle', yeni kartela rengi -> 'kartela_ekle', sevkiyat iptali -> 'sevkiyat_iptal'."
     )
 
-    aday_modeller = ["gemini-3.5-flash", "gemini-2.5-pro", "gemini-3.5-flash-lite"]
+    aday_modeller = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
     ham_cevap = ""
     son_hata = None
 
@@ -502,7 +502,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
             son_hata = e
             if "404" in str(e) or "NOT_FOUND" in str(e):
                 continue
-            time.sleep(0.8)
+            time.sleep(0.6)
 
     if not ham_cevap.strip():
         raise RuntimeError(f"Yapay zeka yanıt vermedi: {son_hata}")
@@ -526,6 +526,68 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
             _SOHBET_GECMISI[user_id] = gecmis[-10:]
 
     return veri, None
+
+
+def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hedef_durum="Depoda", raf_no="", kullanici_adi="Telegram"):
+    gecerli_mt = [round(float(sayi_temizle(m)), 2) for m in (metreler or []) if sayi_temizle(m) > 0]
+    if not gecerli_mt:
+        return "⚠️ İade girişi için geçerli metre listesi belirtilmedi."
+
+    df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
+    hedef_r_no = str(renk_no or "").strip()
+    k_ad, r_ad = "", ""
+
+    if hedef_r_no and not df_krt.empty:
+        esl = df_krt[df_krt["renk_no"].astype(str).str.strip() == hedef_r_no]
+        if not esl.empty:
+            k_ad = str(esl.iloc[0].get("kalite_ad", "")).strip()
+            r_ad = str(esl.iloc[0].get("renk_adi", "")).strip()
+
+    if not k_ad:
+        adaylar = _akilli_kartela_adaylari_bul(renk_veya_kalite or hedef_r_no, df_krt, max_aday=1)
+        if not adaylar:
+            return f"⚠️ Kartelada '{renk_veya_kalite or hedef_r_no}' ile eşleşen kumaş bulunamadı."
+        _, hedef_r_no, k_ad, r_ad, _, _ = adaylar[0]
+
+    durum_temiz = "Hatalı" if str(hedef_durum).strip().lower().startswith("hat") else "Depoda"
+    toplar_baslik_kontrol()
+    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
+    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
+
+    zaman = simdi_damga()
+    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+    not_metni = f"[{tarih_kisa} İade Dönüşü ({firma or 'Müşteri'}) - Yeniden Paketlendi]"
+
+    yeni_satirlar = []
+    eklenen_idler = []
+    for mt_v in gecerli_mt:
+        son_id += 1
+        eklenen_idler.append(f"#{son_id} ({mt_v:.2f}m)")
+        yeni_satirlar.append([
+            son_id,
+            hedef_r_no,
+            f"İade ({firma.strip()})" if firma.strip() else "Müşteri İadesi",
+            "-",
+            tr_sayi_yaz(mt_v),
+            tr_sayi_yaz(0.0),
+            durum_temiz,
+            "",
+            kullanici_adi,
+            zaman,
+            metin_hucre_temizle(raf_no),
+            not_metni,
+        ])
+
+    ws_toplar.append_rows(yeni_satirlar, value_input_option="USER_ENTERED")
+    toplam_mt = sum(gecerli_mt)
+    return (
+        f"✅ *İade Toplar Yeni Paket Olarak Stoğa Alındı*\n"
+        f"• *Müşteri:* {firma or '-'}\n"
+        f"• *Kartela:* `{hedef_r_no}` — *{k_ad} {r_ad}*\n"
+        f"• *Havuz:* {durum_temiz}\n"
+        f"• *Eklenen:* *{len(gecerli_mt)} Top* • *{toplam_mt:.2f} mt*\n"
+        f"• *Yeni Toplar:* {', '.join(eklenen_idler)}"
+    )
 
 
 def _teker_teker_top_listesi_getir(renk_no="", renk_veya_kalite="", top_idleri=None):
@@ -1064,7 +1126,7 @@ def _uzun_mesaj_gonder(bot, chat_id, edit_msg_id, metin, reply_markup=None):
 
 
 def _bot_dongusu_calistir(bot_token, yetkili_idler):
-    bot = telebot.TeleBot(bot_token, parse_mode="Markdown")
+    bot = telebot.TeleBot(bot_token, parse_mode="Markdown", threaded=True, num_threads=4)
 
     def yetkili_mi(message):
         uid = message.from_user.id if message.from_user else None
@@ -1080,6 +1142,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             "Yazılı veya sesli olarak doğrudan talimat verebilirsiniz:\n"
             "• _\"Hazır stok görselini gönder\"_ veya _\"İpek şantuk hariç hazır stok görselini at\"_\n"
             "• _\"Bugün gelen turlu krepler Emir Haccar'a sevk olacak\"_\n"
+            "• _\"Emir Haccar'dan iade geldi: 80, 90, 70 metre Turlu Krep Ekru stoğa ekle\"_\n"
             "• _\"Siyah Abraham Saten toplarını teker teker listele\"_\n"
             "• _\"Müşteri listesini getir\"_ veya _\"Yeni müşteri ekle: ...\"_\n"
             "• _\"145 numaralı toptan 2.5 metre numune kesildi\"_\n"
@@ -1112,6 +1175,25 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 bot.send_photo(message.chat.id, photo=(f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png", img_bytes))
             else:
                 bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
+            return
+
+        if aksiyon == "iade_stok_ekle":
+            firma = str(cozum.get("firma", "")).strip()
+            renk_no = str(cozum.get("renk_no", "")).strip()
+            renk_k = str(cozum.get("renk_veya_kalite", "")).strip() or renk_no
+            metreler = cozum.get("yeni_metreler") or []
+            hedef_durum = str(cozum.get("hedef_durum", "Depoda")).strip()
+            raf_no = str(cozum.get("raf_no", "")).strip()
+            sonuc = _iade_yeni_paket_stoga_ekle(
+                firma=firma,
+                renk_no=renk_no,
+                renk_veya_kalite=renk_k,
+                metreler=metreler,
+                hedef_durum=hedef_durum,
+                raf_no=raf_no,
+                kullanici_adi=kullanici_adi,
+            )
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
             return
 
         if aksiyon == "musteri_listesi":
