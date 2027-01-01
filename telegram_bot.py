@@ -11,6 +11,8 @@ import streamlit as st
 import gspread
 import telebot
 from telebot import types
+from google import genai
+from google.genai import types as gtypes
 
 from config_db import (
     ws_kartela,
@@ -479,15 +481,13 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', eski çeki listesi PDF -> 'fis_pdf_gonder', yeni müşteri kaydı -> 'musteri_ekle', yeni kartela rengi -> 'kartela_ekle', sevkiyat iptali -> 'sevkiyat_iptal'."
     )
 
-    aday_modeller = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+    aday_modeller = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
     ham_cevap = ""
     son_hata = None
+    client = genai.Client(api_key=api_key)
 
     for model_adi in aday_modeller:
         try:
-            from google import genai
-            from google.genai import types as gtypes
-            client = genai.Client(api_key=api_key)
             if ses_bytes is not None:
                 icerik = [prompt, gtypes.Part.from_bytes(data=ses_bytes, mime_type=mime_tipi)]
             else:
@@ -548,13 +548,11 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
     df_svk["firma_temiz"] = df_svk["firma_adi"].astype(str).str.strip()
     df_svk["tarih_temiz"] = df_svk["tarih"].astype(str).str.strip()
 
-    # Dönem filtresi (örn: "01.2027" veya "tumu")
     donem_q = str(donem_ay or "").strip().lower()
     if not donem_q:
         donem_q = datetime.now().strftime("%m.%Y")
 
     if donem_q not in ("tumu", "hepsi", "all"):
-        # tarih formatı DD.MM.YYYY -> son 7 karakter MM.YYYY
         df_svk = df_svk[df_svk["tarih_temiz"].str.endswith(donem_q)].copy()
         donem_etiket = donem_q
     else:
@@ -563,7 +561,6 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
     if df_svk.empty:
         return f"📅 *{donem_etiket}* dönemi için kayıtlı sevkiyat veya iade hareketi bulunamadı."
 
-    # Firma filtresi varsa akıllı eşleştir
     gercek_firma = ""
     if firma_sorgu and _metin_normalize_tr(firma_sorgu) not in ("tumu", "hepsi", "musteriler", "firmalar"):
         adaylar = _akilli_musteri_adaylari_bul(firma_sorgu, max_aday=1)
@@ -585,7 +582,6 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
 
     df_svk["iade_mi"] = df_svk["fis_upper"].str.startswith("IADE") | (df_svk["mt_num"] < 0)
 
-    # Tek bir müşteri sorgulandıysa detaylı mutabakat dökümü ver
     if gercek_firma:
         sevk_df = df_svk[~df_svk["iade_mi"]]
         iade_df = df_svk[df_svk["iade_mi"]]
@@ -619,7 +615,6 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
 
         return baslik + "\n".join(fis_ozet[:35])
 
-    # Tüm müşteriler için özet tablo
     satirlar = []
     genel_sevk_mt = 0.0
     genel_iade_mt = 0.0
@@ -809,7 +804,6 @@ def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hede
             return f"⚠️ Kartelada '{renk_veya_kalite or hedef_r_no}' ile eşleşen kumaş bulunamadı."
         _, hedef_r_no, k_ad, r_ad, _, _ = adaylar[0]
 
-    # Müşteri adını cari listeden standartlaştır
     gercek_firma = firma.strip()
     if gercek_firma:
         m_adaylar = _akilli_musteri_adaylari_bul(gercek_firma, max_aday=1)
