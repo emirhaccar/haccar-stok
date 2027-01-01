@@ -234,7 +234,6 @@ def iade_fisi_iptal_et(hedef_fis_no):
         for t_r in tum_toplar[1:]:
             tid = str(t_r[0]).strip() if t_r else ""
             if tid in silinecek_top_idler:
-                # İade sırasında yeni oluşturulmuş parça/yeni top ise sil; mevcut top ise tekrar Sevk Edildi yap
                 if len(t_r) > 2 and "iade" in tr_kucuk(str(t_r[2])) and str(t_r[6]).strip() != "Sevk Edildi":
                     continue
                 elif str(t_r[6]).strip() != "Sevk Edildi":
@@ -286,7 +285,8 @@ def sevk_gecmisinden_iade_kaydet(firma, fis_no, tarih_str, secilen_kalemler_df, 
         sevk_mt = sayi_temizle(row.get("Sevk Mt", 0))
         sevk_kg = sayi_temizle(row.get("Sevk Kg", 0))
         donen_mt = sayi_temizle(row.get("Dönen Mt", 0))
-        havuz_durum = str(row.get("Durum", "Depoda")).strip() or "Depoda"
+        havuz_secim = str(row.get("Durum", "Depo")).strip()
+        havuz_durum = "Hatalı" if tr_kucuk(havuz_secim) == "hatalı" else "Depoda"
         raf_val = str(row.get("Raf No", "")).strip()
         not_val = str(row.get("İade Notu", "")).strip()
 
@@ -300,7 +300,6 @@ def sevk_gecmisinden_iade_kaydet(firma, fis_no, tarih_str, secilen_kalemler_df, 
         hedef_kayit_top_id = ""
         eski_top_bulundu = False
 
-        # Eğer top daha önce bizden 'Sevk Edildi' olarak çıktıysa ve tam metraj döndüyse mevcut topu güncelle
         if eski_top_id:
             for t_r in top_satirlar:
                 if str(t_r[0]).strip() == eski_top_id and str(t_r[6]).strip() == "Sevk Edildi":
@@ -316,7 +315,6 @@ def sevk_gecmisinden_iade_kaydet(firma, fis_no, tarih_str, secilen_kalemler_df, 
                         eski_top_bulundu = True
                     break
 
-        # Parça iade ise veya eski top parça kesimle bölünmüşse yeni top kaydı aç
         if not eski_top_bulundu:
             son_top_id += 1
             yeni_barkod = f"IAD{bugun_barkod_prefix}{son_top_id:04d}"
@@ -615,14 +613,14 @@ def _render_normal_ceki_listeleri(svk_normal, k_map, df_toplar, df_sevkiyat, df_
             st.session_state.pop("duzenleme_modu_fis", None)
 
     if st.session_state.get("iptal_onay_fis") == sec_fis_no:
-        st.warning(f"⚠️ **{sec_fis_no}** numaralı çeki listesini iptal ettiğinizde içindeki toplar stoğa ('Depoda') geri eklenecektir.")
+        st.warning(f"⚠️ **{sec_fis_no}** numaralı çeki listesini iptal ettiğinizde içindeki toplar **Depo** stoğuna geri eklenecektir.")
         oc1, oc2 = st.columns(2)
         with oc1:
             if st.button("✅ Evet, İptal Et", type="primary", use_container_width=True, key="btn_iptal_onayla"):
                 iade_adedi = ceki_listesi_iptal_ve_stoga_iade(sec_fis_no, aktif_kullanici)
                 onbellegi_temizle()
                 del st.session_state["iptal_onay_fis"]
-                st.session_state["basari_mesaji"] = f"♻️ Fiş No **{sec_fis_no}** ({aktif_kullanici} tarafından) iptal edildi ve **{iade_adedi} top** stoğa geri eklendi!"
+                st.session_state["basari_mesaji"] = f"♻️ Fiş No **{sec_fis_no}** ({aktif_kullanici} tarafından) iptal edildi ve **{iade_adedi} top** Depo stoğuna geri eklendi!"
                 st.rerun()
         with oc2:
             if st.button("❌ Vazgeç", use_container_width=True, key="btn_iptal_vazgec"):
@@ -872,7 +870,6 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
             if sec_iade_firma:
                 mus_sevk = svk_normal[svk_normal["firma"].astype(str).str.strip() == sec_iade_firma].copy()
 
-                # Daha önce bu müşteriden iade alınmış top_id'leri ayıkla (henüz hala depoda/hatalı bekleyenleri gizle)
                 mus_iade = svk_iade[svk_iade["firma"].astype(str).str.strip() == sec_iade_firma] if not svk_iade.empty else pd.DataFrame()
                 iade_edilen_idler = set()
                 if not mus_iade.empty:
@@ -889,10 +886,26 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                 if mus_sevk.empty:
                     st.warning(f"**{sec_iade_firma}** firmasına ait iade edilebilir açık sevkiyat topu kalmamış.")
                 else:
-                    st.caption(f"📦 **{sec_iade_firma}** firmasına sevk edilen toplar ({len(mus_sevk)} adet). Dönen topları işaretleyin, parça döndüyse **Dönen Mt** değerini düzeltin:")
+                    st.caption(
+                        f"📦 **{sec_iade_firma}** firmasına sevk edilen toplar ({len(mus_sevk)} adet). "
+                        f"Dönen topların **İade** kutusunu işaretleyin (işaretlenen satırlar kırmızı vurgulanır), "
+                        f"**Depo / Hatalı** hedefini ve parça döndüyse **Dönen (mt)** miktarını seçin:"
+                    )
+
+                    editor_key = f"iade_sevk_secim_editor_{sec_iade_firma}"
+                    onceki_state = st.session_state.get(editor_key, {})
+                    duzenlenen_hucreler = onceki_state.get("edited_rows", {}) if isinstance(onceki_state, dict) else {}
+
+                    isaretli_indeksler = set()
+                    for r_idx_str, degisiklik in duzenlenen_hucreler.items():
+                        if isinstance(degisiklik, dict) and degisiklik.get("İade") is True:
+                            try:
+                                isaretli_indeksler.add(int(r_idx_str))
+                            except (ValueError, TypeError):
+                                pass
 
                     secim_tablosu_df = pd.DataFrame({
-                        "İade": [False] * len(mus_sevk),
+                        "İade": [i in isaretli_indeksler for i in range(len(mus_sevk))],
                         "Sevk Tarihi": mus_sevk["tarih"].astype(str).values,
                         "Sevk Fişi": mus_sevk["fis_no_str"].values,
                         "Barkod / Top": [
@@ -906,13 +919,20 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                         ],
                         "Sevk Mt": mus_sevk["metre_num"].values,
                         "Dönen Mt": mus_sevk["metre_num"].values,
-                        "Durum": ["Depoda"] * len(mus_sevk),
+                        "Havuz": ["Depo"] * len(mus_sevk),
                         "Raf No": [""] * len(mus_sevk),
                         "İade Notu": [""] * len(mus_sevk),
                     })
 
+                    def _secili_satir_boya(row):
+                        if bool(row.get("İade", False)):
+                            return ["background-color: rgba(220, 38, 38, 0.22); font-weight: 600;"] * len(row)
+                        return [""] * len(row)
+
+                    stil_tablo = secim_tablosu_df.style.apply(_secili_satir_boya, axis=1)
+
                     duzenlenen_iade_secim = st.data_editor(
-                        secim_tablosu_df,
+                        stil_tablo,
                         use_container_width=True,
                         hide_index=True,
                         height=min(360, max(140, 42 + len(secim_tablosu_df) * 35)),
@@ -926,20 +946,24 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                             "Renk": st.column_config.TextColumn("Renk", width="medium"),
                             "Sevk Mt": st.column_config.NumberColumn("Sevk (mt)", format="%.2f", width="small"),
                             "Dönen Mt": st.column_config.NumberColumn("Dönen (mt)", min_value=0.1, step=0.5, format="%.2f", width="small"),
-                            "Durum": st.column_config.SelectboxColumn("Havuz", options=["Depoda", "Hatalı"], default="Depoda", width="small"),
+                            "Havuz": st.column_config.SelectboxColumn("Depo / Hatalı *", options=["Depo", "Hatalı"], default="Depo", width="small"),
                             "Raf No": st.column_config.TextColumn("Raf", width="small"),
                             "İade Notu": st.column_config.TextColumn("Not", width="medium"),
                         },
-                        key=f"iade_sevk_secim_editor_{sec_iade_firma}",
+                        key=editor_key,
                     )
 
                     secili_maske = duzenlenen_iade_secim["İade"].fillna(False).astype(bool)
                     secili_satirlar = duzenlenen_iade_secim[secili_maske]
 
-                    if not secili_satirlar.empty:
-                        sec_top_say = len(secili_satirlar)
-                        sec_toplam_mt = float(secili_satirlar["Dönen Mt"].apply(sayi_temizle).sum())
-                        st.info(f"↩️ **Seçilen İade:** {sec_top_say} Top  |  **{sec_toplam_mt:.2f} mt** → Otomatik fiş: **{iade_fis_no.strip()}**")
+                    sec_top_say = len(secili_satirlar)
+                    sec_toplam_mt = float(secili_satirlar["Dönen Mt"].apply(sayi_temizle).sum()) if sec_top_say > 0 else 0.0
+                    depo_say = int((secili_satirlar["Havuz"] == "Depo").sum()) if sec_top_say > 0 else 0
+                    hatali_say = int((secili_satirlar["Havuz"] == "Hatalı").sum()) if sec_top_say > 0 else 0
+                    st.caption(
+                        f"↩️ **Seçili İade:** {sec_top_say} Top (**{sec_toplam_mt:.2f} mt**)  |  "
+                        f"🟢 Depo: **{depo_say}**  •  ⚠️ Hatalı: **{hatali_say}**  →  Fiş: **{iade_fis_no.strip()}**"
+                    )
 
                     if st.button("✅ Seçilenleri İade Al ve İade Listesi Oluştur", type="primary", use_container_width=True, key="btn_sevkten_iade_kaydet"):
                         if secili_satirlar.empty:
@@ -961,7 +985,7 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                                     "Sevk Mt": sevk_mt_v,
                                     "Sevk Kg": float(kaynak_row["kg_num"]),
                                     "Dönen Mt": donen_mt_v,
-                                    "Durum": str(ed_row["Durum"]).strip() or "Depoda",
+                                    "Durum": str(ed_row["Havuz"]).strip() or "Depo",
                                     "Raf No": str(ed_row["Raf No"]).strip(),
                                     "İade Notu": str(ed_row["İade Notu"]).strip(),
                                 })
@@ -974,8 +998,9 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
                                     pd.DataFrame(hazir_liste),
                                     aktif_kullanici,
                                 )
+                            st.session_state.pop(editor_key, None)
                             onbellegi_temizle()
-                            st.session_state["basari_mesaji"] = f"↩️ **{iade_fis_no.strip()}** ({sec_iade_firma}) oluşturuldu ve **{islenen} top** stoğa geri alındı!"
+                            st.session_state["basari_mesaji"] = f"↩️ **{iade_fis_no.strip()}** ({sec_iade_firma}) oluşturuldu ve **{islenen} top** stoğa aktarıldı!"
                             st.rerun()
 
     if svk_iade.empty:
@@ -992,7 +1017,7 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
         durum_sayim = grp["top_guncel_durum"].value_counts().to_dict()
         durum_parca = []
         if durum_sayim.get("Depoda", 0):
-            durum_parca.append(f"🟢 {durum_sayim['Depoda']} Depoda")
+            durum_parca.append(f"🟢 {durum_sayim['Depoda']} Depo")
         if durum_sayim.get("Hatalı", 0):
             durum_parca.append(f"⚠️ {durum_sayim['Hatalı']} Hatalı")
         if durum_sayim.get("Sevk Edildi", 0):
@@ -1117,7 +1142,7 @@ def _render_iade_listeleri(svk_normal, svk_iade, df_musteriler, aktif_kullanici)
     ).reset_index(drop=True)
 
     durum_rozet_map = {
-        "Depoda": "🟢 Depoda",
+        "Depoda": "🟢 Depo",
         "Hatalı": "⚠️ Hatalı Havuz",
         "Sevk Edildi": "🚚 Tekrar Sevk Edildi",
     }
