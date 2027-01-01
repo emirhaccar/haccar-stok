@@ -113,6 +113,12 @@ def _tum_musteri_kayitlarini_getir():
     ]
     mail_kolonu = mail_kolonlar[0] if mail_kolonlar else None
 
+    tel_kolonlar = [
+        c for c in df_mus.columns
+        if _metin_normalize_tr(c) in ("telefon", "tel", "gsm", "cep")
+    ]
+    tel_kolonu = tel_kolonlar[0] if tel_kolonlar else None
+
     sonuc = []
     gorulen = set()
     for _, r in df_mus.iterrows():
@@ -124,8 +130,42 @@ def _tum_musteri_kayitlarini_getir():
             continue
         gorulen.add(key)
         eposta = str(r.get(mail_kolonu, "")).strip() if mail_kolonu else ""
-        sonuc.append((ad, eposta))
+        tel = str(r.get(tel_kolonu, "")).strip() if tel_kolonu else ""
+        sonuc.append((ad, eposta, tel))
     return sonuc
+
+
+def _gercek_musteri_listesi_getir(arama=""):
+    """Google Sheets Müşteriler tablosundaki gerçek carileri ve kesin toplam sayıyı döndürür."""
+    musteriler = _tum_musteri_kayitlarini_getir()
+    if not musteriler:
+        return "Sistemde kayıtlı müşteri/cari bulunmuyor."
+
+    q = _metin_normalize_tr(arama)
+    filtreli = musteriler
+    if q and q not in ("tumu", "hepsi", "musteri", "musteriler", "cari", "cariler", "liste"):
+        filtreli = [m for m in musteriler if q in _metin_normalize_tr(m[0])]
+
+    if not filtreli:
+        return f"'{arama}' ile eşleşen müşteri bulunamadı. (Toplam kayıtlı cari: *{len(musteriler)}*)"
+
+    baslik = (
+        f"🏢 *KAYITLI MÜŞTERİ / CARİ LİSTESİ*\n"
+        f"Toplam Kayıtlı Cari: *{len(musteriler)} Firma*"
+        + (f" (Filtrelenen: *{len(filtreli)}*)" if len(filtreli) != len(musteriler) else "")
+        + "\n────────────────────\n"
+    )
+    satirlar = []
+    for idx, (ad, mail, tel) in enumerate(filtreli, start=1):
+        detay = []
+        if tel:
+            detay.append(tel)
+        if mail:
+            detay.append(mail)
+        ek = f" _({', '.join(detay)})_" if detay else ""
+        satirlar.append(f"{idx}. *{ad}*{ek}")
+
+    return baslik + "\n".join(satirlar)
 
 
 def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_aday=5):
@@ -196,7 +236,7 @@ def _akilli_musteri_adaylari_bul(firma_sorgu, max_aday=4):
     q_kelimeler = [w for w in qf.split() if len(w) >= 2]
     adaylar = []
 
-    for f_ad, f_mail in musteriler:
+    for f_ad, f_mail, _ in musteriler:
         fn = _metin_normalize_tr(f_ad)
         f_kelimeler = [w for w in fn.split() if len(w) >= 2]
 
@@ -218,7 +258,6 @@ def _akilli_musteri_adaylari_bul(firma_sorgu, max_aday=4):
 
 
 def _tam_sistem_baglami():
-    """Yapay zekanın programın tüm verilerini (depo topları, giriş tarihleri, hatalı havuz, sevkiyatlar, müşteriler) görmesini sağlar."""
     df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
     df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI)
@@ -290,6 +329,7 @@ def _tam_sistem_baglami():
         "hatali_detay": "\n".join(hatali_satirlar) or "Hatalı top yok",
         "son_sevkiyatlar": "\n".join(svk_satirlar) or "Sevkiyat kaydı yok",
         "kartela": ", ".join(kartela_listesi) or "Kartela boş",
+        "musteri_sayisi": len(musteri_kayitlari),
         "musteriler": ", ".join(musteriler) or "Müşteri yok",
     }
 
@@ -308,46 +348,40 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
     prompt = (
         "Sen Haccar Tekstil'in tam yetkili ERP depo, üretim ve sevkiyat yazılımı ajanısın.\n"
         f"BUGÜNÜN TARİHİ: {baglam['bugun']} (Saat: {baglam['saat']})\n\n"
-        "ÜSLUP VE DAVRANIŞ KURALLARI (KESİN):\n"
-        "- Her zaman ciddi, profesyonel, net ve kurumsal bir iş dili kullan.\n"
-        "- 'Patron', 'harika', 'süper', 'hemen baktım', 'tabii ki' gibi laubali veya sohbet ağzı ifadeleri ASLA kullanma.\n"
-        "- Gereksiz giriş-çıkış cümleleri kurma; doğrudan sonucu, rakamı veya onay kartını üret.\n"
-        "- Kullanıcı doğaçlama konuşsa bile ('bugün gelen turlu krepler Emir Haccar'a sevk olacak', 'dün giren siyahları listele', '145 nolu toptan 2 metre numune kes') aşağıdaki canlı veritabanından ilgili kayıtları ve ID'leri kendin bulup doğrudan doğru aksiyonu döndür.\n\n"
+        "KESİN KURALLAR:\n"
+        "- Her zaman ciddi, profesyonel, net ve kurumsal bir iş dili kullan. 'Patron', 'baş üstüne', 'emret', 'harika', 'süper' gibi ifadeler kullanma.\n"
+        "- ASLA VERİ UYDURMA (HALÜSİNASYON YASAK)! Aşağıdaki veritabanı listelerinde olmayan tek bir firma adı, renk kodu, top ID'si veya sayı üretme.\n"
+        "- Her zaman TEK BİR JSON NESNESİ ({...}) döndür, asla liste ([...]) döndürme.\n\n"
         f"1. DEPO STOK ÖZETİ:\n{baglam['ozet']}\n\n"
-        f"2. DEPODAKİ TÜM TOPLAR (ID, Kalite, Renk, Metre, Kg, Barkod, Raf, Giriş Tarihi):\n{baglam['depoda_detay']}\n\n"
+        f"2. DEPODAKİ TÜM TOPLAR:\n{baglam['depoda_detay']}\n\n"
         f"3. HATALI HAVUZUNDAKİ TOPLAR:\n{baglam['hatali_detay']}\n\n"
         f"4. SON SEVKİYATLAR:\n{baglam['son_sevkiyatlar']}\n\n"
         f"5. KAYITLI KARTELA RENKLERİ:\n{baglam['kartela']}\n\n"
-        f"6. KAYITLI MÜŞTERİ CARİLERİ:\n{baglam['musteriler']}\n\n"
+        f"6. KAYITLI MÜŞTERİ CARİLERİ (GERÇEK TOPLAM: {baglam['musteri_sayisi']} FİRMA):\n{baglam['musteriler']}\n\n"
         f"7. SON SOHBET GEÇMİŞİ:\n{gecmis_metni}\n\n"
-        "Görevin: Kullanıcının talimatını çözümleyip YALNIZCA aşağıdaki JSON formatında yanıt döndürmek:\n"
+        "YALNIZCA aşağıdaki JSON nesnesini döndür:\n"
         "{\n"
         '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
-        '  "aksiyon": "yanit_ver" | "top_listesi" | "sevkiyat_hazirla" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder",\n'
-        '  "yanit_metni": "aksiyon yanit_ver ise kullanıcıya verilecek doğrudan, net ve kurumsal cevap",\n'
+        '  "aksiyon": "yanit_ver" | "top_listesi" | "musteri_listesi" | "sevkiyat_hazirla" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder",\n'
+        '  "yanit_metni": "aksiyon yanit_ver ise yalnızca veritabanındaki gerçek verilere dayalı kısa ve net Türkçe cevap",\n'
+        '  "arama_filtre": "musteri_listesi için varsa firma filtresi (yoksa boş string)",\n'
         '  "firma": "sevkiyat için kayıtlı müşterilerden en yakın olanın TAM ADI",\n'
-        '  "renk_no": "ilgili kartela renk_no (ör. 5321)",\n'
+        '  "renk_no": "ilgili kartela renk_no",\n'
         '  "renk_veya_kalite": "ilgili kumaş/renk açıklaması",\n'
-        '  "top_idleri": [145, 146],\n'
+        '  "top_idleri": [],\n'
         '  "adet": 0,\n'
-        '  "ambar": "ambar adı (yoksa boş string)",\n'
+        '  "ambar": "",\n'
         '  "dusulecek_metre": 0.0,\n'
-        '  "raf_no": "yeni raf kodu (varsa)",\n'
-        '  "aciklama": "işlem açıklaması / hata nedeni / numune notu",\n'
-        '  "fis_no": "eski çeki listesi PDF istendiyse Fiş No"\n'
+        '  "raf_no": "",\n'
+        '  "aciklama": "",\n'
+        '  "fis_no": ""\n'
         "}\n\n"
-        "AKSIYON SEÇİM KURALLARI:\n"
-        "1. 'sevkiyat_hazirla': Müşteri ve sevk edilecek mal belli ise seç.\n"
-        "   - Kullanıcı 'bugün gelen turlu krepler Emir Haccar'a sevk olacak' gibi belirli topları tarif ediyorsa, DEPODAKİ TÜM TOPLAR listesinden Giris tarihi bugüne ({baglam['bugun']}) ait Turlu Krep toplarının ID'lerini 'top_idleri' dizisine koy ve 'adet' alanına toplam sayıyı yaz.\n"
-        "   - Kullanıcı spesifik top ID'leri söylediyse (ör. '142 ve 143 nolu topları gönder') 'top_idleri' dizisine o ID'leri koy.\n"
-        "   - Kullanıcı sadece adet söylediyse (ör. '3 top gönder') 'top_idleri': [] bırakıp 'adet': 3 ve 'renk_no'/'renk_veya_kalite' doldur.\n"
-        "2. 'top_listesi': Kullanıcı belirli bir kalite/rengin veya belirli tarihteki topların tek tek listesini istiyorsa seç. Eşleşen topların ID'lerini 'top_idleri' dizisine koy (veya renk_no/renk_veya_kalite doldur).\n"
-        "3. 'numune_dus': Bir toptan numune/kartela/fire metresi düşülmesi istendiyse 'top_idleri': [id], 'dusulecek_metre': miktar ve 'aciklama' doldur.\n"
-        "4. 'hatali_ayir': Bir veya birkaç topun hatalı/defolu havuzuna ayrılması istendiyse 'top_idleri' ve 'aciklama' doldur.\n"
-        "5. 'saglam_al': Hatalı havuzundaki bir topun sağlam stoğa geri alınması istendiyse 'top_idleri' doldur.\n"
-        "6. 'raf_guncelle': Topların raf/konum bilgisi değiştirilmek istendiyse 'top_idleri' ve 'raf_no' doldur.\n"
-        "7. 'fis_pdf_gonder': Geçmiş bir sevkiyatın çeki listesi PDF'i istendiyse SON SEVKİYATLAR listesinden ilgili 'fis_no'yu doldur.\n"
-        "8. 'yanit_ver': Stok toplamı, müşteri bilgisi, günlük özet gibi bilgi sorularında veritabanındaki gerçek verilerle doğrudan yanıt ver."
+        "AKSİYON SEÇİMİ:\n"
+        "- Kullanıcı müşteri/cari listesini görmek istiyorsa ('müşteri listesini getir', 'carileri listele', 'müşteriler kimler') -> aksiyon='musteri_listesi' seç.\n"
+        "- Kullanıcı sadece toplam cari/müşteri sayısını soruyorsa ('toplam kaç cari var') -> aksiyon='yanit_ver' ve 'yanit_metni': 'Sistemde toplam " + str(baglam['musteri_sayisi']) + " kayıtlı cari müşteri bulunmaktadır.' yaz.\n"
+        "- Kullanıcı topların teker teker listesini istiyorsa -> aksiyon='top_listesi' seç.\n"
+        "- Kullanıcı sevkiyat talimatı veriyorsa ('bugün gelen turlu krepler Emir Haccar'a sevk olacak', 'X firmasına 3 top gönder') -> aksiyon='sevkiyat_hazirla' seç, ilgili tarih/kaliteye uyan top ID'lerini 'top_idleri' dizisine koy.\n"
+        "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', eski çeki listesi PDF -> 'fis_pdf_gonder'."
     )
 
     aday_modeller = ["gemini-3.5-flash", "gemini-2.5-pro", "gemini-3.5-flash-lite"]
@@ -369,7 +403,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
                 contents=icerik,
                 config=gtypes.GenerateContentConfig(
                     response_mime_type="application/json",
-                    temperature=0.05,
+                    temperature=0.0,
                 ),
             )
             ham_cevap = resp.text or ""
@@ -390,6 +424,10 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         temiz = re.sub(r"\n?```$", "", temiz).strip()
 
     veri = json.loads(temiz)
+    if isinstance(veri, list):
+        veri = veri[0] if (veri and isinstance(veri[0], dict)) else {}
+    if not isinstance(veri, dict):
+        veri = {"aksiyon": "yanit_ver", "yanit_metni": str(veri)}
 
     with _ISLEM_KILIDI:
         gecmis = _SOHBET_GECMISI.setdefault(user_id, [])
@@ -684,7 +722,6 @@ def _sevkiyat_hazirla_akilli(
 
 
 def _top_guncelleme_islem_yap(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", aciklama="", kullanici_adi="Telegram"):
-    """Numune düşümü, hatalı havuza ayırma, sağlama alma ve raf güncelleme işlemlerini doğrudan Sheets'e uygular."""
     hedef_set = {str(int(x)) for x in (top_idleri or []) if str(x).strip().isdigit()}
     if not hedef_set:
         return "⚠️ İşlem yapılacak geçerli Top ID bulunamadı."
@@ -882,8 +919,8 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             "Yazılı veya sesli olarak doğrudan talimat verebilirsiniz:\n"
             "• _\"Bugün gelen turlu krepler Emir Haccar'a sevk olacak\"_\n"
             "• _\"Siyah Abraham Saten toplarını teker teker listele\"_\n"
+            "• _\"Müşteri listesini getir\"_ veya _\"Toplam kaç cari var\"_\n"
             "• _\"145 numaralı toptan 2.5 metre numune kesildi\"_\n"
-            "• _\"142 numaralı topu hatalı havuzuna ayır\"_\n"
             "• Boyahane fişi fotoğrafı göndererek stoğa giriş yapabilirsiniz."
         )
         bot.reply_to(message, yardim)
@@ -902,6 +939,12 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         aksiyon = str(cozum.get("aksiyon", "yanit_ver")).strip().lower()
         baslik_prefix = f"🗣️ _\"{transkript}\"_\n\n" if (sesli_mi and transkript) else ""
         kullanici_adi = f"Telegram ({message.from_user.first_name or 'Bot'})"
+
+        if aksiyon == "musteri_listesi":
+            filtre = str(cozum.get("arama_filtre", "")).strip()
+            liste_metni = _gercek_musteri_listesi_getir(arama=filtre)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + liste_metni)
+            return
 
         if aksiyon == "top_listesi":
             renk_no = str(cozum.get("renk_no", "")).strip()
