@@ -496,28 +496,32 @@ elif aktif_sekme == "🎨 Kartela & Renk Tanımlama":
 elif aktif_sekme == "📊 Özet, Kartela & Müşteriler":
     render_ozet_kartela_musteriler(df_kartela, df_toplar, df_musteriler, df_kullanicilar, df_katalog_giris, ADMIN_MI)
 
-# Yatay kayar sekme çubuklarını seçili sekmede kilitle ve tüm konteynerlerin sola/yukarıya hizalanmasını sağla
+# Yatay kayar sekme çubuklarını seçili sekmede kilitle; yalnızca sekme değiştiğinde tepeye al
+sekme_degisti_js = "true" if st.session_state.get("_son_cizilen_sekme") != aktif_sekme else "false"
+st.session_state["_son_cizilen_sekme"] = aktif_sekme
+
 components.html(f"""
 <!-- scroll_lock_{aktif_sekme}_{time.time()} -->
 <script>
 (function() {{
     const win = window.parent;
     const doc = win.document;
+    const sekmeDegisti = {sekme_degisti_js};
 
-    const solaVeTepeyeAl = () => {{
+    const solaAl = () => {{
         ['[data-testid="stAppViewContainer"]', '[data-testid="stMain"]', '.main', '[data-testid="stMainBlockContainer"]'].forEach(sel => {{
             const el = doc.querySelector(sel);
             if (el) {{
                 el.scrollLeft = 0;
-                el.scrollTop = 0;
+                if (sekmeDegisti) el.scrollTop = 0;
             }}
         }});
-        win.scrollTo(0, 0);
+        if (sekmeDegisti) win.scrollTo(0, 0);
     }};
 
-    solaVeTepeyeAl();
-    setTimeout(solaVeTepeyeAl, 60);
-    setTimeout(solaVeTepeyeAl, 220);
+    solaAl();
+    setTimeout(solaAl, 60);
+    setTimeout(solaAl, 220);
 
     const gruplar = doc.querySelectorAll('div[data-testid="stRadio"] div[role="radiogroup"][aria-orientation="horizontal"]');
     gruplar.forEach((grp, idx) => {{
