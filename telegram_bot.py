@@ -74,6 +74,13 @@ def _ws_to_df_bot(ws, beklenen_kolonlar):
     return df
 
 
+def _svk_firma_kolonu_bul(df_svk):
+    for aday in ["firma", "firma_adi", "musteri", "musteri_adi"]:
+        if aday in df_svk.columns:
+            return aday
+    return "firma" if "firma" in df_svk.columns else df_svk.columns[3]
+
+
 def _sahte_barkod_temizle(toplar_listesi):
     if not toplar_listesi:
         return []
@@ -137,7 +144,7 @@ def _tum_musteri_kayitlarini_getir():
             continue
         gorulen.add(key)
         eposta = str(r.get(mail_kolonu, "")).strip() if mail_kolonu else ""
-        tel = str(r.get(tel_kolonu, "")).strip() if tel_kolonu else ""
+        tel = str(r.get(tel_kolonu, "")).strip() if tel_kolonlar else ""
         sonuc.append((ad, eposta, tel))
     return sonuc
 
@@ -398,9 +405,14 @@ def _tam_sistem_baglami():
 
     svk_satirlar = []
     if not df_svk.empty:
-        for _, r in df_svk.tail(35).iloc[::-1].iterrows():
+        firma_kol = _svk_firma_kolonu_bul(df_svk)
+        for _, r in df_svk.tail(50).iloc[::-1].iterrows():
+            r_no = str(r.get("renk_no", "")).strip()
+            k_ad, r_ad = krt_map.get(r_no, ("", ""))
+            kumas_bilgi = f"{k_ad} {r_ad}".strip() or r_no
+            musteri_val = str(r.get(firma_kol, "")).strip()
             svk_satirlar.append(
-                f"Fis:{r.get('fis_no','')} | Tarih:{r.get('tarih','')} | Musteri:{r.get('firma_adi','')} | Renk:{r.get('renk_no','')} | TopID:{r.get('top_id','')} | {r.get('metre','')}mt"
+                f"Fis:{r.get('fis_no','')} | Tarih:{r.get('tarih','')} | Musteri:{musteri_val} | Kumas:{kumas_bilgi} ({r_no}) | TopID:{r.get('top_id','')} | {r.get('metre','')}mt"
             )
 
     musteriler = [f"{m[0]} ({m[1]})" if m[1] else m[0] for m in musteri_kayitlari]
@@ -470,11 +482,11 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "fis_no": ""\n'
         "}\n\n"
         "AKSİYON SEÇİMİ:\n"
-        "- Kullanıcı müşteriye ne kadar mal sevk edildiğini, ne kadar iade alındığını, aylık sevkiyat/iade mutabakatını veya net satışı soruyorsa ('bu ay Emir Haccar'a ne kadar sevk edildi ne kadar iade geldi', 'ay sonu sevkiyat iade raporu', 'Aralık ayı müşteri mutabakatı') -> aksiyon='musteri_mutabakat' seç.\n"
+        "- Kullanıcı müşteriye sevk edilen kumaş listesini, ne kadar mal sevk edildiğini, ne kadar iade alındığını veya mutabakatını soruyorsa ('Emir Haccara sevk edilen krep saten listesini getir', 'bu ay Emir Haccar'a ne kadar sevk edildi ne kadar iade geldi', 'ay sonu sevkiyat iade raporu') -> aksiyon='musteri_mutabakat' seç. Eğer belirli bir kumaş/renk adı da söylediyse 'arama_filtre' alanına yaz (ör: 'krep saten'); dönem belirtilmediyse 'donem_ay' alanını 'tumu' yap.\n"
         "- Kullanıcı 'hazır stok görseli', 'sistemdeki hazır stok görseli', 'stok görselini at', 'kartela görselini gönder' derse -> aksiyon='hazir_stok_gorseli' seç.\n"
         "- Kullanıcı müşteri/cari listesini görmek istiyorsa -> aksiyon='musteri_listesi' seç.\n"
         "- Kullanıcı sadece toplam cari/müşteri sayısını soruyorsa -> aksiyon='yanit_ver' ve 'yanit_metni': 'Sistemde toplam " + str(baglam['musteri_sayisi']) + " kayıtlı cari müşteri bulunmaktadır.' yaz.\n"
-        "- Kullanıcı topların teker teker listesini istiyorsa -> aksiyon='top_listesi' seç.\n"
+        "- Kullanıcı depodaki topların teker teker listesini istiyorsa -> aksiyon='top_listesi' seç.\n"
         "- Kullanıcı HATALI HAVUZUNDAKİ bir toptan satış veya kesim+sevkiyat yapıyorsa -> aksiyon='hatali_satis' seç, 'top_idleri' içine ilgili top ID'yi yaz; parça kesildiyse kesilen metreyi 'satilacak_metre' alanına yaz, tamamı satıldıysa 0.0 bırak.\n"
         "- Kullanıcı normal depodan sevkiyat talimatı veriyorsa -> aksiyon='sevkiyat_hazirla' seç.\n"
         "- Kullanıcı müşteriden iade gelen kesilmiş/yeniden paketlenmiş topları yeni metrajlarıyla stoğa almak istiyorsa -> aksiyon='iade_stok_ekle' seç, 'yeni_metreler' dizisine metrajları yaz. Eğer sadece 'X firmasından iade geldi' deyip hangi kumaş/metre olduğunu söylemediyse aksiyon='yanit_ver' seç ve o firmanın son sevkiyatlarını listeleyerek kaç metre olarak hangi havuza (Sağlam/Hatalı) alınacağını sor.\n"
@@ -534,7 +546,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
     return veri, None
 
 
-def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
+def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay="", kumas_filtre=""):
     """Müşteri bazlı sevk edilen, iade alınan ve net kalan mal raporunu üretir."""
     df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI)
@@ -542,15 +554,24 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
     if df_svk.empty:
         return "Sistemde sevkiyat veya iade hareketi bulunmuyor."
 
+    firma_kol = _svk_firma_kolonu_bul(df_svk)
     df_svk["mt_num"] = df_svk["metre"].apply(sayi_temizle)
     df_svk["kg_num"] = df_svk["kg"].apply(sayi_temizle)
     df_svk["fis_upper"] = df_svk["fis_no"].astype(str).str.strip().str.upper()
-    df_svk["firma_temiz"] = df_svk["firma_adi"].astype(str).str.strip()
+    df_svk["firma_temiz"] = df_svk[firma_kol].astype(str).str.strip()
     df_svk["tarih_temiz"] = df_svk["tarih"].astype(str).str.strip()
+    df_svk["renk_no_str"] = df_svk["renk_no"].astype(str).str.strip()
+
+    krt_map = {}
+    if not df_krt.empty:
+        for _, r in df_krt.iterrows():
+            krt_map[str(r["renk_no"]).strip()] = f"{r.get('kalite_ad', '')} {r.get('renk_adi', '')}".strip()
+
+    df_svk["kumas_tam"] = df_svk["renk_no_str"].map(krt_map).fillna(df_svk["renk_no_str"])
 
     donem_q = str(donem_ay or "").strip().lower()
     if not donem_q:
-        donem_q = datetime.now().strftime("%m.%Y")
+        donem_q = "tumu" if kumas_filtre else datetime.now().strftime("%m.%Y")
 
     if donem_q not in ("tumu", "hepsi", "all"):
         df_svk = df_svk[df_svk["tarih_temiz"].str.endswith(donem_q)].copy()
@@ -575,10 +596,17 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
     if df_svk.empty:
         return f"📅 *{donem_etiket}* döneminde *{gercek_firma or firma_sorgu}* için hareket bulunamadı."
 
-    krt_map = {}
-    if not df_krt.empty:
-        for _, r in df_krt.iterrows():
-            krt_map[str(r["renk_no"]).strip()] = f"{r.get('kalite_ad', '')} {r.get('renk_adi', '')}".strip()
+    kq = _metin_normalize_tr(kumas_filtre)
+    filtre_notu = ""
+    if kq and kq not in ("tumu", "hepsi", "kumas", "stok", "liste"):
+        for w in [x for x in kq.split() if x]:
+            m1 = df_svk["kumas_tam"].apply(lambda x: w in _metin_normalize_tr(x)).astype(bool)
+            m2 = df_svk["renk_no_str"].apply(lambda x: w in _metin_normalize_tr(x)).astype(bool)
+            df_svk = df_svk[m1 | m2].copy()
+        filtre_notu = f"\n• *Kumaş Filtresi:* {kumas_filtre}"
+
+    if df_svk.empty:
+        return f"📅 *{donem_etiket}* döneminde *{gercek_firma or firma_sorgu}* için '{kumas_filtre}' hareketi bulunamadı."
 
     df_svk["iade_mi"] = df_svk["fis_upper"].str.startswith("IADE") | (df_svk["mt_num"] < 0)
 
@@ -596,24 +624,23 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
         baslik = (
             f"📊 *MÜŞTERİ SEVKİYAT & İADE MUTABAKATI*\n"
             f"• *Müşteri:* {gercek_firma}\n"
-            f"• *Dönem:* {donem_etiket}\n"
+            f"• *Dönem:* {donem_etiket}{filtre_notu}\n"
             f"────────────────────\n"
             f"📤 *Sevk Edilen:* *{sevk_top} Top* • *{sevk_mt:,.2f} mt*\n"
             f"↩️ *İade Alınan:* *{iade_top} Top* • *{iade_mt:,.2f} mt*\n"
             f"⚖️ *Net Kalan Satış:* *{net_top} Top* • *{net_mt:,.2f} mt*\n"
             f"────────────────────\n"
-            f"*Fiş Hareketleri:*\n"
+            f"*Fiş & Top Hareketleri:*\n"
         )
 
         fis_ozet = []
-        for (f_no, f_tar, iade_flag), grp in df_svk.groupby(["fis_no", "tarih_temiz", "iade_mi"], sort=False):
-            r_no = str(grp.iloc[0]["renk_no"]).strip()
+        for (f_no, f_tar, iade_flag, r_no), grp in df_svk.groupby(["fis_no", "tarih_temiz", "iade_mi", "renk_no_str"], sort=False):
             k_bilgi = krt_map.get(r_no, r_no)
             mt_sum = abs(float(grp["mt_num"].sum()))
             ikon = "↩️ İADE" if iade_flag else "📤 SEVK"
-            fis_ozet.append(f"• `{f_tar}` | *{ikon}* (`{f_no}`) — {k_bilgi}: *{len(grp)} Top* ({mt_sum:,.2f} mt)")
+            fis_ozet.append(f"• `{f_tar}` | *{ikon}* (`{f_no}`) — *{k_bilgi}* (`{r_no}`): *{len(grp)} Top* ({mt_sum:,.2f} mt)")
 
-        return baslik + "\n".join(fis_ozet[:35])
+        return baslik + "\n".join(fis_ozet[:40])
 
     satirlar = []
     genel_sevk_mt = 0.0
@@ -633,7 +660,7 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay=""):
         )
 
     baslik = (
-        f"📊 *AYLIK MÜŞTERİ MUTABAKAT ÖZETİ ({donem_etiket})*\n"
+        f"📊 *AYLIK MÜŞTERİ MUTABAKAT ÖZETİ ({donem_etiket})*{filtre_notu}\n"
         f"• *Toplam Sevk:* *{genel_sevk_mt:,.2f} mt*\n"
         f"• *Toplam İade:* *{genel_iade_mt:,.2f} mt*\n"
         f"• *Net Satış:* *{(genel_sevk_mt - genel_iade_mt):,.2f} mt*\n"
@@ -1325,6 +1352,7 @@ def _gecmis_fis_pdf_getir(fis_no):
     if eslesen.empty:
         return None, None, f"`{fis_no}` numaralı sevkiyat fişi bulunamadı."
 
+    firma_kol = _svk_firma_kolonu_bul(eslesen)
     krt_map = {}
     if not df_krt.empty:
         for _, r in df_krt.iterrows():
@@ -1349,7 +1377,7 @@ def _gecmis_fis_pdf_getir(fis_no):
             "Kilo (kg)": abs(sayi_temizle(r.get("kg", 0))),
         })
 
-    firma = str(eslesen.iloc[0].get("firma_adi", "")).strip()
+    firma = str(eslesen.iloc[0].get(firma_kol, "")).strip()
     tarih = str(eslesen.iloc[0].get("tarih", "")).strip()
     ceki_df = pd.DataFrame(pdf_satirlar)
     pdf_bytes = pdf_olustur(ceki_df, fis_no, firma, tarih)
@@ -1458,7 +1486,12 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         if aksiyon == "musteri_mutabakat":
             firma = str(cozum.get("firma", "")).strip()
             donem = str(cozum.get("donem_ay", "")).strip()
-            rapor_metni = _musteri_mutabakat_raporu_getir(firma_sorgu=firma, donem_ay=donem)
+            kumas_filtre = str(cozum.get("arama_filtre") or cozum.get("renk_veya_kalite") or "").strip()
+            rapor_metni = _musteri_mutabakat_raporu_getir(
+                firma_sorgu=firma,
+                donem_ay=donem,
+                kumas_filtre=kumas_filtre,
+            )
             _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + rapor_metni)
             return
 
