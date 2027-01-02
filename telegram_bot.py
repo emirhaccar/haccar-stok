@@ -60,6 +60,14 @@ _ISLEM_KILIDI = threading.Lock()
 _HAFIZA_WS_CACHE = None
 
 
+def _tr_buyuk(metin):
+    """Türkçe karakter kurallarına uygun tam büyük harf (CAPS LOCK) dönüşümü."""
+    s = str(metin or "").strip()
+    if not s:
+        return ""
+    return s.replace("i", "İ").replace("ı", "I").upper()
+
+
 def _cache_temizle(anahtar=None):
     with _ISLEM_KILIDI:
         if anahtar:
@@ -226,13 +234,13 @@ def _sayim_oturumu_baslat(user_id, renk_no="", kalite_ad="", renk_adi="", renk_v
     toplar_baslik_kontrol()
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
 
-    hedef_r_no = str(renk_no or "").strip()
-    k_ad = str(kalite_ad or "").strip()
-    r_ad = str(renk_adi or "").strip()
+    hedef_r_no = _tr_buyuk(renk_no)
+    k_ad = _tr_buyuk(kalite_ad)
+    r_ad = _tr_buyuk(renk_adi)
     yeni_acildi = False
 
     if hedef_r_no and not df_krt.empty:
-        esl = df_krt[df_krt["renk_no"].astype(str).str.strip() == hedef_r_no]
+        esl = df_krt[df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk) == hedef_r_no]
         if not esl.empty:
             k_ad = str(esl.iloc[0].get("kalite_ad", "")).strip() or k_ad
             r_ad = str(esl.iloc[0].get("renk_adi", "")).strip() or r_ad
@@ -247,7 +255,7 @@ def _sayim_oturumu_baslat(user_id, renk_no="", kalite_ad="", renk_adi="", renk_v
             return (
                 f"⚠️ `{hedef_r_no}` kartelada kayıtlı değil.\n"
                 f"Yeni açarak sayım başlatmak için şu formatta yazın:\n"
-                f"`sayım aç: {hedef_r_no} | Kalite Adı | Renk Adı | Raf`"
+                f"`sayım aç: {hedef_r_no} | KALİTE ADI | RENK ADI | RAF`"
             )
     elif not hedef_r_no:
         adaylar = _akilli_kartela_adaylari_bul(renk_veya_kalite or f"{k_ad} {r_ad}", df_krt, max_aday=1)
@@ -255,7 +263,7 @@ def _sayim_oturumu_baslat(user_id, renk_no="", kalite_ad="", renk_adi="", renk_v
             return (
                 f"⚠️ *'{renk_veya_kalite or k_ad}'* kartelada bulunamadı.\n"
                 f"Yeni kartela açıp sayım başlatmak için:\n"
-                f"`sayım aç: RenkNo | Kalite Adı | Renk Adı | Raf`"
+                f"`sayım aç: RENKNO | KALİTE ADI | RENK ADI | RAF`"
             )
         _, hedef_r_no, k_ad, r_ad, _, _ = adaylar[0]
 
@@ -268,7 +276,7 @@ def _sayim_oturumu_baslat(user_id, renk_no="", kalite_ad="", renk_adi="", renk_v
             "renk_no": hedef_r_no,
             "kalite_ad": k_ad,
             "renk_adi": r_ad,
-            "raf_no": str(raf_no or "").strip(),
+            "raf_no": _tr_buyuk(raf_no),
             "durum": durum_temiz,
             "son_id": son_id,
             "toplam_top": 0,
@@ -280,7 +288,7 @@ def _sayim_oturumu_baslat(user_id, renk_no="", kalite_ad="", renk_adi="", renk_v
     return (
         f"🟢 *SERİ SAYIM MODU AÇILDI*{yeni_not}\n"
         f"• *Kartela:* `{hedef_r_no}` — *{k_ad} {r_ad}*\n"
-        f"• *Raf / Havuz:* `{raf_no or '-'}` • *{durum_temiz}*\n"
+        f"• *Raf / Havuz:* `{_tr_buyuk(raf_no) or '-'}` • *{durum_temiz}*\n"
         f"────────────────────\n"
         f"Şimdi sadece top metrelerini peş peşe yazın veya sesle okuyun:\n"
         f"Örn: `52.4, 48, 55.2, 60.1, 49.5`\n\n"
@@ -404,7 +412,7 @@ def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram
     toplar_baslik_kontrol()
 
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
-    mevcut_kodlar = set(df_krt["renk_no"].astype(str).str.strip().tolist()) if not df_krt.empty else set()
+    mevcut_kodlar = set(df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk).tolist()) if not df_krt.empty else set()
 
     mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
     son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
@@ -421,9 +429,9 @@ def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram
         if mt_v <= 0:
             continue
 
-        r_no = str(row.get(col_renk_no, "")).strip() if col_renk_no else ""
-        k_ad = str(row.get(col_kalite, "")).strip() if col_kalite else ""
-        r_ad = str(row.get(col_renk_ad, "")).strip() if col_renk_ad else ""
+        r_no = _tr_buyuk(row.get(col_renk_no, "")) if col_renk_no else ""
+        k_ad = _tr_buyuk(row.get(col_kalite, "")) if col_kalite else ""
+        r_ad = _tr_buyuk(row.get(col_renk_ad, "")) if col_renk_ad else ""
 
         if r_no.endswith(".0"):
             r_no = r_no[:-2]
@@ -431,7 +439,7 @@ def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram
         if not r_no and (k_ad or r_ad):
             aday = _akilli_kartela_adaylari_bul(f"{k_ad} {r_ad}", df_krt, max_aday=1)
             if aday and aday[0][0] >= 0.70:
-                r_no = aday[0][1]
+                r_no = _tr_buyuk(aday[0][1])
 
         if not r_no:
             hatali_satir += 1
@@ -441,13 +449,13 @@ def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram
             mevcut_kodlar.add(r_no)
             yeni_kartelalar.append([
                 metin_hucre_temizle(r_no),
-                metin_hucre_temizle(k_ad or "Tanımsız Kalite"),
+                metin_hucre_temizle(k_ad or "TANIMSIZ KALİTE"),
                 metin_hucre_temizle(r_ad),
                 "",
             ])
 
         kg_v = sayi_temizle(row.get(col_kg, 0)) if col_kg else 0.0
-        raf_v = str(row.get(col_raf, "")).strip() if col_raf else ""
+        raf_v = _tr_buyuk(row.get(col_raf, "")) if col_raf else ""
         durum_raw = str(row.get(col_durum, "Depoda")).strip() if col_durum else "Depoda"
         durum_v = "Hatalı" if durum_raw.lower().startswith("hat") else "Depoda"
 
@@ -1271,11 +1279,11 @@ def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hede
         return "⚠️ İade girişi için geçerli metre listesi belirtilmedi."
 
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela")
-    hedef_r_no = str(renk_no or "").strip()
+    hedef_r_no = _tr_buyuk(renk_no)
     k_ad, r_ad = "", ""
 
     if hedef_r_no and not df_krt.empty:
-        esl = df_krt[df_krt["renk_no"].astype(str).str.strip() == hedef_r_no]
+        esl = df_krt[df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk) == hedef_r_no]
         if not esl.empty:
             k_ad = str(esl.iloc[0].get("kalite_ad", "")).strip()
             r_ad = str(esl.iloc[0].get("renk_adi", "")).strip()
@@ -1325,7 +1333,7 @@ def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hede
             "",
             kullanici_adi,
             zaman,
-            metin_hucre_temizle(raf_no),
+            metin_hucre_temizle(_tr_buyuk(raf_no)),
             not_metni,
         ])
 
@@ -1703,7 +1711,7 @@ def _top_guncelleme_islem_yap(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", 
             elif aksiyon == "hatali_ayir":
                 r_tam[idx_durum] = "Hatalı"
                 if raf_no:
-                    r_tam[idx_raf] = metin_hucre_temizle(raf_no)
+                    r_tam[idx_raf] = metin_hucre_temizle(_tr_buyuk(raf_no))
                 not_ek = f"[{tarih_kisa} Hatalı Ayrıldı: {aciklama or 'Kalite kontrol'} - {kullanici_adi}]"
                 r_tam[idx_not] = f"{eski_not} | {not_ek}".strip(" |")
                 islenen_bilgi.append(f"Top `#{tid}` ({eski_mt:.2f} mt) → Hatalı Havuzu")
@@ -1711,14 +1719,15 @@ def _top_guncelleme_islem_yap(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", 
             elif aksiyon == "saglam_al":
                 r_tam[idx_durum] = "Depoda"
                 if raf_no:
-                    r_tam[idx_raf] = metin_hucre_temizle(raf_no)
+                    r_tam[idx_raf] = metin_hucre_temizle(_tr_buyuk(raf_no))
                 not_ek = f"[{tarih_kisa} Sağlam Stoğa Alındı - {kullanici_adi}]"
                 r_tam[idx_not] = f"{eski_not} | {not_ek}".strip(" |")
                 islenen_bilgi.append(f"Top `#{tid}` ({eski_mt:.2f} mt) → Depoda")
 
             elif aksiyon == "raf_guncelle":
-                r_tam[idx_raf] = metin_hucre_temizle(raf_no)
-                islenen_bilgi.append(f"Top `#{tid}` → Raf: *{raf_no}*")
+                raf_buyuk = _tr_buyuk(raf_no)
+                r_tam[idx_raf] = metin_hucre_temizle(raf_buyuk)
+                islenen_bilgi.append(f"Top `#{tid}` → Raf: *{raf_buyuk}*")
 
         guncel_satirlar.append(r_tam[:len(baslik)])
 
@@ -1747,18 +1756,21 @@ def _musteri_ekle_bot(firma, telefon="", eposta="", adres=""):
 
 
 def _kartela_ekle_bot(renk_no, kalite_ad, renk_adi=""):
-    if not renk_no.strip() or not kalite_ad.strip():
+    r_no_b = _tr_buyuk(renk_no)
+    k_ad_b = _tr_buyuk(kalite_ad)
+    r_ad_b = _tr_buyuk(renk_adi)
+    if not r_no_b or not k_ad_b:
         return "⚠️ Renk No ve Kalite Adı gereklidir."
     kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
-    if not df_krt.empty and renk_no.strip() in df_krt["renk_no"].astype(str).str.strip().values:
-        return f"ℹ️ `{renk_no.strip()}` kartela kodu sistemde zaten kayıtlı."
+    if not df_krt.empty and r_no_b in df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk).values:
+        return f"ℹ️ `{r_no_b}` kartela kodu sistemde zaten kayıtlı."
     ws_kartela.append_row(
-        [metin_hucre_temizle(renk_no.strip()), metin_hucre_temizle(kalite_ad.strip()), metin_hucre_temizle(renk_adi.strip()), ""],
+        [metin_hucre_temizle(r_no_b), metin_hucre_temizle(k_ad_b), metin_hucre_temizle(r_ad_b), ""],
         value_input_option="USER_ENTERED",
     )
     _cache_temizle("kartela")
-    return f"✅ *Kartela Rengi Eklendi:* `{renk_no.strip()}` — *{kalite_ad.strip()} {renk_adi.strip()}*"
+    return f"✅ *Kartela Rengi Eklendi:* `{r_no_b}` — *{k_ad_b} {r_ad_b}*".strip()
 
 
 def _sevkiyat_iptal_bot(fis_no):
@@ -1928,7 +1940,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         yardim = (
             "🧵 *Haccar Tekstil Akıllı ERP Depo & Sevkiyat Asistanı*\n\n"
             "*1. Seri Depo Sayımı (1.500 Top Hızlı Giriş):*\n"
-            "• `sayım aç: 5321 Süper Tafta Siyah | Raf A1` (Yeni kartela ise: `sayım aç: 5321 | Süper Tafta | Siyah | A1`)\n"
+            "• `sayım aç: 5321 SÜPER TAFTA SİYAH | RAF A1` (Yeni kartela ise: `sayım aç: 5321 | SÜPER TAFTA | SİYAH | A1`)\n"
             "• Ardından metreleri peş peşe yazın veya sesle okuyun: `52.4, 48, 55.2, 60.1`\n"
             "• Hatalı girişte `geri al` • Raf/Renk değişince `raf B2` / `renk 5322` • Bitince `sayım kapat`\n"
             "• Hazır `.xlsx` veya `.csv` sayım dosyasını doğrudan sohbete sürükleyip atabilirsiniz.\n\n"
@@ -2471,11 +2483,11 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 bot.answer_callback_query(call.id, "İşlem süresi dolmuş.")
                 return
 
-            ornek_kumas = islem.get("kumas") or "Süper Tafta"
+            ornek_kumas = _tr_buyuk(islem.get("kumas") or "SÜPER TAFTA")
             bot.send_message(
                 call.message.chat.id,
-                f"➕ *Yeni Kartela Rengi Ekle*\n"
-                f"Format: `Renk No | Kalite Adı | Renk Adı` (Örn: `5321 | {ornek_kumas} | Siyah`)",
+                f"➕ *Yeni Kartela Rengi Ekle* _(Otomatik BÜYÜK HARF kaydedilir)_\n"
+                f"Format: `Renk No | Kalite Adı | Renk Adı` (Örn: `5321 | {ornek_kumas} | SİYAH`)",
             )
             bot.answer_callback_query(call.id)
             return
@@ -2497,16 +2509,20 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                         bot.edit_message_text("⚠️ Renk No seçilmeden kayıt yapılamaz.", chat_id=call.message.chat.id, message_id=call.message.message_id)
                         return
 
+                    r_no_buyuk = _tr_buyuk(islem["renk_no"])
+                    k_ad_buyuk = _tr_buyuk(islem.get("kartela_kalite") or islem.get("kumas", ""))
+                    r_ad_buyuk = _tr_buyuk(islem.get("kartela_renk_adi", ""))
+
                     toplar_baslik_kontrol()
                     kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
                     if not islem["kartela_var"]:
                         ws_kartela.append_row(
-                            [islem["renk_no"], islem.get("kartela_kalite") or islem.get("kumas", ""), islem.get("kartela_renk_adi", ""), ""],
+                            [metin_hucre_temizle(r_no_buyuk), metin_hucre_temizle(k_ad_buyuk), metin_hucre_temizle(r_ad_buyuk), ""],
                             value_input_option="USER_ENTERED",
                         )
                     if not islem["esl_var"] and islem.get("b_kod"):
                         ws_eslestirme.append_row(
-                            [islem["boyahane"], islem["b_kod"], islem["renk_no"]],
+                            [islem["boyahane"], islem["b_kod"], r_no_buyuk],
                             value_input_option="USER_ENTERED",
                         )
 
@@ -2524,17 +2540,16 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                             son_id += 1
                             toplam_mt += mt_v
                             yeni_satirlar.append([
-                                son_id, islem["renk_no"], islem["boyahane"], islem["b_kod"],
+                                son_id, r_no_buyuk, islem["boyahane"], islem["b_kod"],
                                 tr_sayi_yaz(mt_v), tr_sayi_yaz(kg_v), "Depoda", brk_v,
                                 islem["ekleyen"], zaman, "", "",
                             ])
 
                     ws_toplar.append_rows(yeni_satirlar, value_input_option="USER_ENTERED")
                     _cache_temizle()
-                    kalite_goster = islem.get("kartela_kalite") or islem.get("kumas", "")
                     bot.edit_message_text(
                         f"✅ *Stoğa Kaydedildi*\n"
-                        f"• *Kartela:* `{islem['renk_no']}` — {kalite_goster} {islem.get('kartela_renk_adi', '')}\n"
+                        f"• *Kartela:* `{r_no_buyuk}` — {k_ad_buyuk} {r_ad_buyuk}\n"
                         f"• *Eklenen:* *{len(yeni_satirlar)} Top* • *{toplam_mt:.2f} mt*",
                         chat_id=call.message.chat.id,
                         message_id=call.message.message_id,
@@ -2785,7 +2800,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 return
 
             if norm_metin.startswith("raf "):
-                yeni_raf = metin.split(" ", 1)[1].strip()
+                yeni_raf = _tr_buyuk(metin.split(" ", 1)[1])
                 with _ISLEM_KILIDI:
                     aktif_sayim["raf_no"] = yeni_raf
                 bot.reply_to(message, f"📍 Aktif Raf güncellendi: *{yeni_raf}*")
@@ -2816,13 +2831,13 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             if len(parcalar) < 2 or not parcalar[0] or not parcalar[1]:
                 bot.reply_to(
                     message,
-                    "⚠️ Format: `Renk No | Kalite Adı | Renk Adı`\nÖrn: `5321 | Süper Tafta | Siyah`",
+                    "⚠️ Format: `Renk No | Kalite Adı | Renk Adı`\nÖrn: `5321 | SÜPER TAFTA | SİYAH`",
                 )
                 return
 
-            yeni_r_no = parcalar[0]
-            yeni_k_ad = parcalar[1]
-            yeni_r_ad = parcalar[2] if len(parcalar) >= 3 else ""
+            yeni_r_no = _tr_buyuk(parcalar[0])
+            yeni_k_ad = _tr_buyuk(parcalar[1])
+            yeni_r_ad = _tr_buyuk(parcalar[2]) if len(parcalar) >= 3 else ""
 
             with _ISLEM_KILIDI:
                 _KULLANICI_ADIM_BEKLEYEN.pop(uid, None)
@@ -2834,7 +2849,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 return
 
             df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela")
-            zaten_var = (not df_krt.empty and yeni_r_no in df_krt["renk_no"].astype(str).str.strip().values)
+            zaten_var = (not df_krt.empty and yeni_r_no in df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk).values)
 
             islem["renk_no"] = yeni_r_no
             islem["kartela_kalite"] = yeni_k_ad
