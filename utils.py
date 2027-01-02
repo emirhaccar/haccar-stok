@@ -1,11 +1,18 @@
 import pandas as pd
 from datetime import datetime
+from zoneinfo import ZoneInfo
 import difflib
 import re
 
+TR_SAAT = ZoneInfo("Europe/Istanbul")
+
+
+def tr_simdi():
+    return datetime.now(TR_SAAT)
+
 
 def simdi_damga():
-    return datetime.now().strftime("%d.%m.%Y %H:%M")
+    return tr_simdi().strftime("%d.%m.%Y %H:%M")
 
 
 def sayi_temizle(val):
