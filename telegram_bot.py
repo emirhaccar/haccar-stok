@@ -9,6 +9,7 @@ import urllib.request
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 import gspread
@@ -34,7 +35,6 @@ from config_db import (
     _secrets_den_deger_bul,
 )
 from utils import (
-    simdi_damga,
     sayi_temizle,
     tr_sayi_yaz,
     tr_kucuk,
@@ -50,6 +50,8 @@ from pdf_service import (
 )
 from email_service import ceki_listesi_otomatik_mail_gonder
 
+TR_SAAT = ZoneInfo("Europe/Istanbul")
+
 _BEKLEYEN_ISLEMLER = {}
 _KULLANICI_ADIM_BEKLEYEN = {}
 _AKTIF_SAYIM_OTURUMLARI = {}
@@ -58,6 +60,16 @@ _VERI_CACHE = {}
 _CACHE_TTL_SN = 300.0
 _ISLEM_KILIDI = threading.Lock()
 _HAFIZA_WS_CACHE = None
+
+
+def _tr_simdi():
+    """Türkiye yerel saatini (Europe/Istanbul - UTC+3) döndürür."""
+    return datetime.now(TR_SAAT)
+
+
+def _tr_damga():
+    """Türkiye yerel saatine göre standart tarih-saat damgası üretir."""
+    return _tr_simdi().strftime("%d.%m.%Y %H:%M")
 
 
 def _tr_buyuk(metin):
@@ -120,7 +132,7 @@ def _kalici_hafiza_ekle(kural_notu, kategori="İşletme Jargonu", ekleyen="Emir"
     if any(_metin_normalize_tr(temiz) in _metin_normalize_tr(m) for m in mevcut):
         return f"ℹ️ Bu bilgi zaten hafızamda kayıtlı: _{temiz}_"
     ws.append_row(
-        [simdi_damga(), metin_hucre_temizle(kategori or "Genel"), metin_hucre_temizle(temiz), ekleyen],
+        [_tr_damga(), metin_hucre_temizle(kategori or "Genel"), metin_hucre_temizle(temiz), ekleyen],
         value_input_option="USER_ENTERED",
     )
     _cache_temizle("bot_hafiza")
@@ -308,8 +320,8 @@ def _sayim_partisi_kaydet(user_id, metreler, kullanici_adi="Telegram Sayım"):
     if not gecerli:
         return "⚠️ Geçerli metre bulunamadı."
 
-    zaman = simdi_damga()
-    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+    zaman = _tr_damga()
+    tarih_kisa = _tr_simdi().strftime("%d.%m.%Y")
     yeni_satirlar = []
     baslangic_id = oturum["son_id"]
     cur_id = baslangic_id
@@ -419,8 +431,8 @@ def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram
 
     yeni_kartelalar = []
     yeni_toplar = []
-    zaman = simdi_damga()
-    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+    zaman = _tr_damga()
+    tarih_kisa = _tr_simdi().strftime("%d.%m.%Y")
     toplam_mt = 0.0
     hatali_satir = 0
 
@@ -802,9 +814,10 @@ def _tam_sistem_baglami():
             )
 
     musteriler = [m[0] for m in musteri_kayitlari]
+    simdi_tr = _tr_simdi()
     return {
-        "bugun": datetime.now().strftime("%d.%m.%Y"),
-        "saat": datetime.now().strftime("%H:%M"),
+        "bugun": simdi_tr.strftime("%d.%m.%Y"),
+        "saat": simdi_tr.strftime("%H:%M"),
         "ozet": "\n".join(ozet_satirlar) or "Depo boş",
         "depoda_detay": "\n".join(depoda_satirlar) or "Depoda top yok",
         "hatali_detay": "\n".join(hatali_satirlar) or "Hatalı top yok",
@@ -847,7 +860,7 @@ def _deepseek_json_cagir(deepseek_key, sistem_prompt, kullanici_mesaji):
 
 def _gemini_json_cagir(gemini_key, prompt, ses_bytes=None, mime_tipi="audio/ogg", metin_komut=None):
     client = genai.Client(api_key=gemini_key)
-    aday_modeller = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro"]
+    aday_modeller = ["gemini-2.5-flash", "gemini-2.5-pro"]
     try:
         aktif_modeller = [
             m.name.replace("models/", "")
@@ -905,7 +918,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
 
     prompt = (
         "Sen Haccar Tekstil'in kıdemli depo müdürü, sevkiyat sorumlusu ve akıllı ERP operasyon asistanısın.\n"
-        f"BUGÜNÜN TARİHİ: {baglam['bugun']} (Saat: {baglam['saat']})\n\n"
+        f"BUGÜNÜN TARİHİ (TÜRKİYE SAATİ): {baglam['bugun']} (Saat: {baglam['saat']})\n\n"
         "SENİN DÜŞÜNME BİÇİMİN VE İŞLETME JARGONU:\n"
         "1. Patron (Emir Bey) seninle yazılım komutu gibi değil, sahadaki depo şefiyle konuşur gibi doğal, kısa ve eksiltili cümlelerle konuşur. Satır aralarını ve gerçek niyeti tıpkı tecrübeli bir insan gibi çıkar.\n"
         "2. SOHBET SÜREKLİLİĞİ: Eğer kullanıcı yarım veya zamirli bir takip cümlesi kurarsa ('peki bu ay?', 'iadeleri de düş', 'bunu PDF gönder', 'kimlere sevk etmişiz bu renkten', '2 top daha ekle', 'onu hatalıya ayır'), MUTLAKA '7. SON SOHBET GEÇMİŞİ' içindeki bir önceki konuyu, firmayı, fiş numarasını veya kumaşı/renk kodunu devralarak niyeti tamamla.\n"
@@ -1310,9 +1323,10 @@ def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hede
     df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI, cache_key="sevkiyat", taze=True)
     son_svk_id = int(pd.to_numeric(df_svk["id"], errors="coerce").max()) if not df_svk.empty else 0
 
-    zaman = simdi_damga()
-    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
-    iade_fis_no = f"IADE-{datetime.now().strftime('%Y%m%d')}-{son_svk_id + 1}"
+    simdi_tr = _tr_simdi()
+    zaman = simdi_tr.strftime("%d.%m.%Y %H:%M")
+    tarih_kisa = simdi_tr.strftime("%d.%m.%Y")
+    iade_fis_no = f"IADE-{simdi_tr.strftime('%Y%m%d')}-{son_svk_id + 1}"
     not_metni = f"[{tarih_kisa} İade Dönüşü ({gercek_firma or 'Müşteri'}) - Fiş:{iade_fis_no}]"
 
     yeni_top_satirlar = []
@@ -1680,7 +1694,7 @@ def _top_guncelleme_islem_yap(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", 
     idx_raf = baslik.index("raf_no")
     idx_not = baslik.index("konum_notu")
 
-    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+    tarih_kisa = _tr_simdi().strftime("%d.%m.%Y")
     guncel_satirlar = [baslik]
     islenen_bilgi = []
 
@@ -2020,7 +2034,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             img_bytes, bilgi = _hazir_stok_gorseli_uret(kalite_filtre=filtre, haric_filtre=haric)
             _sohbet_gecmisi_ekle(uid, "Asistan", bilgi)
             if img_bytes:
-                tarih_dosya = datetime.now().strftime("%Y%m%d")
+                tarih_dosya = _tr_simdi().strftime("%Y%m%d")
                 imza = f"\n\n_⚡ {motor}_" if motor == "DeepSeek" else (f"\n\n_✨ {motor}_" if motor == "Gemini" else "")
                 bot.edit_message_text(baslik_prefix + bilgi + imza, chat_id=message.chat.id, message_id=bekle_msg.message_id)
                 bot.send_photo(message.chat.id, photo=(f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png", img_bytes))
@@ -2528,7 +2542,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
                     mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
                     son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
-                    zaman = simdi_damga()
+                    zaman = _tr_damga()
                     yeni_satirlar = []
                     toplam_mt = 0.0
 
@@ -2574,8 +2588,9 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                     idx_not = baslik.index("konum_notu")
 
                     kalem_map = {str(k["id"]).strip(): k for k in islem["kalemler"]}
-                    tarih = time.strftime("%d.%m.%Y")
-                    zaman = simdi_damga()
+                    simdi_tr = _tr_simdi()
+                    tarih = simdi_tr.strftime("%d.%m.%Y")
+                    zaman = simdi_tr.strftime("%d.%m.%Y %H:%M")
                     kullanici_etiket = f"Telegram ({call.from_user.first_name or 'Emir'})"
 
                     guncel_satirlar = [baslik]
@@ -2676,8 +2691,9 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                     son_svk_id = int(pd.to_numeric(df_svk["id"], errors="coerce").max()) if not df_svk.empty else 0
                     tum_idler = ws_toplar.col_values(1)
 
-                    tarih = time.strftime("%d.%m.%Y")
-                    zaman = simdi_damga()
+                    simdi_tr = _tr_simdi()
+                    tarih = simdi_tr.strftime("%d.%m.%Y")
+                    zaman = simdi_tr.strftime("%d.%m.%Y %H:%M")
                     svk_rows = []
                     pdf_satirlari = []
                     hucreler = []
