@@ -536,7 +536,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         f"BUGÜNÜN TARİHİ: {baglam['bugun']} (Saat: {baglam['saat']})\n\n"
         "SENİN DÜŞÜNME BİÇİMİN VE İŞLETME JARGONU:\n"
         "1. Patron (Emir Bey) seninle yazılım komutu gibi değil, sahadaki depo şefiyle konuşur gibi doğal, kısa ve eksiltili cümlelerle konuşur. Satır aralarını ve gerçek niyeti tıpkı tecrübeli bir insan gibi çıkar.\n"
-        "2. SOHBET SÜREKLİLİĞİ: Eğer kullanıcı yarım veya zamirli bir takip cümlesi kurarsa ('peki bu ay?', 'iadeleri de düş', 'bunu PDF gönder', 'Genç Ümit için olanı?', '2 top daha ekle', 'onu hatalıya ayır'), MUTLAKA '7. SON SOHBET GEÇMİŞİ' içindeki bir önceki konuyu, firmayı, fiş numarasını veya kumaşı devralarak niyeti tamamla.\n"
+        "2. SOHBET SÜREKLİLİĞİ: Eğer kullanıcı yarım veya zamirli bir takip cümlesi kurarsa ('peki bu ay?', 'iadeleri de düş', 'bunu PDF gönder', 'kimlere sevk etmişiz bu renkten', '2 top daha ekle', 'onu hatalıya ayır'), MUTLAKA '7. SON SOHBET GEÇMİŞİ' içindeki bir önceki konuyu, firmayı, fiş numarasını veya kumaşı/renk kodunu devralarak niyeti tamamla.\n"
         "3. TEKSTİL & DOKUMA SEKTÖRÜ SÖZLÜĞÜ:\n"
         "   - Kaliteler: Süper tafta, memory tafta, vera organze, turlu krep, aerobin crinkle saten, abraham saten, ipek şantuk vb. Yazım hatalarını veya kısaltmaları kartela ve müşteri listesindeki en yakın gerçek kayıtla eşleştir.\n"
         "   - 'Top / Rulo': Tekstil rulosu (her birinin benzersiz ID numarası ve metresi vardır).\n"
@@ -544,7 +544,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "   - 'Defolu / İkinci kalite / Hatalı / Lekeli / Patlak': Hatalı havuzu.\n"
         "   - 'Kesim / Parsiyel / Parça': Bir toptan belli bir metre kesilip satılması veya numune/fire düşülmesi.\n"
         "   - 'Gelen / Boyahaneden inen / İnen mallar': Bugün veya yakın tarihte stoğa giren toplar.\n"
-        "   - 'Mahsup / Cari / Mutabakat / Ne aldılar / Ne gönderdik': Müşteri sevkiyat ve iade hesap özeti.\n"
+        "   - 'Mahsup / Cari / Mutabakat / Ne aldılar / Ne gönderdik / Kimlere sevk etmişiz': Müşteri sevkiyat ve iade hesap özeti.\n"
         "4. ÖĞRENME & HAFIZA: Kullanıcı bir kural, kısaltma, tercih veya hatırlatma söylerse ('bundan sonra ...', 'unutma ...', '... deyince ... anla', 'not al ...'), aksiyon='hafiza_ogren' seç ve kuralı netleştirip 'kural_notu' alanına yaz.\n"
         "5. GERÇEKLİK KURALI: Veri tabanındaki listelerde olmayan Top ID, fiş no, müşteri veya metre rakamı ASLA UYDURMA. Emin olmadığın kritik bir yazma işleminde (sevkiyat/kesim/silme) eksik bilgi varsa aksiyon='yanit_ver' ile insani ve kısa bir netleştirme sorusu sor.\n"
         "6. Her zaman TEK BİR JSON NESNESİ ({...}) döndür.\n\n"
@@ -566,7 +566,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "arama_filtre": "dahil edilecek kalite/renk/firma filtresi (yoksa boş string)",\n'
         '  "haric_filtre": "hariç tutulacak kalite veya renk (yoksa boş string)",\n'
         '  "donem_ay": "musteri_mutabakat için MM.YYYY formatında ay-yıl veya \'tumu\'",\n'
-        '  "firma": "sevkiyat, hatali_satis, iade, mutabakat veya musteri_ekle için firma adı",\n'
+        '  "firma": "sevkiyat, hatali_satis, iade, mutabakat veya musteri_ekle için firma adı (tüm müşteriler soruluyorsa boş bırak)",\n'
         '  "telefon": "",\n'
         '  "eposta": "",\n'
         '  "adres": "",\n'
@@ -586,7 +586,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "fis_no": ""\n'
         "}\n\n"
         "AKSİYON YÖNLENDİRME İPUÇLARI:\n"
-        "- Müşteriye giden kumaşlar, sevkiyat/iade raporu, cari mutabakat veya tek başına müşteri adı yazılıp geçmiş sorulursa -> 'musteri_mutabakat' (dönem belirtilmediyse 'donem_ay'='tumu', kumaş varsa 'arama_filtre' içine yaz).\n"
+        "- Müşteriye giden kumaşlar, 'kimlere sevk etmişiz', sevkiyat/iade raporu, cari mutabakat veya tek başına müşteri adı yazılıp geçmiş sorulursa -> 'musteri_mutabakat' (dönem belirtilmediyse 'donem_ay'='tumu', kumaş/renk varsa 'arama_filtre' veya 'renk_no' içine yaz; müşteri belirtilmediyse 'firma' boş kalsın).\n"
         "- Görsel/katalog/WhatsApp'a atmalık stok resmi -> 'hazir_stok_gorseli'.\n"
         "- Top bazlı döküm ('hangi toplar var', 'hatalıları dök', 'kaç metrelik toplar var') -> 'top_listesi' (hatalı soruluyorsa 'hedef_durum'='Hatalı').\n"
         "- Özet stok, analiz, karşılaştırma, tavsiye veya eksik bilgi netleştirme -> 'yanit_ver'.\n"
@@ -596,7 +596,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', çeki listesi/fiş PDF -> 'fis_pdf_gonder', cari açma -> 'musteri_ekle', kartela açma -> 'kartela_ekle', fiş iptali -> 'sevkiyat_iptal'."
     )
 
-    aday_modeller = ["gemini-3.8-flash", "gemini-3.8-pro"]
+    aday_modeller = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
     veri = None
     son_hata = None
     client = genai.Client(api_key=api_key)
@@ -630,7 +630,6 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
             if not isinstance(parsed, dict):
                 parsed = {"aksiyon": "yanit_ver", "yanit_metni": str(parsed)}
 
-            # Flash belirsiz/eksik yanıt dönerse Pro ile derin akıl yürütme dene
             if (
                 idx == 0
                 and parsed.get("aksiyon") == "yanit_ver"
@@ -688,7 +687,7 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay="", kumas_filtre=""
         return f"📅 *{donem_etiket}* dönemi için kayıtlı sevkiyat veya iade hareketi bulunamadı."
 
     gercek_firma = ""
-    if firma_sorgu and _metin_normalize_tr(firma_sorgu) not in ("tumu", "hepsi", "musteriler", "firmalar"):
+    if firma_sorgu and _metin_normalize_tr(firma_sorgu) not in ("tumu", "hepsi", "musteriler", "firmalar", "kimlere"):
         adaylar = _akilli_musteri_adaylari_bul(firma_sorgu, max_aday=1)
         if adaylar and adaylar[0][0] >= 0.55:
             gercek_firma = adaylar[0][1]
@@ -711,7 +710,8 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay="", kumas_filtre=""
         filtre_notu = f"\n• *Kumaş Filtresi:* {kumas_filtre}"
 
     if df_svk.empty:
-        return f"📅 *{donem_etiket}* döneminde *{gercek_firma or firma_sorgu}* için '{kumas_filtre}' hareketi bulunamadı."
+        hedef_etiket = f"*{gercek_firma}* için " if gercek_firma else ""
+        return f"📅 *{donem_etiket}* döneminde {hedef_etiket}'{kumas_filtre}' sevkiyatı bulunamadı."
 
     df_svk["iade_mi"] = df_svk["fis_upper"].str.startswith("IADE") | (df_svk["mt_num"] < 0)
 
@@ -759,13 +759,14 @@ def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay="", kumas_filtre=""
         n_mt = s_mt - i_mt
         genel_sevk_mt += s_mt
         genel_iade_mt += i_mt
+        son_tar = str(grp["tarih_temiz"].iloc[-1]) if not grp.empty else "-"
         satirlar.append(
-            f"🏢 *{f_ad}*\n"
+            f"🏢 *{f_ad}* _(Son: {son_tar})_\n"
             f"   Sevk: *{len(s_df)} Top* ({s_mt:,.2f} mt) | İade: *{len(i_df)} Top* ({i_mt:,.2f} mt) | Net: *{n_mt:,.2f} mt*"
         )
 
     baslik = (
-        f"📊 *MÜŞTERİ MUTABAKAT ÖZETİ ({donem_etiket})*{filtre_notu}\n"
+        f"📊 *MÜŞTERİ SEVKİYAT DAĞILIMI ({donem_etiket})*{filtre_notu}\n"
         f"• *Toplam Sevk:* *{genel_sevk_mt:,.2f} mt*\n"
         f"• *Toplam İade:* *{genel_iade_mt:,.2f} mt*\n"
         f"• *Net Satış:* *{(genel_sevk_mt - genel_iade_mt):,.2f} mt*\n"
@@ -1573,7 +1574,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         yardim = (
             "🧵 *Haccar Tekstil Akıllı ERP Depo & Sevkiyat Asistanı*\n\n"
             "Benimle günlük konuşma dilinle yazışabilir veya ses kaydı atabilirsin:\n"
-            "• _\"Emir Haccar'a giden krep satenleri döksene\"_ → ardından _\"peki iadeleri düş\"_\n"
+            "• _\"Abraham kahverengi stokta ne kadar var\"_ → ardından _\"kimlere sevk etmişiz bu renkten\"_\n"
             "• _\"Genç Ümit'e 4 top siyah süper tafta çıkalım\"_\n"
             "• _\"Bugün boyahaneden inenleri göster\"_\n"
             "• _\"Hatalıdaki 142 nolu toptan 25 metre kesmişiz, Genç Ümit'e yaz\"_\n"
@@ -1616,7 +1617,12 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         if aksiyon == "musteri_mutabakat":
             firma = str(cozum.get("firma", "")).strip()
             donem = str(cozum.get("donem_ay", "")).strip()
-            kumas_filtre = str(cozum.get("arama_filtre") or cozum.get("renk_veya_kalite") or "").strip()
+            kumas_filtre = str(
+                cozum.get("arama_filtre")
+                or cozum.get("renk_no")
+                or cozum.get("renk_veya_kalite")
+                or ""
+            ).strip()
             rapor_metni = _musteri_mutabakat_raporu_getir(
                 firma_sorgu=firma,
                 donem_ay=donem,
