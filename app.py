@@ -1,9 +1,15 @@
+import os
+import time
+
+# Tüm uygulama ve alt sekmeler için sistem saat dilimini Türkiye saatine sabitle
+os.environ["TZ"] = "Europe/Istanbul"
+if hasattr(time, "tzset"):
+    time.tzset()
+
 import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
 import base64
-import os
-import time
 
 st.set_page_config(
     page_title="Haccar Tekstil | Stok & Sevkiyat Programı",
