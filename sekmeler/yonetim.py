@@ -80,6 +80,43 @@ def _bagli_tablolarda_renk_no_guncelle(degisim_haritasi):
     return ozet
 
 
+def _kartela_sheets_yaz(df_kaynak, renk_no_degisimleri=None):
+    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+    temiz_df = df_kaynak.copy()
+    for col in KARTELA_KOLONLARI:
+        if col not in temiz_df.columns:
+            temiz_df[col] = ""
+        temiz_df[col] = temiz_df[col].fillna("").astype(str).str.strip()
+
+    temiz_df = temiz_df[(temiz_df["renk_no"] != "") & (temiz_df["kalite_ad"] != "")].reset_index(drop=True)
+
+    kalite_gorsel_sozluk = {}
+    for _, kr in temiz_df.iterrows():
+        g_u = str(kr.get("gorsel_url", "")).strip()
+        k_n = tr_kucuk(str(kr.get("kalite_ad", "")).strip())
+        if g_u and k_n and k_n not in kalite_gorsel_sozluk:
+            kalite_gorsel_sozluk[k_n] = g_u
+
+    temiz_df = temiz_df.sort_values(
+        by=["kalite_ad", "renk_no"],
+        key=lambda s: s.map(_tr_alfabetik_anahtar)
+    ).reset_index(drop=True)
+
+    satirlar = [KARTELA_KOLONLARI]
+    for _, r in temiz_df.iterrows():
+        r_no_val = metin_hucre_temizle(r.get("renk_no", ""))
+        k_ad_val = metin_hucre_temizle(r.get("kalite_ad", ""))
+        r_ad_val = metin_hucre_temizle(r.get("renk_adi", ""))
+        g_url_val = metin_hucre_temizle(r.get("gorsel_url", ""))
+        if not g_url_val:
+            g_url_val = kalite_gorsel_sozluk.get(tr_kucuk(k_ad_val), "")
+        satirlar.append([r_no_val, k_ad_val, r_ad_val, g_url_val])
+
+    ws_kartela.clear()
+    ws_kartela.update("A1", satirlar, value_input_option="USER_ENTERED")
+    return _bagli_tablolarda_renk_no_guncelle(renk_no_degisimleri or {})
+
+
 def render_renk_eslestirme(df_eslestirme, df_kartela=None):
     if df_kartela is None:
         df_kartela = pd.DataFrame(columns=KARTELA_KOLONLARI)
@@ -229,6 +266,9 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
 
     elif secili_krt_sekme == "liste":
         if not df_kartela.empty:
+            if "kartela_liste_rev" not in st.session_state:
+                st.session_state["kartela_liste_rev"] = 0
+
             k_tam_df = df_kartela.copy()
             for col in KARTELA_KOLONLARI:
                 if col not in k_tam_df.columns:
@@ -239,6 +279,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                 by=["kalite_ad", "renk_no"],
                 key=lambda s: s.map(_tr_alfabetik_anahtar)
             ).reset_index(drop=True)
+            k_tam_df["_satir_idx"] = k_tam_df.index
 
             k_ara = st.text_input("🔍 Kalite / Renk Ara", placeholder="Örn: Tafta, 5321, Siyah...", key="kartela_tablo_ara")
             if k_ara.strip():
@@ -252,29 +293,151 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                 k_maske = pd.Series(True, index=k_tam_df.index)
 
             gorunen_k = k_tam_df[k_maske].copy().reset_index(drop=True)
+            gorunen_k.insert(0, "sec", False)
             gorunen_k["eski_renk_no"] = gorunen_k["renk_no"]
             gorunen_k["kartela_foto_durum"] = gorunen_k["gorsel_url"].apply(lambda x: "✅ Yüklü" if str(x).strip() else "-")
 
-            st.caption("✏️ Düzenlemek istediğiniz hücreye dokunun, ardından aşağıdaki **Kartela Değişikliklerini Kaydet** butonuna basın. Renk No değişirse bağlı toplar ve eşleştirmeler otomatik güncellenir.")
+            st.caption("☑️ Silmek veya düzeltmek istediğiniz satırın başındaki **Seç** kutusunu işaretleyin (hücreye dokunarak doğrudan da düzenleyebilirsiniz).")
             duz_kartela = st.data_editor(
-                gorunen_k[["renk_no", "kalite_ad", "renk_adi", "kartela_foto_durum", "gorsel_url", "eski_renk_no"]],
+                gorunen_k[["sec", "renk_no", "kalite_ad", "renk_adi", "kartela_foto_durum", "gorsel_url", "eski_renk_no", "_satir_idx"]],
                 num_rows="dynamic" if not k_ara.strip() else "fixed",
                 use_container_width=True,
                 hide_index=True,
-                height=520,
+                height=480,
                 disabled=["kartela_foto_durum"],
                 column_config={
+                    "sec": st.column_config.CheckboxColumn("Seç", width="small", default=False),
                     "renk_no": st.column_config.TextColumn("Renk No *", width="small"),
                     "kalite_ad": st.column_config.TextColumn("Kalite Adı *", width="medium"),
                     "renk_adi": st.column_config.TextColumn("Renk Adı", width="medium"),
-                    "kartela_foto_durum": st.column_config.TextColumn("Kartela Foto", width="small"),
+                    "kartela_foto_durum": st.column_config.TextColumn("Foto", width="small"),
                     "gorsel_url": None,
                     "eski_renk_no": None,
+                    "_satir_idx": None,
                 },
-                key=f"kartela_editor_tablo_{k_ara.strip()}"
+                key=f"kartela_editor_tablo_{k_ara.strip()}_{st.session_state['kartela_liste_rev']}"
             )
 
-            if st.button("💾 Kartela Değişikliklerini Kaydet", type="primary", use_container_width=True, key="btn_kartela_liste_kaydet"):
+            secili_satirlar = duz_kartela[duz_kartela["sec"] == True].copy() if "sec" in duz_kartela.columns else pd.DataFrame()
+
+            # --- MOBİL SATIR İŞARETLEME AKSİYON PANELİ (DÜZELT / SİL) ---
+            if not secili_satirlar.empty:
+                with st.container(border=True):
+                    if len(secili_satirlar) == 1:
+                        tek_s = secili_satirlar.iloc[0]
+                        hedef_idx = int(tek_s["_satir_idx"]) if pd.notna(tek_s.get("_satir_idx")) else -1
+                        orijinal_kayit = k_tam_df.loc[hedef_idx] if hedef_idx in k_tam_df.index else tek_s
+
+                        eski_r_no = str(orijinal_kayit.get("renk_no", "")).strip()
+                        eski_k_ad = str(orijinal_kayit.get("kalite_ad", "")).strip()
+                        eski_r_ad = str(orijinal_kayit.get("renk_adi", "")).strip()
+                        eski_g_url = str(orijinal_kayit.get("gorsel_url", "")).strip()
+
+                        st.markdown(f"#### 🛠️ Seçili Kartela: `{eski_r_no}` — {eski_k_ad} ({eski_r_ad or 'Renk adı yok'})")
+
+                        aksiyon_secimi = st.radio(
+                            "İşlem Seçin",
+                            ["✏️ Düzelt", "🗑️ Sil"],
+                            horizontal=True,
+                            label_visibility="collapsed",
+                            key=f"krt_tek_aksiyon_{hedef_idx}_{st.session_state['kartela_liste_rev']}",
+                        )
+
+                        if aksiyon_secimi == "✏️ Düzelt":
+                            c_d1, c_d2 = st.columns([1, 1.4])
+                            with c_d1:
+                                yeni_r_no = st.text_input(
+                                    "Renk No *",
+                                    value=eski_r_no,
+                                    key=f"krt_edit_rno_{hedef_idx}_{st.session_state['kartela_liste_rev']}",
+                                ).strip()
+                            with c_d2:
+                                yeni_k_ad = st.text_input(
+                                    "Kalite Adı *",
+                                    value=eski_k_ad,
+                                    key=f"krt_edit_kad_{hedef_idx}_{st.session_state['kartela_liste_rev']}",
+                                ).strip()
+                            yeni_r_ad = st.text_input(
+                                "Renk Adı / Açıklaması",
+                                value=eski_r_ad,
+                                key=f"krt_edit_rad_{hedef_idx}_{st.session_state['kartela_liste_rev']}",
+                            ).strip()
+
+                            if st.button("💾 Düzeltmeyi Kaydet", type="primary", use_container_width=True, key=f"btn_krt_tek_duzelt_{hedef_idx}"):
+                                if not yeni_r_no or not yeni_k_ad:
+                                    st.error("❌ Renk No ve Kalite Adı boş bırakılamaz.")
+                                else:
+                                    diger_kayitlar = k_tam_df[k_tam_df["_satir_idx"] != hedef_idx].copy()
+                                    cakisan = diger_kayitlar[diger_kayitlar["renk_no"].apply(lambda x: tr_kucuk(x) == tr_kucuk(yeni_r_no))]
+                                    if not cakisan.empty:
+                                        st.error(f"❌ **{yeni_r_no}** Renk No başka bir satırda zaten kayıtlı!")
+                                    else:
+                                        with st.spinner("Kartela güncelleniyor..."):
+                                            guncel_satir = pd.DataFrame([{
+                                                "renk_no": yeni_r_no,
+                                                "kalite_ad": yeni_k_ad,
+                                                "renk_adi": yeni_r_ad,
+                                                "gorsel_url": eski_g_url,
+                                            }])
+                                            yeni_tam = pd.concat([diger_kayitlar[KARTELA_KOLONLARI], guncel_satir], ignore_index=True)
+                                            degisim_map = {eski_r_no: yeni_r_no} if (eski_r_no and yeni_r_no and eski_r_no != yeni_r_no) else {}
+                                            bagli_ozet = _kartela_sheets_yaz(yeni_tam, degisim_map)
+
+                                        st.session_state["kartela_liste_rev"] += 1
+                                        onbellegi_temizle()
+                                        ek_notlar = []
+                                        if bagli_ozet.get("toplar"):
+                                            ek_notlar.append(f"{bagli_ozet['toplar']} top")
+                                        if bagli_ozet.get("eslestirme"):
+                                            ek_notlar.append(f"{bagli_ozet['eslestirme']} boyahane eşleştirmesi")
+                                        if bagli_ozet.get("sevkiyat"):
+                                            ek_notlar.append(f"{bagli_ozet['sevkiyat']} sevkiyat satırı")
+                                        bagli_mesaj = f" (Bağlı kayıtlarda güncellenen: {', '.join(ek_notlar)})" if ek_notlar else ""
+                                        st.session_state["basari_mesaji"] = f"✅ **{yeni_r_no} - {yeni_k_ad}** güncellendi!{bagli_mesaj}"
+                                        st.rerun()
+
+                        else:
+                            st.warning(f"⚠️ **{eski_r_no} — {eski_k_ad} ({eski_r_ad})** kartela kaydı kalıcı olarak silinecek. Onaylıyor musunuz?")
+                            b_sil1, b_sil2 = st.columns(2)
+                            with b_sil1:
+                                if st.button("🗑️ Evet, Kalıcı Sil", type="primary", use_container_width=True, key=f"btn_krt_tek_sil_onay_{hedef_idx}"):
+                                    with st.spinner("Kartela kaydı siliniyor..."):
+                                        kalan_df = k_tam_df[k_tam_df["_satir_idx"] != hedef_idx][KARTELA_KOLONLARI].copy()
+                                        _kartela_sheets_yaz(kalan_df)
+                                    st.session_state["kartela_liste_rev"] += 1
+                                    onbellegi_temizle()
+                                    st.session_state["basari_mesaji"] = f"🗑️ **{eski_r_no} - {eski_k_ad}** karteladan silindi!"
+                                    st.rerun()
+                            with b_sil2:
+                                if st.button("↩️ Vazgeç", use_container_width=True, key=f"btn_krt_tek_sil_iptal_{hedef_idx}"):
+                                    st.session_state["kartela_liste_rev"] += 1
+                                    st.rerun()
+
+                    else:
+                        silinecek_idx_set = {int(x) for x in secili_satirlar["_satir_idx"].dropna().tolist()}
+                        ornek_etiketler = [
+                            f"{str(r.get('renk_no', '')).strip()} ({str(r.get('kalite_ad', '')).strip()})"
+                            for _, r in secili_satirlar.head(4).iterrows()
+                        ]
+                        ek_sayi_not = f" ve +{len(secili_satirlar) - 4} kayıt daha" if len(secili_satirlar) > 4 else ""
+                        st.markdown(f"#### 🗑️ Toplu Silme: **{len(secili_satirlar)}** kartela seçildi")
+                        st.caption(f"Seçilenler: {', '.join(ornek_etiketler)}{ek_sayi_not} (Tek satırı düzeltmek için yalnızca 1 satır işaretleyin.)")
+                        b_tsil1, b_tsil2 = st.columns(2)
+                        with b_tsil1:
+                            if st.button(f"🗑️ Seçili {len(secili_satirlar)} Kaydı Sil", type="primary", use_container_width=True, key="btn_krt_toplu_sil_onay"):
+                                with st.spinner(f"{len(secili_satirlar)} kartela kaydı siliniyor..."):
+                                    kalan_df = k_tam_df[~k_tam_df["_satir_idx"].isin(silinecek_idx_set)][KARTELA_KOLONLARI].copy()
+                                    _kartela_sheets_yaz(kalan_df)
+                                st.session_state["kartela_liste_rev"] += 1
+                                onbellegi_temizle()
+                                st.session_state["basari_mesaji"] = f"🗑️ Seçili **{len(secili_satirlar)}** kartela kaydı silindi!"
+                                st.rerun()
+                        with b_tsil2:
+                            if st.button("↩️ Seçimi Temizle", use_container_width=True, key="btn_krt_toplu_sil_iptal"):
+                                st.session_state["kartela_liste_rev"] += 1
+                                st.rerun()
+
+            if st.button("💾 Tablodaki Tüm Değişiklikleri Kaydet", type="secondary" if not secili_satirlar.empty else "primary", use_container_width=True, key="btn_kartela_liste_kaydet"):
                 diger_k = k_tam_df[~k_maske][KARTELA_KOLONLARI].copy()
 
                 renk_no_degisimleri = {}
@@ -297,34 +460,9 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                     st.error(f"❌ Aynı Renk No birden fazla kez kullanılamaz: **{', '.join(tekrar_edenler)}**")
                 else:
                     with st.spinner("Kartela ve bağlı kayıtlar Google Sheets'e kaydediliyor..."):
-                        kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
-                        kalite_gorsel_sozluk = {}
-                        for _, kr in birlesik_k.iterrows():
-                            g_u = str(kr.get("gorsel_url", "")).strip()
-                            k_n = tr_kucuk(str(kr.get("kalite_ad", "")).strip())
-                            if g_u and k_n and k_n not in kalite_gorsel_sozluk:
-                                kalite_gorsel_sozluk[k_n] = g_u
+                        bagli_ozet = _kartela_sheets_yaz(birlesik_k, renk_no_degisimleri)
 
-                        birlesik_k = birlesik_k.sort_values(
-                            by=["kalite_ad", "renk_no"],
-                            key=lambda s: s.map(_tr_alfabetik_anahtar)
-                        ).reset_index(drop=True)
-
-                        satirlar = [KARTELA_KOLONLARI]
-                        for _, r in birlesik_k.iterrows():
-                            r_no_val = metin_hucre_temizle(r.get("renk_no", ""))
-                            k_ad_val = metin_hucre_temizle(r.get("kalite_ad", ""))
-                            r_ad_val = metin_hucre_temizle(r.get("renk_adi", ""))
-                            g_url_val = metin_hucre_temizle(r.get("gorsel_url", ""))
-                            if not g_url_val:
-                                g_url_val = kalite_gorsel_sozluk.get(tr_kucuk(k_ad_val), "")
-                            satirlar.append([r_no_val, k_ad_val, r_ad_val, g_url_val])
-
-                        ws_kartela.clear()
-                        ws_kartela.update("A1", satirlar, value_input_option="USER_ENTERED")
-
-                        bagli_ozet = _bagli_tablolarda_renk_no_guncelle(renk_no_degisimleri)
-
+                    st.session_state["kartela_liste_rev"] += 1
                     onbellegi_temizle()
                     ek_notlar = []
                     if bagli_ozet.get("toplar"):
