@@ -627,7 +627,7 @@ def _stok_ozeti(arama=""):
     dep = dep[dep["durum"].astype(str).str.strip() == "Depoda"].copy()
 
     q = _norm(arama)
-    if q and q not in ("tumu", "hepsi", "ozet", "stok", "stoklar"):
+    if q and q not in ("tumu", "hepsi", "ozet", "stok", "stoklar", "guncel stok", "stok listesi", "guncel stok listesi"):
         for k in q.split():
             dep = dep[
                 dep["kalite_ad"].apply(lambda x: k in _norm(x))
@@ -646,15 +646,20 @@ def _stok_ozeti(arama=""):
 
 
 def _top_listesi(renk_no="", sorgu="", top_idleri=None, durum="Depoda"):
+    idler = [int(x) for x in (top_idleri or []) if str(x).strip().isdigit()]
+    hedef_dur = "Hatalı" if str(durum).strip().lower().startswith("hat") else "Depoda"
+
+    # Eğer sağlam havuz için hiçbir filtre belirtilmediyse doğrudan genel stok özetini döndür
+    if hedef_dur == "Depoda" and not idler and not str(renk_no or "").strip() and not str(sorgu or "").strip():
+        return _stok_ozeti("")
+
     df = _toplar_zengin_df()
     if df.empty:
         return "Kayıtlı top bulunmuyor."
-    hedef_dur = "Hatalı" if str(durum).strip().lower().startswith("hat") else "Depoda"
     dep = df[df["durum"].astype(str).str.strip() == hedef_dur].copy()
     if dep.empty:
         return f"{hedef_dur} havuzunda top bulunmuyor."
 
-    idler = [int(x) for x in (top_idleri or []) if str(x).strip().isdigit()]
     if idler:
         sec = dep[dep["id_num"].isin(idler)]
     elif hedef_dur == "Hatalı" and not renk_no and not sorgu:
@@ -1189,9 +1194,10 @@ def _ai_komut_coz(uid, ses_bytes=None, mime="audio/ogg", metin=None):
         "Sen Haccar Tekstil'in kıdemli depo müdürü ve akıllı ERP asistanısın. Patron (Emir Bey) ile sahadaki şef gibi doğal, net konuş.\n"
         "KURALLAR:\n"
         "1. Zamirli/eksik takip cümlelerinde ('peki bu ay?', 'kimlere sevk etmişiz', '2 top daha ekle', 'onu hatalıya ayır') SOHBET GEÇMİŞİNDEN konuyu devral.\n"
-        "2. Top ID, fiş no, müşteri veya metre rakamı ASLA uydurma.\n"
-        "3. Yalnızca tek bir JSON nesnesi döndür:\n"
-        '{"transkript":"","aksiyon":"yanit_ver|son_islemi_geri_al|stok_ekle|sayim_baslat|hafiza_ogren|hazir_stok_gorseli|top_listesi|musteri_listesi|musteri_mutabakat|sevkiyat_hazirla|hatali_satis|iade_stok_ekle|numune_dus|hatali_ayir|saglam_al|raf_guncelle|fis_pdf_gonder|musteri_ekle|kartela_ekle|sevkiyat_iptal",'
+        "2. Genel depo/stok özeti istendiğinde ('stok listesi', 'güncel stok', 'depoda ne var') 'stok_ozeti' aksiyonunu seç; belirli bir rengin/kalitenin tek tek topları sorulursa 'top_listesi' seç.\n"
+        "3. Top ID, fiş no, müşteri veya metre rakamı ASLA uydurma.\n"
+        "4. Yalnızca tek bir JSON nesnesi döndür:\n"
+        '{"transkript":"","aksiyon":"yanit_ver|stok_ozeti|son_islemi_geri_al|stok_ekle|sayim_baslat|hafiza_ogren|hazir_stok_gorseli|top_listesi|musteri_listesi|musteri_mutabakat|sevkiyat_hazirla|hatali_satis|iade_stok_ekle|numune_dus|hatali_ayir|saglam_al|raf_guncelle|fis_pdf_gonder|musteri_ekle|kartela_ekle|sevkiyat_iptal",'
         '"yanit_metni":"","kural_notu":"","kategori":"","arama_filtre":"","haric_filtre":"","donem_ay":"tumu","firma":"","telefon":"","eposta":"","adres":"","renk_no":"","kalite_ad":"","renk_adi":"","renk_veya_kalite":"","top_idleri":[],"satilacak_metre":0.0,"yeni_metreler":[],"hedef_durum":"Depoda","adet":0,"ambar":"","dusulecek_metre":0.0,"raf_no":"","aciklama":"","fis_no":""}\n\n'
         f"{_sistem_baglami()}\nSOHBET GEÇMİŞİ:\n{gecmis}"
     )
@@ -1203,7 +1209,7 @@ def _ai_komut_coz(uid, ses_bytes=None, mime="audio/ogg", metin=None):
         try:
             client = genai.Client(api_key=gm_key)
             resp = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=[sistem, gtypes.Part.from_bytes(data=ses_bytes, mime_type=mime)],
                 config=gtypes.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
             )
@@ -1232,7 +1238,7 @@ def _ai_komut_coz(uid, ses_bytes=None, mime="audio/ogg", metin=None):
             try:
                 client = genai.Client(api_key=gm_key)
                 resp = client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                     contents=[sistem, f"Patronun mesajı: {metin}"],
                     config=gtypes.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
                 )
@@ -1317,6 +1323,12 @@ def _bot_calistir(token, yetkili_idler):
         aks = str(cozum.get("aksiyon", "yanit_ver")).strip().lower()
         pre = f"🗣️ _\"{tr_metin}\"_\n\n" if (sesli and tr_metin) else ""
         k_adi = f"Telegram ({msg.from_user.first_name or 'Emir'})"
+
+        if aks == "stok_ozeti":
+            txt = _stok_ozeti(cozum.get("arama_filtre") or cozum.get("renk_veya_kalite") or cozum.get("renk_no") or "")
+            _sohbet_ekle(uid, "Asistan", txt)
+            _mesaj_gonder(bot, msg.chat.id, bekle.message_id, pre + txt, motor=motor)
+            return
 
         if aks == "son_islemi_geri_al":
             yanit = _yedekten_geri_yukle(uid=uid)
@@ -1539,7 +1551,6 @@ def _bot_calistir(token, yetkili_idler):
                 bot.edit_message_text("⚠️ Fiş üzerinde geçerli top satırı bulunamadı.", chat_id=msg.chat.id, message_id=b.message_id)
                 return
 
-            # Sahte/tekrarlayan barkod temizliği
             brk_list = [barkod_temizle(t.get("barkod", "")) for t in toplar if barkod_temizle(t.get("barkod", ""))]
             if (len(brk_list) >= 2 and len(set(brk_list)) == 1) or (brk_list and all(x.isdigit() and len(x) <= 3 for x in brk_list)):
                 for t in toplar:
@@ -1609,7 +1620,6 @@ def _bot_calistir(token, yetkili_idler):
             bot.answer_callback_query(call.id, "İptal edildi.")
             return
 
-        # Ara seçim butonları (eklerenk, hatmus, svkmus, svksec, renksec, secili, yenirenk)
         if data.startswith("eklerenk_"):
             _, sid, rno = data.split("_", 2)
             with _KILIT:
@@ -1688,7 +1698,6 @@ def _bot_calistir(token, yetkili_idler):
                 bot.send_message(cid, f"➕ Format: `Renk No | Kalite Adı | Renk Adı` (Örn: `5321 | {_buyuk(islem.get('kumas') or 'SÜPER TAFTA')} | SİYAH`)")
             return
 
-        # ONAY İŞLEMLERİ
         if data.startswith("onay_"):
             iid = data.split("_", 1)[1]
             with _KILIT:
