@@ -38,7 +38,40 @@ def _tr_alfabetik_anahtar(metin):
     return tuple(_TR_SIRA_MAP.get(ch, 100 + ord(ch)) for ch in s)
 
 
-def _bagli_tablolarda_renk_no_guncelle(degisim_haritasi):
+def _renk_hareket_sayilari_getir(renk_no_listesi):
+    hedefler = {str(r).strip() for r in renk_no_listesi if str(r).strip()}
+    sonuc = {r: {"toplar": 0, "eslestirme": 0, "sevkiyat": 0, "toplam": 0} for r in hedefler}
+    if not hedefler:
+        return sonuc
+
+    hedef_sayfalar = [
+        ("toplar", ws_toplar),
+        ("eslestirme", ws_eslestirme),
+        ("sevkiyat", ws_sevkiyat),
+    ]
+    for anahtar, ws in hedef_sayfalar:
+        try:
+            tum_satirlar = ws.get_all_values()
+            if len(tum_satirlar) <= 1:
+                continue
+            basliklar = [str(h).strip() for h in tum_satirlar[0]]
+            if "renk_no" not in basliklar:
+                continue
+            r_idx = basliklar.index("renk_no")
+            for i in range(1, len(tum_satirlar)):
+                satir = tum_satirlar[i]
+                if len(satir) <= r_idx:
+                    continue
+                val = str(satir[r_idx]).strip()
+                if val in sonuc:
+                    sonuc[val][anahtar] += 1
+                    sonuc[val]["toplam"] += 1
+        except Exception:
+            pass
+    return sonuc
+
+
+def _bagli_tablolarda_renk_no_guncelle(degisim_haritasi, hedef_kalite_adi=""):
     if not degisim_haritasi:
         return {}
 
@@ -58,6 +91,7 @@ def _bagli_tablolarda_renk_no_guncelle(degisim_haritasi):
             if "renk_no" not in basliklar:
                 continue
             r_idx = basliklar.index("renk_no")
+            k_idx = basliklar.index("kalite") if "kalite" in basliklar else (basliklar.index("kalite_ad") if "kalite_ad" in basliklar else -1)
 
             degisti = False
             sayac = 0
@@ -68,6 +102,8 @@ def _bagli_tablolarda_renk_no_guncelle(degisim_haritasi):
                 mevcut_val = str(satir[r_idx]).strip()
                 if mevcut_val in degisim_haritasi:
                     satir[r_idx] = degisim_haritasi[mevcut_val]
+                    if hedef_kalite_adi and k_idx >= 0 and len(satir) > k_idx:
+                        satir[k_idx] = hedef_kalite_adi
                     degisti = True
                     sayac += 1
 
@@ -80,7 +116,7 @@ def _bagli_tablolarda_renk_no_guncelle(degisim_haritasi):
     return ozet
 
 
-def _kartela_sheets_yaz(df_kaynak, renk_no_degisimleri=None):
+def _kartela_sheets_yaz(df_kaynak, renk_no_degisimleri=None, hedef_kalite_adi=""):
     kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
     temiz_df = df_kaynak.copy()
     for col in KARTELA_KOLONLARI:
@@ -114,7 +150,7 @@ def _kartela_sheets_yaz(df_kaynak, renk_no_degisimleri=None):
 
     ws_kartela.clear()
     ws_kartela.update("A1", satirlar, value_input_option="USER_ENTERED")
-    return _bagli_tablolarda_renk_no_guncelle(renk_no_degisimleri or {})
+    return _bagli_tablolarda_renk_no_guncelle(renk_no_degisimleri or {}, hedef_kalite_adi=hedef_kalite_adi)
 
 
 def render_renk_eslestirme(df_eslestirme, df_kartela=None):
@@ -269,6 +305,22 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
             if "kartela_liste_rev" not in st.session_state:
                 st.session_state["kartela_liste_rev"] = 0
 
+            # İşaretli satırı belirgin sarı tonda boya
+            st.markdown("""
+            <style>
+                div[data-testid="stDataEditor"] [role="row"]:has(input[type="checkbox"]:checked),
+                div[data-testid="stDataEditor"] [role="row"]:has([aria-checked="true"]),
+                div[data-testid="stDataEditor"] tr:has(input[type="checkbox"]:checked) {
+                    background-color: rgba(250, 204, 21, 0.28) !important;
+                }
+                div[data-testid="stDataEditor"] [role="row"]:has(input[type="checkbox"]:checked) > div,
+                div[data-testid="stDataEditor"] [role="row"]:has([aria-checked="true"]) > div,
+                div[data-testid="stDataEditor"] tr:has(input[type="checkbox"]:checked) td {
+                    background-color: rgba(250, 204, 21, 0.28) !important;
+                }
+            </style>
+            """, unsafe_allow_html=True)
+
             k_tam_df = df_kartela.copy()
             for col in KARTELA_KOLONLARI:
                 if col not in k_tam_df.columns:
@@ -292,12 +344,14 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
             else:
                 k_maske = pd.Series(True, index=k_tam_df.index)
 
+            editor_key = f"kartela_editor_tablo_{k_ara.strip()}_{st.session_state['kartela_liste_rev']}"
+
             gorunen_k = k_tam_df[k_maske].copy().reset_index(drop=True)
             gorunen_k.insert(0, "sec", False)
             gorunen_k["eski_renk_no"] = gorunen_k["renk_no"]
             gorunen_k["kartela_foto_durum"] = gorunen_k["gorsel_url"].apply(lambda x: "✅ Yüklü" if str(x).strip() else "-")
 
-            st.caption("☑️ Silmek veya düzeltmek istediğiniz satırın başındaki **Seç** kutusunu işaretleyin (hücreye dokunarak doğrudan da düzenleyebilirsiniz).")
+            st.caption("☑️ Düzeltmek için **1 satır**, iki rengi tek renkte birleştirmek için **2 satır** işaretleyin.")
             duz_kartela = st.data_editor(
                 gorunen_k[["sec", "renk_no", "kalite_ad", "renk_adi", "kartela_foto_durum", "gorsel_url", "eski_renk_no", "_satir_idx"]],
                 num_rows="dynamic" if not k_ara.strip() else "fixed",
@@ -315,12 +369,20 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                     "eski_renk_no": None,
                     "_satir_idx": None,
                 },
-                key=f"kartela_editor_tablo_{k_ara.strip()}_{st.session_state['kartela_liste_rev']}"
+                key=editor_key
             )
 
             secili_satirlar = duz_kartela[duz_kartela["sec"] == True].copy() if "sec" in duz_kartela.columns else pd.DataFrame()
 
-            # --- MOBİL SATIR İŞARETLEME AKSİYON PANELİ (DÜZELT / SİL) ---
+            # Seçili satırları görsel rozetle de göster
+            if not secili_satirlar.empty:
+                secili_etiket_list = [
+                    f"🟡 **{str(r.get('renk_no', '')).strip()}** ({str(r.get('kalite_ad', '')).strip()} - {str(r.get('renk_adi', '')).strip() or '-'})"
+                    for _, r in secili_satirlar.iterrows()
+                ]
+                st.markdown(" &nbsp;|&nbsp; ".join(secili_etiket_list))
+
+            # --- MOBİL SATIR İŞARETLEME AKSİYON PANELİ (DÜZELT / BİRLEŞTİR / SİL) ---
             if not secili_satirlar.empty:
                 with st.container(border=True):
                     if len(secili_satirlar) == 1:
@@ -413,6 +475,136 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                                     st.session_state["kartela_liste_rev"] += 1
                                     st.rerun()
 
+                    elif len(secili_satirlar) == 2:
+                        s1 = secili_satirlar.iloc[0]
+                        s2 = secili_satirlar.iloc[1]
+                        idx1 = int(s1["_satir_idx"]) if pd.notna(s1.get("_satir_idx")) else -1
+                        idx2 = int(s2["_satir_idx"]) if pd.notna(s2.get("_satir_idx")) else -2
+                        kayit1 = k_tam_df.loc[idx1] if idx1 in k_tam_df.index else s1
+                        kayit2 = k_tam_df.loc[idx2] if idx2 in k_tam_df.index else s2
+
+                        r1_no = str(kayit1.get("renk_no", "")).strip()
+                        r1_kal = str(kayit1.get("kalite_ad", "")).strip()
+                        r1_ad = str(kayit1.get("renk_adi", "")).strip()
+
+                        r2_no = str(kayit2.get("renk_no", "")).strip()
+                        r2_kal = str(kayit2.get("kalite_ad", "")).strip()
+                        r2_ad = str(kayit2.get("renk_adi", "")).strip()
+
+                        st.markdown(f"#### 🔗 2 Renk Seçildi: `{r1_no}` ({r1_kal}) & `{r2_no}` ({r2_kal})")
+
+                        iki_aksiyon = st.radio(
+                            "2 Satır İşlemi",
+                            ["🔗 Tek Renkte Birleştir", "🗑️ İkisini Birden Sil"],
+                            horizontal=True,
+                            label_visibility="collapsed",
+                            key=f"krt_iki_aksiyon_{idx1}_{idx2}_{st.session_state['kartela_liste_rev']}",
+                        )
+
+                        if iki_aksiyon == "🔗 Tek Renkte Birleştir":
+                            hareket_map = _renk_hareket_sayilari_getir([r1_no, r2_no])
+                            h1 = hareket_map.get(r1_no, {"toplar": 0, "eslestirme": 0, "sevkiyat": 0, "toplam": 0})
+                            h2 = hareket_map.get(r2_no, {"toplar": 0, "eslestirme": 0, "sevkiyat": 0, "toplam": 0})
+
+                            def _hareket_ozet_metin(h):
+                                if h["toplam"] == 0:
+                                    return "⚪ Hareket YOK (0 kayıt)"
+                                parcalar = []
+                                if h["toplar"]:
+                                    parcalar.append(f"{h['toplar']} top")
+                                if h["eslestirme"]:
+                                    parcalar.append(f"{h['eslestirme']} eşleştirme")
+                                if h["sevkiyat"]:
+                                    parcalar.append(f"{h['sevkiyat']} sevkiyat")
+                                return f"🟢 Hareket VAR ({', '.join(parcalar)})"
+
+                            st.info(
+                                f"• **{r1_no}** ({r1_kal} - {r1_ad or '-'}): {_hareket_ozet_metin(h1)}\n\n"
+                                f"• **{r2_no}** ({r2_kal} - {r2_ad or '-'}): {_hareket_ozet_metin(h2)}"
+                            )
+
+                            # Biri hareketli diğeri hareketsizse otomatik hareketli olanı ana renk seç
+                            varsayilan_ana_idx = 0
+                            if h1["toplam"] == 0 and h2["toplam"] > 0:
+                                varsayilan_ana_idx = 1
+                                st.success(f"💡 Otomatik kural: **{r2_no}** hareketli, **{r1_no}** hareketsiz olduğu için **'{r2_no}'** ana renk olarak seçildi.")
+                            elif h2["toplam"] == 0 and h1["toplam"] > 0:
+                                varsayilan_ana_idx = 0
+                                st.success(f"💡 Otomatik kural: **{r1_no}** hareketli, **{r2_no}** hareketsiz olduğu için **'{r1_no}'** ana renk olarak seçildi.")
+                            elif h1["toplam"] > 0 and h2["toplam"] > 0:
+                                st.warning("⚠️ Her iki renkte de hareket mevcut! Kalacak ana rengi seçtiğinizde diğer rengin tüm topları, eşleştirmeleri ve sevkiyatları ana renge aktarılacaktır.")
+
+                            secenek_1 = f"{r1_no} — {r1_kal} ({r1_ad or '-'})"
+                            secenek_2 = f"{r2_no} — {r2_kal} ({r2_ad or '-'})"
+
+                            kalacak_secim = st.radio(
+                                "Hangi renk KALSIN? (Diğeri silinip buna birleştirilecek)",
+                                [secenek_1, secenek_2],
+                                index=varsayilan_ana_idx,
+                                key=f"krt_birlestir_ana_{idx1}_{idx2}_{st.session_state['kartela_liste_rev']}",
+                            )
+
+                            if kalacak_secim == secenek_1:
+                                ana_idx, sil_idx = idx1, idx2
+                                ana_kayit, sil_kayit = kayit1, kayit2
+                            else:
+                                ana_idx, sil_idx = idx2, idx1
+                                ana_kayit, sil_kayit = kayit2, kayit1
+
+                            ana_no = str(ana_kayit.get("renk_no", "")).strip()
+                            ana_kal = str(ana_kayit.get("kalite_ad", "")).strip()
+                            sil_no = str(sil_kayit.get("renk_no", "")).strip()
+                            sil_kal = str(sil_kayit.get("kalite_ad", "")).strip()
+
+                            b_bir1, b_bir2 = st.columns(2)
+                            with b_bir1:
+                                if st.button(f"🔗 Birleştir ({sil_no} → {ana_no})", type="primary", use_container_width=True, key=f"btn_krt_birlestir_onay_{idx1}_{idx2}"):
+                                    with st.spinner(f"'{sil_no}' kaydı '{ana_no}' rengine birleştiriliyor..."):
+                                        kalan_df = k_tam_df[k_tam_df["_satir_idx"] != sil_idx][KARTELA_KOLONLARI].copy()
+                                        # Ana rengin görseli yoksa silinen rengin görselini aktar
+                                        ana_g = str(ana_kayit.get("gorsel_url", "")).strip()
+                                        sil_g = str(sil_kayit.get("gorsel_url", "")).strip()
+                                        if not ana_g and sil_g:
+                                            kalan_df.loc[kalan_df["renk_no"] == ana_no, "gorsel_url"] = sil_g
+
+                                        bagli_ozet = _kartela_sheets_yaz(
+                                            kalan_df,
+                                            renk_no_degisimleri={sil_no: ana_no},
+                                            hedef_kalite_adi=ana_kal,
+                                        )
+                                    st.session_state["kartela_liste_rev"] += 1
+                                    onbellegi_temizle()
+                                    ek_notlar = []
+                                    if bagli_ozet.get("toplar"):
+                                        ek_notlar.append(f"{bagli_ozet['toplar']} top")
+                                    if bagli_ozet.get("eslestirme"):
+                                        ek_notlar.append(f"{bagli_ozet['eslestirme']} boyahane eşleştirmesi")
+                                    if bagli_ozet.get("sevkiyat"):
+                                        ek_notlar.append(f"{bagli_ozet['sevkiyat']} sevkiyat satırı")
+                                    aktarim_mesaj = f" (Aktarılan kayıt: {', '.join(ek_notlar)})" if ek_notlar else " (Hareketsiz renk temizlendi)"
+                                    st.session_state["basari_mesaji"] = f"🔗 **{sil_no} ({sil_kal})** rengi **{ana_no} ({ana_kal})** renginde birleştirildi!{aktarim_mesaj}"
+                                    st.rerun()
+                            with b_bir2:
+                                if st.button("↩️ Vazgeç", use_container_width=True, key=f"btn_krt_birlestir_iptal_{idx1}_{idx2}"):
+                                    st.session_state["kartela_liste_rev"] += 1
+                                    st.rerun()
+
+                        else:
+                            b_2sil1, b_2sil2 = st.columns(2)
+                            with b_2sil1:
+                                if st.button("🗑️ Seçili 2 Rengi Sil", type="primary", use_container_width=True, key=f"btn_krt_iki_sil_{idx1}_{idx2}"):
+                                    with st.spinner("Seçili 2 kartela kaydı siliniyor..."):
+                                        kalan_df = k_tam_df[~k_tam_df["_satir_idx"].isin({idx1, idx2})][KARTELA_KOLONLARI].copy()
+                                        _kartela_sheets_yaz(kalan_df)
+                                    st.session_state["kartela_liste_rev"] += 1
+                                    onbellegi_temizle()
+                                    st.session_state["basari_mesaji"] = f"🗑️ **{r1_no}** ve **{r2_no}** karteladan silindi!"
+                                    st.rerun()
+                            with b_2sil2:
+                                if st.button("↩️ Seçimi Temizle", use_container_width=True, key=f"btn_krt_iki_iptal_{idx1}_{idx2}"):
+                                    st.session_state["kartela_liste_rev"] += 1
+                                    st.rerun()
+
                     else:
                         silinecek_idx_set = {int(x) for x in secili_satirlar["_satir_idx"].dropna().tolist()}
                         ornek_etiketler = [
@@ -421,7 +613,7 @@ def render_renk_eslestirme(df_eslestirme, df_kartela=None):
                         ]
                         ek_sayi_not = f" ve +{len(secili_satirlar) - 4} kayıt daha" if len(secili_satirlar) > 4 else ""
                         st.markdown(f"#### 🗑️ Toplu Silme: **{len(secili_satirlar)}** kartela seçildi")
-                        st.caption(f"Seçilenler: {', '.join(ornek_etiketler)}{ek_sayi_not} (Tek satırı düzeltmek için yalnızca 1 satır işaretleyin.)")
+                        st.caption(f"Seçilenler: {', '.join(ornek_etiketler)}{ek_sayi_not} (Düzeltmek için 1, birleştirmek için 2 satır işaretleyin.)")
                         b_tsil1, b_tsil2 = st.columns(2)
                         with b_tsil1:
                             if st.button(f"🗑️ Seçili {len(secili_satirlar)} Kaydı Sil", type="primary", use_container_width=True, key="btn_krt_toplu_sil_onay"):
