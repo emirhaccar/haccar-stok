@@ -5,6 +5,8 @@ import uuid
 import json
 import difflib
 import re
+import urllib.request
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import pandas as pd
@@ -50,6 +52,7 @@ from email_service import ceki_listesi_otomatik_mail_gonder
 
 _BEKLEYEN_ISLEMLER = {}
 _KULLANICI_ADIM_BEKLEYEN = {}
+_AKTIF_SAYIM_OTURUMLARI = {}
 _SOHBET_GECMISI = {}
 _VERI_CACHE = {}
 _CACHE_TTL_SN = 300.0
@@ -196,6 +199,294 @@ def _metin_normalize_tr(metin):
     tr_map = str.maketrans("çğıöşüâîû", "cgiosuaiu")
     s = tr_kucuk(str(metin or "").strip()).translate(tr_map)
     return re.sub(r"[^\w\s]", " ", s).strip()
+
+
+def _metre_listesi_cikar(metin):
+    """Seri sayım metninden (örn: '52.4, 48, 61,2 50') geçerli top metrelerini ayıklar."""
+    temiz = str(metin or "").strip()
+    if not temiz:
+        return []
+    # Virgüllü ondalıkları (48,5 -> 48.5) noktaya çevir, ayraç olarak boşluk/virgül/noktalı virgül kullan
+    temiz = re.sub(r"(\d+),(\d+)", r"\1.\2", temiz)
+    parcalar = re.split(r"[\s,;/\n\t]+", temiz)
+    metreler = []
+    for p in parcalar:
+        p_clean = re.sub(r"(mt|m|metre)$", "", p.strip().lower())
+        if not p_clean:
+            continue
+        if re.fullmatch(r"\d+(\.\d+)?", p_clean):
+            val = float(p_clean)
+            if 0.5 <= val <= 500.0:
+                metreler.append(round(val, 2))
+        else:
+            # Sayı dışı kelime içeriyorsa seri metre satırı değildir
+            return []
+    return metreler
+
+
+def _sayim_oturumu_baslat(user_id, renk_no="", kalite_ad="", renk_adi="", renk_veya_kalite="", raf_no="", durum="Depoda"):
+    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+    toplar_baslik_kontrol()
+    df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
+
+    hedef_r_no = str(renk_no or "").strip()
+    k_ad = str(kalite_ad or "").strip()
+    r_ad = str(renk_adi or "").strip()
+    yeni_acildi = False
+
+    if hedef_r_no and not df_krt.empty:
+        esl = df_krt[df_krt["renk_no"].astype(str).str.strip() == hedef_r_no]
+        if not esl.empty:
+            k_ad = str(esl.iloc[0].get("kalite_ad", "")).strip() or k_ad
+            r_ad = str(esl.iloc[0].get("renk_adi", "")).strip() or r_ad
+        elif k_ad:
+            ws_kartela.append_row(
+                [metin_hucre_temizle(hedef_r_no), metin_hucre_temizle(k_ad), metin_hucre_temizle(r_ad), ""],
+                value_input_option="USER_ENTERED",
+            )
+            _cache_temizle("kartela")
+            yeni_acildi = True
+        else:
+            return (
+                f"⚠️ `{hedef_r_no}` kartelada kayıtlı değil.\n"
+                f"Yeni açarak sayım başlatmak için şu formatta yazın:\n"
+                f"`sayım aç: {hedef_r_no} | Kalite Adı | Renk Adı | Raf`"
+            )
+    elif not hedef_r_no:
+        adaylar = _akilli_kartela_adaylari_bul(renk_veya_kalite or f"{k_ad} {r_ad}", df_krt, max_aday=1)
+        if not adaylar:
+            return (
+                f"⚠️ *'{renk_veya_kalite or k_ad}'* kartelada bulunamadı.\n"
+                f"Yeni kartela açıp sayım başlatmak için:\n"
+                f"`sayım aç: RenkNo | Kalite Adı | Renk Adı | Raf`"
+            )
+        _, hedef_r_no, k_ad, r_ad, _, _ = adaylar[0]
+
+    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
+    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
+    durum_temiz = "Hatalı" if str(durum).strip().lower().startswith("hat") else "Depoda"
+
+    with _ISLEM_KILIDI:
+        _AKTIF_SAYIM_OTURUMLARI[user_id] = {
+            "renk_no": hedef_r_no,
+            "kalite_ad": k_ad,
+            "renk_adi": r_ad,
+            "raf_no": str(raf_no or "").strip(),
+            "durum": durum_temiz,
+            "son_id": son_id,
+            "toplam_top": 0,
+            "toplam_mt": 0.0,
+            "son_parti": None,
+        }
+
+    yeni_not = " _(Yeni kartela açıldı)_" if yeni_acildi else ""
+    return (
+        f"🟢 *SERİ SAYIM MODU AÇILDI*{yeni_not}\n"
+        f"• *Kartela:* `{hedef_r_no}` — *{k_ad} {r_ad}*\n"
+        f"• *Raf / Havuz:* `{raf_no or '-'}` • *{durum_temiz}*\n"
+        f"────────────────────\n"
+        f"Şimdi sadece top metrelerini peş peşe yazın veya sesle okuyun:\n"
+        f"Örn: `52.4, 48, 55.2, 60.1, 49.5`\n\n"
+        f"• Hata olursa: `geri al`\n"
+        f"• Raf/Renk değişince: `raf B2` veya `renk 5322`\n"
+        f"• Bitince: `sayım kapat`"
+    )
+
+
+def _sayim_partisi_kaydet(user_id, metreler, kullanici_adi="Telegram Sayım"):
+    with _ISLEM_KILIDI:
+        oturum = _AKTIF_SAYIM_OTURUMLARI.get(user_id)
+    if not oturum:
+        return "⚠️ Aktif sayım oturumu bulunamadı."
+
+    gecerli = [round(float(m), 2) for m in metreler if float(m) > 0]
+    if not gecerli:
+        return "⚠️ Geçerli metre bulunamadı."
+
+    zaman = simdi_damga()
+    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+    yeni_satirlar = []
+    baslangic_id = oturum["son_id"]
+    cur_id = baslangic_id
+
+    for mt_v in gecerli:
+        cur_id += 1
+        yeni_satirlar.append([
+            cur_id,
+            oturum["renk_no"],
+            "Depo Sayım",
+            "-",
+            tr_sayi_yaz(mt_v),
+            tr_sayi_yaz(0.0),
+            oturum["durum"],
+            "",
+            kullanici_adi,
+            zaman,
+            metin_hucre_temizle(oturum["raf_no"]),
+            f"[{tarih_kisa} Seri Sayım]",
+        ])
+
+    ws_toplar.append_rows(yeni_satirlar, value_input_option="USER_ENTERED")
+    _cache_temizle("toplar")
+
+    parti_mt = round(sum(gecerli), 2)
+    with _ISLEM_KILIDI:
+        oturum["son_id"] = cur_id
+        oturum["toplam_top"] += len(gecerli)
+        oturum["toplam_mt"] = round(oturum["toplam_mt"] + parti_mt, 2)
+        oturum["son_parti"] = {
+            "baslangic_id": baslangic_id + 1,
+            "bitis_id": cur_id,
+            "adet": len(gecerli),
+            "metre": parti_mt,
+        }
+        ozet_top = oturum["toplam_top"]
+        ozet_mt = oturum["toplam_mt"]
+
+    return (
+        f"✅ *+{len(gecerli)} Top ({parti_mt:,.2f} mt)* → `#{baslangic_id + 1}..#{cur_id}`\n"
+        f"📦 `{oturum['renk_no']}` {oturum['kalite_ad']} {oturum['renk_adi']} | Raf: `{oturum['raf_no'] or '-'}`\n"
+        f"📊 Oturum Toplamı: *{ozet_top} Top* • *{ozet_mt:,.2f} mt*"
+    )
+
+
+def _sayim_son_parti_geri_al(user_id):
+    with _ISLEM_KILIDI:
+        oturum = _AKTIF_SAYIM_OTURUMLARI.get(user_id)
+        if not oturum or not oturum.get("son_parti"):
+            return "⚠️ Geri alınacak bir son parti bulunmuyor."
+        parti = oturum["son_parti"]
+
+    silinecek_idler = {str(i) for i in range(parti["baslangic_id"], parti["bitis_id"] + 1)}
+    tum_satirlar = ws_toplar.get_all_values()
+    if len(tum_satirlar) <= 1:
+        return "⚠️ Tablo boş."
+
+    baslik = tum_satirlar[0]
+    kalan = [baslik] + [r for r in tum_satirlar[1:] if str(r[0]).strip() not in silinecek_idler]
+    ws_toplar.clear()
+    ws_toplar.update("A1", kalan, value_input_option="USER_ENTERED")
+    _cache_temizle("toplar")
+
+    with _ISLEM_KILIDI:
+        oturum["son_id"] = parti["baslangic_id"] - 1
+        oturum["toplam_top"] = max(0, oturum["toplam_top"] - parti["adet"])
+        oturum["toplam_mt"] = round(max(0.0, oturum["toplam_mt"] - parti["metre"]), 2)
+        oturum["son_parti"] = None
+
+    return f"↩️ *Geri Alındı:* Son *{parti['adet']} Top* ({parti['metre']:,.2f} mt) silindi."
+
+
+def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram Dosya"):
+    try:
+        if dosya_adi.lower().endswith(".csv"):
+            df = pd.read_csv(io.BytesIO(dosya_bytes))
+        else:
+            df = pd.read_excel(io.BytesIO(dosya_bytes))
+    except Exception as e:
+        return f"❌ Dosya okunamadı: `{e}`"
+
+    if df.empty:
+        return "⚠️ Yüklenen dosya boş."
+
+    kolon_map = {_metin_normalize_tr(c): c for c in df.columns}
+    col_renk_no = next((kolon_map[k] for k in ("renk no", "renk kodu", "kod", "kartela", "renk_no") if k in kolon_map), None)
+    col_kalite = next((kolon_map[k] for k in ("kalite", "kalite adi", "kalite ad", "kumas", "kalite_ad") if k in kolon_map), None)
+    col_renk_ad = next((kolon_map[k] for k in ("renk", "renk adi", "renk ad", "renk_adi") if k in kolon_map), None)
+    col_metre = next((kolon_map[k] for k in ("metre", "mt", "metraj", "uzunluk") if k in kolon_map), None)
+    col_kg = next((kolon_map[k] for k in ("kg", "kilo", "agirlik") if k in kolon_map), None)
+    col_raf = next((kolon_map[k] for k in ("raf", "raf no", "raf_no", "konum") if k in kolon_map), None)
+    col_durum = next((kolon_map[k] for k in ("durum", "havuz", "kalite durumu") if k in kolon_map), None)
+
+    if not col_metre:
+        return "⚠️ Dosyada `metre` (veya `mt`) kolonu bulunamadı."
+    if not col_renk_no and not col_kalite:
+        return "⚠️ Dosyada en azından `renk_no` veya `kalite_ad` kolonu bulunmalıdır."
+
+    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+    toplar_baslik_kontrol()
+
+    df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
+    mevcut_kodlar = set(df_krt["renk_no"].astype(str).str.strip().tolist()) if not df_krt.empty else set()
+
+    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
+    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
+
+    yeni_kartelalar = []
+    yeni_toplar = []
+    zaman = simdi_damga()
+    tarih_kisa = datetime.now().strftime("%d.%m.%Y")
+    toplam_mt = 0.0
+    hatali_satir = 0
+
+    for _, row in df.iterrows():
+        mt_v = sayi_temizle(row.get(col_metre, 0))
+        if mt_v <= 0:
+            continue
+
+        r_no = str(row.get(col_renk_no, "")).strip() if col_renk_no else ""
+        k_ad = str(row.get(col_kalite, "")).strip() if col_kalite else ""
+        r_ad = str(row.get(col_renk_ad, "")).strip() if col_renk_ad else ""
+
+        if r_no.endswith(".0"):
+            r_no = r_no[:-2]
+
+        if not r_no and (k_ad or r_ad):
+            aday = _akilli_kartela_adaylari_bul(f"{k_ad} {r_ad}", df_krt, max_aday=1)
+            if aday and aday[0][0] >= 0.70:
+                r_no = aday[0][1]
+
+        if not r_no:
+            hatali_satir += 1
+            continue
+
+        if r_no not in mevcut_kodlar:
+            mevcut_kodlar.add(r_no)
+            yeni_kartelalar.append([
+                metin_hucre_temizle(r_no),
+                metin_hucre_temizle(k_ad or "Tanımsız Kalite"),
+                metin_hucre_temizle(r_ad),
+                "",
+            ])
+
+        kg_v = sayi_temizle(row.get(col_kg, 0)) if col_kg else 0.0
+        raf_v = str(row.get(col_raf, "")).strip() if col_raf else ""
+        durum_raw = str(row.get(col_durum, "Depoda")).strip() if col_durum else "Depoda"
+        durum_v = "Hatalı" if durum_raw.lower().startswith("hat") else "Depoda"
+
+        son_id += 1
+        toplam_mt += mt_v
+        yeni_toplar.append([
+            son_id,
+            r_no,
+            "Toplu Sayım",
+            "-",
+            tr_sayi_yaz(mt_v),
+            tr_sayi_yaz(kg_v),
+            durum_v,
+            "",
+            kullanici_adi,
+            zaman,
+            metin_hucre_temizle(raf_v),
+            f"[{tarih_kisa} Excel/CSV Sayım]",
+        ])
+
+    if not yeni_toplar:
+        return "⚠️ Dosyada içe aktarılacak geçerli satır bulunamadı."
+
+    if yeni_kartelalar:
+        ws_kartela.append_rows(yeni_kartelalar, value_input_option="USER_ENTERED")
+    ws_toplar.append_rows(yeni_toplar, value_input_option="USER_ENTERED")
+    _cache_temizle()
+
+    ek_uyari = f"\n• *Atlanan (Kodsuz) Satır:* {hatali_satir}" if hatali_satir else ""
+    return (
+        f"📥 *TOPLU SAYIM DOSYASI AKTARILDI*\n"
+        f"• *Eklenen Top:* *{len(yeni_toplar)} Top*\n"
+        f"• *Toplam Metraj:* *{toplam_mt:,.2f} mt*\n"
+        f"• *Yeni Açılan Kartela:* *{len(yeni_kartelalar)} Adet*"
+        f"{ek_uyari}"
+    )
 
 
 def _tum_musteri_kayitlarini_getir(taze=False):
@@ -520,10 +811,86 @@ def _tam_sistem_baglami():
     }
 
 
+def _deepseek_json_cagir(deepseek_key, sistem_prompt, kullanici_mesaji):
+    url = "https://api.deepseek.com/chat/completions"
+    payload = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": sistem_prompt},
+            {"role": "user", "content": kullanici_mesaji},
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.1,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {deepseek_key}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    ham_cevap = body["choices"][0]["message"]["content"].strip()
+    if "```" in ham_cevap:
+        ham_cevap = re.sub(r"^```[a-zA-Z]*\n?", "", ham_cevap)
+        ham_cevap = re.sub(r"\n?```$", "", ham_cevap).strip()
+    return json.loads(ham_cevap)
+
+
+def _gemini_json_cagir(gemini_key, prompt, ses_bytes=None, mime_tipi="audio/ogg", metin_komut=None):
+    client = genai.Client(api_key=gemini_key)
+    aday_modeller = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro"]
+    try:
+        aktif_modeller = [
+            m.name.replace("models/", "")
+            for m in client.models.list()
+            if "generateContent" in (getattr(m, "supported_actions", None) or [])
+            and ("flash" in m.name.lower() or "pro" in m.name.lower())
+        ]
+        for am in aktif_modeller:
+            if am not in aday_modeller:
+                aday_modeller.append(am)
+    except Exception:
+        pass
+
+    son_hata = None
+    for model_adi in aday_modeller:
+        try:
+            if ses_bytes is not None:
+                icerik = [prompt, gtypes.Part.from_bytes(data=ses_bytes, mime_type=mime_tipi)]
+            else:
+                icerik = [prompt, f"Patronun mesajı: {metin_komut}"]
+
+            resp = client.models.generate_content(
+                model=model_adi,
+                contents=icerik,
+                config=gtypes.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.1,
+                ),
+            )
+            ham_cevap = (resp.text or "").strip()
+            if not ham_cevap:
+                continue
+            if "```" in ham_cevap:
+                ham_cevap = re.sub(r"^```[a-zA-Z]*\n?", "", ham_cevap)
+                ham_cevap = re.sub(r"\n?```$", "", ham_cevap).strip()
+            return json.loads(ham_cevap)
+        except Exception as e:
+            son_hata = e
+            continue
+    raise RuntimeError(f"Gemini yanıt vermedi: {son_hata}")
+
+
 def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_komut=None):
-    api_key = _secrets_den_deger_bul(["GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key"])
-    if not api_key:
-        return None, "⚠️ Secrets kasasında `GEMINI_API_KEY` bulunamadı."
+    deepseek_key = _secrets_den_deger_bul(["DEEPSEEK_API_KEY", "deepseek_api_key"])
+    gemini_key = _secrets_den_deger_bul(["GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key"])
+
+    if not deepseek_key and not gemini_key:
+        return None, "⚠️ Secrets kasasında `DEEPSEEK_API_KEY` veya `GEMINI_API_KEY` bulunamadı."
 
     baglam = _tam_sistem_baglami()
 
@@ -537,17 +904,17 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "SENİN DÜŞÜNME BİÇİMİN VE İŞLETME JARGONU:\n"
         "1. Patron (Emir Bey) seninle yazılım komutu gibi değil, sahadaki depo şefiyle konuşur gibi doğal, kısa ve eksiltili cümlelerle konuşur. Satır aralarını ve gerçek niyeti tıpkı tecrübeli bir insan gibi çıkar.\n"
         "2. SOHBET SÜREKLİLİĞİ: Eğer kullanıcı yarım veya zamirli bir takip cümlesi kurarsa ('peki bu ay?', 'iadeleri de düş', 'bunu PDF gönder', 'kimlere sevk etmişiz bu renkten', '2 top daha ekle', 'onu hatalıya ayır'), MUTLAKA '7. SON SOHBET GEÇMİŞİ' içindeki bir önceki konuyu, firmayı, fiş numarasını veya kumaşı/renk kodunu devralarak niyeti tamamla.\n"
-        "3. TEKSTİL & DOKUMA SEKTÖRÜ SÖZLÜĞÜ:\n"
-        "   - Kaliteler: Süper tafta, memory tafta, vera organze, turlu krep, aerobin crinkle saten, abraham saten, ipek şantuk vb. Yazım hatalarını veya kısaltmaları kartela ve müşteri listesindeki en yakın gerçek kayıtla eşleştir.\n"
+        "3. DEPO SAYIM KOMUTLARI: Kullanıcı depoda seri sayım başlatmak isterse ('sayım aç 5321 süper tafta siyah raf A1', '5321 sayımına başla'), aksiyon='sayim_baslat' seç ve renk_no, kalite_ad, renk_adi, renk_veya_kalite, raf_no alanlarını doldur.\n"
+        "4. TEKSTİL & DOKUMA SEKTÖRÜ SÖZLÜĞÜ:\n"
+        "   - Kaliteler: Süper tafta, memory tafta, vera organze, turlu krep, aerobin crinkle saten, abraham saten, ipek şantuk vb.\n"
         "   - 'Top / Rulo': Tekstil rulosu (her birinin benzersiz ID numarası ve metresi vardır).\n"
         "   - 'Çeki / Çeki listesi / İrsaliye / Fiş': Sevkiyat belgesi ve PDF'i.\n"
         "   - 'Defolu / İkinci kalite / Hatalı / Lekeli / Patlak': Hatalı havuzu.\n"
         "   - 'Kesim / Parsiyel / Parça': Bir toptan belli bir metre kesilip satılması veya numune/fire düşülmesi.\n"
-        "   - 'Gelen / Boyahaneden inen / İnen mallar': Bugün veya yakın tarihte stoğa giren toplar.\n"
         "   - 'Mahsup / Cari / Mutabakat / Ne aldılar / Ne gönderdik / Kimlere sevk etmişiz': Müşteri sevkiyat ve iade hesap özeti.\n"
-        "4. ÖĞRENME & HAFIZA: Kullanıcı bir kural, kısaltma, tercih veya hatırlatma söylerse ('bundan sonra ...', 'unutma ...', '... deyince ... anla', 'not al ...'), aksiyon='hafiza_ogren' seç ve kuralı netleştirip 'kural_notu' alanına yaz.\n"
-        "5. GERÇEKLİK KURALI: Veri tabanındaki listelerde olmayan Top ID, fiş no, müşteri veya metre rakamı ASLA UYDURMA. Emin olmadığın kritik bir yazma işleminde (sevkiyat/kesim/silme) eksik bilgi varsa aksiyon='yanit_ver' ile insani ve kısa bir netleştirme sorusu sor.\n"
-        "6. Her zaman TEK BİR JSON NESNESİ ({...}) döndür.\n\n"
+        "5. ÖĞRENME & HAFIZA: Kullanıcı bir kural, kısaltma, tercih veya hatırlatma söylerse ('bundan sonra ...', 'unutma ...', '... deyince ... anla', 'not al ...'), aksiyon='hafiza_ogren' seç ve kuralı netleştirip 'kural_notu' alanına yaz.\n"
+        "6. GERÇEKLİK KURALI: Veri tabanındaki listelerde olmayan Top ID, fiş no, müşteri veya metre rakamı ASLA UYDURMA.\n"
+        "7. Her zaman TEK BİR JSON NESNESİ ({...}) döndür.\n\n"
         f"0. ÖĞRENİLMİŞ İŞLETME HAFIZASI & PATRON KURALLARI:\n{baglam['kalici_hafiza']}\n\n"
         f"1. DEPO STOK ÖZETİ:\n{baglam['ozet']}\n\n"
         f"2. DEPODAKİ SON TOPLAR:\n{baglam['depoda_detay']}\n\n"
@@ -559,14 +926,14 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "YALNIZCA aşağıdaki JSON nesnesini döndür:\n"
         "{\n"
         '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
-        '  "aksiyon": "yanit_ver" | "hafiza_ogren" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "musteri_mutabakat" | "sevkiyat_hazirla" | "hatali_satis" | "iade_stok_ekle" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
+        '  "aksiyon": "yanit_ver" | "sayim_baslat" | "hafiza_ogren" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "musteri_mutabakat" | "sevkiyat_hazirla" | "hatali_satis" | "iade_stok_ekle" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
         '  "yanit_metni": "aksiyon yanit_ver ise insani, doğal, net ve yalnızca gerçek verilere dayalı Türkçe cevap",\n'
         '  "kural_notu": "aksiyon hafiza_ogren ise kalıcı kaydedilecek kural/jargon özeti",\n'
-        '  "kategori": "aksiyon hafiza_ogren ise kategori (Müşteri Kısaltması / Kumaş Jargonu / Sevkiyat Tercihi / Genel)",\n'
-        '  "arama_filtre": "dahil edilecek kalite/renk/firma filtresi (yoksa boş string)",\n'
-        '  "haric_filtre": "hariç tutulacak kalite veya renk (yoksa boş string)",\n'
+        '  "kategori": "aksiyon hafiza_ogren ise kategori",\n'
+        '  "arama_filtre": "dahil edilecek kalite/renk/firma filtresi",\n'
+        '  "haric_filtre": "hariç tutulacak kalite veya renk",\n'
         '  "donem_ay": "musteri_mutabakat için MM.YYYY formatında ay-yıl veya \'tumu\'",\n'
-        '  "firma": "sevkiyat, hatali_satis, iade, mutabakat veya musteri_ekle için firma adı (tüm müşteriler soruluyorsa boş bırak)",\n'
+        '  "firma": "firma adı (tüm müşteriler soruluyorsa boş bırak)",\n'
         '  "telefon": "",\n'
         '  "eposta": "",\n'
         '  "adres": "",\n'
@@ -586,69 +953,49 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "fis_no": ""\n'
         "}\n\n"
         "AKSİYON YÖNLENDİRME İPUÇLARI:\n"
-        "- Müşteriye giden kumaşlar, 'kimlere sevk etmişiz', sevkiyat/iade raporu, cari mutabakat veya tek başına müşteri adı yazılıp geçmiş sorulursa -> 'musteri_mutabakat' (dönem belirtilmediyse 'donem_ay'='tumu', kumaş/renk varsa 'arama_filtre' veya 'renk_no' içine yaz; müşteri belirtilmediyse 'firma' boş kalsın).\n"
+        "- Seri sayım başlatma ('sayım aç', 'sayıma başla') -> 'sayim_baslat'.\n"
+        "- Müşteriye giden kumaşlar, 'kimlere sevk etmişiz', sevkiyat/iade raporu, cari mutabakat -> 'musteri_mutabakat' (dönem belirtilmediyse 'donem_ay'='tumu', kumaş/renk varsa 'arama_filtre' veya 'renk_no' içine yaz; müşteri belirtilmediyse 'firma' boş kalsın).\n"
         "- Görsel/katalog/WhatsApp'a atmalık stok resmi -> 'hazir_stok_gorseli'.\n"
-        "- Top bazlı döküm ('hangi toplar var', 'hatalıları dök', 'kaç metrelik toplar var') -> 'top_listesi' (hatalı soruluyorsa 'hedef_durum'='Hatalı').\n"
-        "- Özet stok, analiz, karşılaştırma, tavsiye veya eksik bilgi netleştirme -> 'yanit_ver'.\n"
+        "- Top bazlı döküm -> 'top_listesi'.\n"
+        "- Özet stok, analiz, karşılaştırma veya netleştirme -> 'yanit_ver'.\n"
         "- Hatalı havuzdan satış veya parça kesim -> 'hatali_satis'.\n"
-        "- Depodan müşteriye sevkiyat / çıkış -> 'sevkiyat_hazirla'.\n"
+        "- Depodan müşteriye sevkiyat -> 'sevkiyat_hazirla'.\n"
         "- Müşteriden dönen iade -> 'iade_stok_ekle'.\n"
         "- Numune/fire düşümü -> 'numune_dus', hatalıya ayırma -> 'hatali_ayir', sağlama alma -> 'saglam_al', raf güncelleme -> 'raf_guncelle', çeki listesi/fiş PDF -> 'fis_pdf_gonder', cari açma -> 'musteri_ekle', kartela açma -> 'kartela_ekle', fiş iptali -> 'sevkiyat_iptal'."
     )
 
-    aday_modeller = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
-    veri = None
+    parsed = None
     son_hata = None
-    client = genai.Client(api_key=api_key)
 
-    for idx, model_adi in enumerate(aday_modeller):
+    if ses_bytes is not None:
+        if not gemini_key:
+            return None, "⚠️ Ses kaydı çözmek için Secrets kasasında `GEMINI_API_KEY` gereklidir."
         try:
-            if ses_bytes is not None:
-                icerik = [prompt, gtypes.Part.from_bytes(data=ses_bytes, mime_type=mime_tipi)]
-            else:
-                icerik = [prompt, f"Patronun mesajı: {metin_komut}"]
-
-            resp = client.models.generate_content(
-                model=model_adi,
-                contents=icerik,
-                config=gtypes.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.1,
-                ),
-            )
-            ham_cevap = (resp.text or "").strip()
-            if not ham_cevap:
-                continue
-
-            if "```" in ham_cevap:
-                ham_cevap = re.sub(r"^```[a-zA-Z]*\n?", "", ham_cevap)
-                ham_cevap = re.sub(r"\n?```$", "", ham_cevap).strip()
-
-            parsed = json.loads(ham_cevap)
-            if isinstance(parsed, list):
-                parsed = parsed[0] if (parsed and isinstance(parsed[0], dict)) else {}
-            if not isinstance(parsed, dict):
-                parsed = {"aksiyon": "yanit_ver", "yanit_metni": str(parsed)}
-
-            if (
-                idx == 0
-                and parsed.get("aksiyon") == "yanit_ver"
-                and len(str(parsed.get("yanit_metni", "")).strip()) < 15
-            ):
-                veri = parsed
-                continue
-
-            veri = parsed
-            break
+            parsed = _gemini_json_cagir(gemini_key, prompt, ses_bytes=ses_bytes, mime_tipi=mime_tipi)
         except Exception as e:
             son_hata = e
-            continue
+    else:
+        if deepseek_key:
+            try:
+                parsed = _deepseek_json_cagir(deepseek_key, prompt, f"Patronun mesajı: {metin_komut}")
+            except Exception as e:
+                son_hata = e
+        if parsed is None and gemini_key:
+            try:
+                parsed = _gemini_json_cagir(gemini_key, prompt, metin_komut=metin_komut)
+            except Exception as e:
+                son_hata = e
 
-    if veri is None:
+    if parsed is None:
         raise RuntimeError(f"Yapay zeka yanıt vermedi: {son_hata}")
 
-    _sohbet_gecmisi_ekle(user_id, "Emir", veri.get("transkript") or metin_komut or "")
-    return veri, None
+    if isinstance(parsed, list):
+        parsed = parsed[0] if (parsed and isinstance(parsed[0], dict)) else {}
+    if not isinstance(parsed, dict):
+        parsed = {"aksiyon": "yanit_ver", "yanit_metni": str(parsed)}
+
+    _sohbet_gecmisi_ekle(user_id, "Emir", parsed.get("transkript") or metin_komut or "")
+    return parsed, None
 
 
 def _musteri_mutabakat_raporu_getir(firma_sorgu="", donem_ay="", kumas_filtre=""):
@@ -1573,13 +1920,15 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             return
         yardim = (
             "🧵 *Haccar Tekstil Akıllı ERP Depo & Sevkiyat Asistanı*\n\n"
-            "Benimle günlük konuşma dilinle yazışabilir veya ses kaydı atabilirsin:\n"
-            "• _\"Abraham kahverengi stokta ne kadar var\"_ → ardından _\"kimlere sevk etmişiz bu renkten\"_\n"
+            "*1. Seri Depo Sayımı (1.500 Top Hızlı Giriş):*\n"
+            "• `sayım aç: 5321 Süper Tafta Siyah | Raf A1` (Yeni kartela ise: `sayım aç: 5321 | Süper Tafta | Siyah | A1`)\n"
+            "• Ardından metreleri peş peşe yazın veya sesle okuyun: `52.4, 48, 55.2, 60.1`\n"
+            "• Hatalı girişte `geri al` • Raf/Renk değişince `raf B2` / `renk 5322` • Bitince `sayım kapat`\n"
+            "• Hazır `.xlsx` veya `.csv` sayım dosyasını doğrudan sohbete sürükleyip atabilirsiniz.\n\n"
+            "*2. Doğal Dil Depo & Sevkiyat:*\n"
+            "• _\"Abraham kahverengi stokta ne kadar var\"_ → _\"kimlere sevk etmişiz bu renkten\"_\n"
             "• _\"Genç Ümit'e 4 top siyah süper tafta çıkalım\"_\n"
-            "• _\"Bugün boyahaneden inenleri göster\"_\n"
-            "• _\"Hatalıdaki 142 nolu toptan 25 metre kesmişiz, Genç Ümit'e yaz\"_\n"
-            "• _\"Bundan sonra Genç Ümit deyince Genç Ümit Tekstil'i anla\"_\n"
-            "• `/yenile` — Google Sheets verilerini anında tazeler"
+            "• `/yenile` — Google Sheets önbelleğini sıfırlar"
         )
         bot.reply_to(message, yardim)
 
@@ -1588,7 +1937,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         if not yetkili_mi(message):
             return
         _cache_temizle()
-        bot.reply_to(message, "🔄 Veritabanı önbelleği sıfırlandı; bir sonraki sorguda canlı tablo okunacak.")
+        bot.reply_to(message, "🔄 Veritabanı önbelleği sıfırlandı; canlı tablo okunacak.")
 
     @bot.message_handler(commands=["stok"])
     def cmd_stok(message):
@@ -1605,6 +1954,19 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         aksiyon = str(cozum.get("aksiyon", "yanit_ver")).strip().lower()
         baslik_prefix = f"🗣️ _\"{transkript}\"_\n\n" if (sesli_mi and transkript) else ""
         kullanici_adi = f"Telegram ({message.from_user.first_name or 'Emir'})"
+
+        if aksiyon == "sayim_baslat":
+            sonuc = _sayim_oturumu_baslat(
+                user_id=uid,
+                renk_no=str(cozum.get("renk_no", "")).strip(),
+                kalite_ad=str(cozum.get("kalite_ad", "")).strip(),
+                renk_adi=str(cozum.get("renk_adi", "")).strip(),
+                renk_veya_kalite=str(cozum.get("renk_veya_kalite", "")).strip(),
+                raf_no=str(cozum.get("raf_no", "")).strip(),
+                durum=str(cozum.get("hedef_durum", "Depoda")).strip(),
+            )
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            return
 
         if aksiyon == "hafiza_ogren":
             kural = str(cozum.get("kural_notu") or cozum.get("yanit_metni") or transkript).strip()
@@ -1783,6 +2145,26 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         _sohbet_gecmisi_ekle(uid, "Asistan", yanit)
         _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + yanit)
 
+    @bot.message_handler(content_types=["document"])
+    def handle_document(message):
+        if not yetkili_mi(message):
+            return
+        doc = message.document
+        dosya_adi = str(getattr(doc, "file_name", "") or "").strip()
+        if not (dosya_adi.lower().endswith(".xlsx") or dosya_adi.lower().endswith(".csv")):
+            bot.reply_to(message, "⚠️ Toplu sayım aktarımı için `.xlsx` veya `.csv` dosyası gönderin.")
+            return
+
+        bekle = bot.reply_to(message, f"📥 `{dosya_adi}` işleniyor...")
+        try:
+            dosya_bilgi = bot.get_file(doc.file_id)
+            dosya_bytes = bot.download_file(dosya_bilgi.file_path)
+            kullanici_adi = f"Telegram ({message.from_user.first_name or 'Emir'})"
+            sonuc = _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi=kullanici_adi)
+            bot.edit_message_text(sonuc, chat_id=message.chat.id, message_id=bekle.message_id)
+        except Exception as e:
+            bot.edit_message_text(f"❌ Dosya aktarım hatası: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
+
     @bot.message_handler(content_types=["voice", "audio"])
     def handle_voice(message):
         if not yetkili_mi(message):
@@ -1799,6 +2181,30 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 bot.edit_message_text(hata or "⚠️ Ses kaydı çözümlenemedi.", chat_id=message.chat.id, message_id=bekle.message_id)
                 return
 
+            uid = message.from_user.id
+            with _ISLEM_KILIDI:
+                aktif_sayim = uid in _AKTIF_SAYIM_OTURUMLARI
+
+            transkript = str(cozum.get("transkript", "")).strip()
+            if aktif_sayim and transkript:
+                norm_t = _metin_normalize_tr(transkript)
+                kullanici_adi = f"Telegram ({message.from_user.first_name or 'Emir'})"
+                if norm_t in ("sayim kapat", "sayimi kapat", "bitir", "tamamla"):
+                    with _ISLEM_KILIDI:
+                        ot = _AKTIF_SAYIM_OTURUMLARI.pop(uid, None)
+                    oz = f"🔴 *Sayım Oturumu Kapatıldı*\nToplam Girilen: *{ot['toplam_top']} Top* • *{ot['toplam_mt']:,.2f} mt*"
+                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{oz}", chat_id=message.chat.id, message_id=bekle.message_id)
+                    return
+                if norm_t in ("geri al", "son partiyi sil", "iptal et"):
+                    sonuc = _sayim_son_parti_geri_al(uid)
+                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}", chat_id=message.chat.id, message_id=bekle.message_id)
+                    return
+                metreler = _metre_listesi_cikar(transkript)
+                if metreler:
+                    sonuc = _sayim_partisi_kaydet(uid, metreler, kullanici_adi=kullanici_adi)
+                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}", chat_id=message.chat.id, message_id=bekle.message_id)
+                    return
+
             _dogaclama_yanit_isle(message, bekle, cozum, sesli_mi=True)
         except Exception as e:
             bot.edit_message_text(f"❌ Hata: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
@@ -1807,7 +2213,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
     def handle_photo(message):
         if not yetkili_mi(message):
             return
-        bekle = bot.reply_to(message, "🔍 Boyahane fişi okunuyor...")
+        bekle = bot.reply_to(message, "🔍 Fiş / Sayım kağıdı okunuyor...")
         try:
             en_buyuk_foto = message.photo[-1]
             dosya_bilgi = bot.get_file(en_buyuk_foto.file_id)
@@ -1819,7 +2225,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
             if not gecerli_toplar:
                 bot.edit_message_text(
-                    "⚠️ Fiş üzerinde okunabilir top/metre satırı bulunamadı.",
+                    "⚠️ Görsel üzerinde okunabilir top/metre satırı bulunamadı.",
                     chat_id=message.chat.id,
                     message_id=bekle.message_id,
                 )
@@ -1884,7 +2290,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             ozet, markup = _fis_onay_mesaji_ve_butonlari_hazirla(islem_id, islem_veri)
             bot.edit_message_text(ozet, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
         except Exception as e:
-            bot.edit_message_text(f"❌ Fiş okuma hatası: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
+            bot.edit_message_text(f"❌ Görsel okuma hatası: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
 
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callback(call):
@@ -2326,13 +2732,76 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         if not metin:
             return
 
-        if _metin_normalize_tr(metin) in ("yenile", "tazele", "verileri yenile", "verileri tazele", "cache temizle"):
+        uid = message.from_user.id
+        norm_metin = _metin_normalize_tr(metin)
+        kullanici_adi = f"Telegram ({message.from_user.first_name or 'Emir'})"
+
+        if norm_metin in ("yenile", "tazele", "verileri yenile", "verileri tazele", "cache temizle"):
             _cache_temizle()
             bot.reply_to(message, "🔄 Veritabanı önbelleği sıfırlandı; canlı veriler çekilecek.")
             return
 
+        # Hızlı sayım başlatma kısa yolu: "sayım aç: 5321 | Süper Tafta | Siyah | A1"
+        if norm_metin.startswith("sayim ac") or norm_metin.startswith("sayim baslat"):
+            icerik = re.sub(r"^(sayım\s*aç|sayim\s*ac|sayım\s*başlat|sayim\s*baslat)\s*:?\s*", "", metin, flags=re.IGNORECASE).strip()
+            if "|" in icerik:
+                parcalar = [p.strip() for p in icerik.split("|")]
+                sonuc = _sayim_oturumu_baslat(
+                    user_id=uid,
+                    renk_no=parcalar[0] if len(parcalar) > 0 else "",
+                    kalite_ad=parcalar[1] if len(parcalar) > 1 else "",
+                    renk_adi=parcalar[2] if len(parcalar) > 2 else "",
+                    raf_no=parcalar[3] if len(parcalar) > 3 else "",
+                )
+                bot.reply_to(message, sonuc)
+                return
+
+        # Aktif Seri Sayım Oturumu Kontrolü (AI beklemeden 0.5 sn'de yazar)
         with _ISLEM_KILIDI:
-            bekleyen_adim = _KULLANICI_ADIM_BEKLEYEN.get(message.from_user.id)
+            aktif_sayim = _AKTIF_SAYIM_OTURUMLARI.get(uid)
+
+        if aktif_sayim:
+            if norm_metin in ("sayim kapat", "sayimi kapat", "sayim bitir", "bitir", "tamamla"):
+                with _ISLEM_KILIDI:
+                    ot = _AKTIF_SAYIM_OTURUMLARI.pop(uid, None)
+                bot.reply_to(
+                    message,
+                    f"🔴 *Seri Sayım Oturumu Kapatıldı*\n"
+                    f"• *Son Kartela:* `{ot['renk_no']}` — {ot['kalite_ad']} {ot['renk_adi']}\n"
+                    f"• *Oturum Toplamı:* *{ot['toplam_top']} Top* • *{ot['toplam_mt']:,.2f} mt*",
+                )
+                return
+
+            if norm_metin in ("geri al", "son partiyi sil", "son partiyi geri al"):
+                bot.reply_to(message, _sayim_son_parti_geri_al(uid))
+                return
+
+            if norm_metin.startswith("raf "):
+                yeni_raf = metin.split(" ", 1)[1].strip()
+                with _ISLEM_KILIDI:
+                    aktif_sayim["raf_no"] = yeni_raf
+                bot.reply_to(message, f"📍 Aktif Raf güncellendi: *{yeni_raf}*")
+                return
+
+            if norm_metin.startswith("renk "):
+                yeni_renk_sorgu = metin.split(" ", 1)[1].strip()
+                sonuc = _sayim_oturumu_baslat(
+                    user_id=uid,
+                    renk_veya_kalite=yeni_renk_sorgu,
+                    raf_no=aktif_sayim.get("raf_no", ""),
+                    durum=aktif_sayim.get("durum", "Depoda"),
+                )
+                bot.reply_to(message, sonuc)
+                return
+
+            metreler = _metre_listesi_cikar(metin)
+            if metreler:
+                sonuc = _sayim_partisi_kaydet(uid, metreler, kullanici_adi=kullanici_adi)
+                bot.reply_to(message, sonuc)
+                return
+
+        with _ISLEM_KILIDI:
+            bekleyen_adim = _KULLANICI_ADIM_BEKLEYEN.get(uid)
 
         if bekleyen_adim:
             parcalar = [p.strip() for p in metin.split("|")]
@@ -2348,7 +2817,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             yeni_r_ad = parcalar[2] if len(parcalar) >= 3 else ""
 
             with _ISLEM_KILIDI:
-                _KULLANICI_ADIM_BEKLEYEN.pop(message.from_user.id, None)
+                _KULLANICI_ADIM_BEKLEYEN.pop(uid, None)
                 islem_id = bekleyen_adim["islem_id"]
                 islem = _BEKLEYEN_ISLEMLER.get(islem_id)
 
@@ -2372,7 +2841,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
         bekle = bot.reply_to(message, "⏳ İşleniyor...")
         try:
-            cozum, hata = _dogaclama_komut_coz(message.from_user.id, metin_komut=metin)
+            cozum, hata = _dogaclama_komut_coz(uid, metin_komut=metin)
             if hata or not cozum:
                 yanit, markup = _stok_ozeti_hesapla(metin)
                 _uzun_mesaj_gonder(bot, message.chat.id, bekle.message_id, yanit, reply_markup=markup)
