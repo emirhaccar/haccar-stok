@@ -202,11 +202,9 @@ def _metin_normalize_tr(metin):
 
 
 def _metre_listesi_cikar(metin):
-    """Seri sayım metninden (örn: '52.4, 48, 61,2 50') geçerli top metrelerini ayıklar."""
     temiz = str(metin or "").strip()
     if not temiz:
         return []
-    # Virgüllü ondalıkları (48,5 -> 48.5) noktaya çevir, ayraç olarak boşluk/virgül/noktalı virgül kullan
     temiz = re.sub(r"(\d+),(\d+)", r"\1.\2", temiz)
     parcalar = re.split(r"[\s,;/\n\t]+", temiz)
     metreler = []
@@ -219,7 +217,6 @@ def _metre_listesi_cikar(metin):
             if 0.5 <= val <= 500.0:
                 metreler.append(round(val, 2))
         else:
-            # Sayı dışı kelime içeriyorsa seri metre satırı değildir
             return []
     return metreler
 
@@ -966,23 +963,27 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
 
     parsed = None
     son_hata = None
+    kullanilan_motor = ""
 
     if ses_bytes is not None:
         if not gemini_key:
             return None, "⚠️ Ses kaydı çözmek için Secrets kasasında `GEMINI_API_KEY` gereklidir."
         try:
             parsed = _gemini_json_cagir(gemini_key, prompt, ses_bytes=ses_bytes, mime_tipi=mime_tipi)
+            kullanilan_motor = "Gemini"
         except Exception as e:
             son_hata = e
     else:
         if deepseek_key:
             try:
                 parsed = _deepseek_json_cagir(deepseek_key, prompt, f"Patronun mesajı: {metin_komut}")
+                kullanilan_motor = "DeepSeek"
             except Exception as e:
                 son_hata = e
         if parsed is None and gemini_key:
             try:
                 parsed = _gemini_json_cagir(gemini_key, prompt, metin_komut=metin_komut)
+                kullanilan_motor = "Gemini"
             except Exception as e:
                 son_hata = e
 
@@ -994,6 +995,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
     if not isinstance(parsed, dict):
         parsed = {"aksiyon": "yanit_ver", "yanit_metni": str(parsed)}
 
+    parsed["_motor"] = kullanilan_motor
     _sohbet_gecmisi_ekle(user_id, "Emir", parsed.get("transkript") or metin_komut or "")
     return parsed, None
 
@@ -1883,7 +1885,12 @@ def _fis_onay_mesaji_ve_butonlari_hazirla(islem_id, islem):
     return ozet, markup
 
 
-def _uzun_mesaj_gonder(bot, chat_id, edit_msg_id, metin, reply_markup=None):
+def _uzun_mesaj_gonder(bot, chat_id, edit_msg_id, metin, reply_markup=None, motor=""):
+    if motor == "DeepSeek":
+        metin = f"{metin}\n\n_⚡ DeepSeek_"
+    elif motor == "Gemini":
+        metin = f"{metin}\n\n_✨ Gemini_"
+
     if len(metin) <= 3900:
         bot.edit_message_text(metin, chat_id=chat_id, message_id=edit_msg_id, reply_markup=reply_markup)
         return
@@ -1950,6 +1957,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
     def _dogaclama_yanit_isle(message, bekle_msg, cozum, sesli_mi=False):
         uid = message.from_user.id
+        motor = str(cozum.get("_motor", "")).strip()
         transkript = str(cozum.get("transkript", "")).strip()
         aksiyon = str(cozum.get("aksiyon", "yanit_ver")).strip().lower()
         baslik_prefix = f"🗣️ _\"{transkript}\"_\n\n" if (sesli_mi and transkript) else ""
@@ -1965,7 +1973,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 raf_no=str(cozum.get("raf_no", "")).strip(),
                 durum=str(cozum.get("hedef_durum", "Depoda")).strip(),
             )
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
             return
 
         if aksiyon == "hafiza_ogren":
@@ -1973,7 +1981,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             kat = str(cozum.get("kategori", "İşletme Jargonu")).strip()
             sonuc = _kalici_hafiza_ekle(kural, kategori=kat, ekleyen=kullanici_adi)
             _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
             return
 
         if aksiyon == "musteri_mutabakat":
@@ -1991,7 +1999,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 kumas_filtre=kumas_filtre,
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", rapor_metni)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + rapor_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + rapor_metni, motor=motor)
             return
 
         if aksiyon == "hazir_stok_gorseli":
@@ -2001,10 +2009,11 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             _sohbet_gecmisi_ekle(uid, "Asistan", bilgi)
             if img_bytes:
                 tarih_dosya = datetime.now().strftime("%Y%m%d")
-                bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
+                imza = f"\n\n_⚡ {motor}_" if motor == "DeepSeek" else (f"\n\n_✨ {motor}_" if motor == "Gemini" else "")
+                bot.edit_message_text(baslik_prefix + bilgi + imza, chat_id=message.chat.id, message_id=bekle_msg.message_id)
                 bot.send_photo(message.chat.id, photo=(f"Haccar_Tekstil_Hazir_Stok_{tarih_dosya}.png", img_bytes))
             else:
-                bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
+                _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + bilgi, motor=motor)
             return
 
         if aksiyon == "hatali_satis":
@@ -2019,7 +2028,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 ambar_adi=ambar,
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
             return
 
         if aksiyon == "iade_stok_ekle":
@@ -2039,14 +2048,14 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 kullanici_adi=kullanici_adi,
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
             return
 
         if aksiyon == "musteri_listesi":
             filtre = str(cozum.get("arama_filtre", "")).strip()
             liste_metni = _gercek_musteri_listesi_getir(arama=filtre)
             _sohbet_gecmisi_ekle(uid, "Asistan", liste_metni)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + liste_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + liste_metni, motor=motor)
             return
 
         if aksiyon == "musteri_ekle":
@@ -2057,7 +2066,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 str(cozum.get("adres", "")),
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
             return
 
         if aksiyon == "kartela_ekle":
@@ -2067,13 +2076,13 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 str(cozum.get("renk_adi", "")),
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
             return
 
         if aksiyon == "sevkiyat_iptal":
             sonuc = _sevkiyat_iptal_bot(str(cozum.get("fis_no", "")))
             _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
             return
 
         if aksiyon == "top_listesi":
@@ -2090,7 +2099,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 durum_filtre=durum_f,
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", liste_metni)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + liste_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + liste_metni, motor=motor)
             return
 
         if aksiyon == "sevkiyat_hazirla":
@@ -2110,7 +2119,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 zorunlu_top_idleri=top_idleri,
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
             return
 
         if aksiyon in ("numune_dus", "hatali_ayir", "saglam_al", "raf_guncelle"):
@@ -2127,7 +2136,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 kullanici_adi=kullanici_adi,
             )
             _sohbet_gecmisi_ekle(uid, "Asistan", sonuc_metni)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc_metni, motor=motor)
             return
 
         if aksiyon == "fis_pdf_gonder":
@@ -2135,15 +2144,16 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             dosya_adi, pdf_bytes, bilgi = _gecmis_fis_pdf_getir(fis_no)
             _sohbet_gecmisi_ekle(uid, "Asistan", bilgi)
             if pdf_bytes:
-                bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
+                imza = f"\n\n_⚡ {motor}_" if motor == "DeepSeek" else (f"\n\n_✨ {motor}_" if motor == "Gemini" else "")
+                bot.edit_message_text(baslik_prefix + bilgi + imza, chat_id=message.chat.id, message_id=bekle_msg.message_id)
                 bot.send_document(message.chat.id, document=(dosya_adi, pdf_bytes))
             else:
-                bot.edit_message_text(baslik_prefix + bilgi, chat_id=message.chat.id, message_id=bekle_msg.message_id)
+                _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + bilgi, motor=motor)
             return
 
         yanit = str(cozum.get("yanit_metni", "")).strip() or "Tam olarak ne yapmak istediğini biraz daha açar mısın?"
         _sohbet_gecmisi_ekle(uid, "Asistan", yanit)
-        _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + yanit)
+        _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + yanit, motor=motor)
 
     @bot.message_handler(content_types=["document"])
     def handle_document(message):
@@ -2192,17 +2202,17 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 if norm_t in ("sayim kapat", "sayimi kapat", "bitir", "tamamla"):
                     with _ISLEM_KILIDI:
                         ot = _AKTIF_SAYIM_OTURUMLARI.pop(uid, None)
-                    oz = f"🔴 *Sayım Oturumu Kapatıldı*\nToplam Girilen: *{ot['toplam_top']} Top* • *{ot['toplam_mt']:,.2f} mt*"
+                    oz = f"🔴 *Sayım Oturumu Kapatıldı*\nToplam Girilen: *{ot['toplam_top']} Top* • *{ot['toplam_mt']:,.2f} mt*\n\n_✨ Gemini_"
                     bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{oz}", chat_id=message.chat.id, message_id=bekle.message_id)
                     return
                 if norm_t in ("geri al", "son partiyi sil", "iptal et"):
                     sonuc = _sayim_son_parti_geri_al(uid)
-                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}", chat_id=message.chat.id, message_id=bekle.message_id)
+                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}\n\n_✨ Gemini_", chat_id=message.chat.id, message_id=bekle.message_id)
                     return
                 metreler = _metre_listesi_cikar(transkript)
                 if metreler:
                     sonuc = _sayim_partisi_kaydet(uid, metreler, kullanici_adi=kullanici_adi)
-                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}", chat_id=message.chat.id, message_id=bekle.message_id)
+                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}\n\n_✨ Gemini_", chat_id=message.chat.id, message_id=bekle.message_id)
                     return
 
             _dogaclama_yanit_isle(message, bekle, cozum, sesli_mi=True)
@@ -2741,7 +2751,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.reply_to(message, "🔄 Veritabanı önbelleği sıfırlandı; canlı veriler çekilecek.")
             return
 
-        # Hızlı sayım başlatma kısa yolu: "sayım aç: 5321 | Süper Tafta | Siyah | A1"
         if norm_metin.startswith("sayim ac") or norm_metin.startswith("sayim baslat"):
             icerik = re.sub(r"^(sayım\s*aç|sayim\s*ac|sayım\s*başlat|sayim\s*baslat)\s*:?\s*", "", metin, flags=re.IGNORECASE).strip()
             if "|" in icerik:
@@ -2756,7 +2765,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 bot.reply_to(message, sonuc)
                 return
 
-        # Aktif Seri Sayım Oturumu Kontrolü (AI beklemeden 0.5 sn'de yazar)
         with _ISLEM_KILIDI:
             aktif_sayim = _AKTIF_SAYIM_OTURUMLARI.get(uid)
 
