@@ -53,6 +53,8 @@ from email_service import ceki_listesi_otomatik_mail_gonder
 TR_SAAT = ZoneInfo("Europe/Istanbul")
 
 _BEKLEYEN_ISLEMLER = {}
+_GERI_AL_YEDEKLERI = {}
+_SON_YEDEK_BY_USER = {}
 _KULLANICI_ADIM_BEKLEYEN = {}
 _AKTIF_SAYIM_OTURUMLARI = {}
 _SOHBET_GECMISI = {}
@@ -86,6 +88,87 @@ def _cache_temizle(anahtar=None):
             _VERI_CACHE.pop(anahtar, None)
         else:
             _VERI_CACHE.clear()
+
+
+def _yedek_al(user_id, aciklama, ws_listesi):
+    """İşlem öncesinde etkilenebilecek Google Sheets sayfalarının tam anlık yedeğini alır."""
+    ws_harita = {
+        "toplar": ws_toplar,
+        "sevkiyat": ws_sevkiyat,
+        "kartela": ws_kartela,
+        "eslestirme": ws_eslestirme,
+        "musteriler": ws_musteriler,
+    }
+    tablolar = {}
+    for ad in ws_listesi:
+        ws = ws_harita.get(ad)
+        if ws is None:
+            continue
+        try:
+            tablolar[ad] = ws.get_all_values()
+        except Exception:
+            pass
+
+    if not tablolar:
+        return None
+
+    yedek_id = uuid.uuid4().hex[:10]
+    with _ISLEM_KILIDI:
+        _GERI_AL_YEDEKLERI[yedek_id] = {
+            "user_id": user_id,
+            "aciklama": aciklama,
+            "zaman": _tr_damga(),
+            "tablolar": tablolar,
+        }
+        _SON_YEDEK_BY_USER[user_id] = yedek_id
+        if len(_GERI_AL_YEDEKLERI) > 30:
+            en_eski = next(iter(_GERI_AL_YEDEKLERI))
+            _GERI_AL_YEDEKLERI.pop(en_eski, None)
+    return yedek_id
+
+
+def _geri_al_butonu_ekle(yedek_id, mevcut_markup=None):
+    if not yedek_id:
+        return mevcut_markup
+    markup = mevcut_markup if mevcut_markup is not None else types.InlineKeyboardMarkup()
+    markup.row(types.InlineKeyboardButton("↩️ Son İşlemi Geri Al", callback_data=f"gerial_{yedek_id}"))
+    return markup
+
+
+def _yedekten_geri_yukle(yedek_id=None, user_id=None):
+    with _ISLEM_KILIDI:
+        if not yedek_id and user_id is not None:
+            yedek_id = _SON_YEDEK_BY_USER.get(user_id)
+        kayit = _GERI_AL_YEDEKLERI.pop(yedek_id, None) if yedek_id else None
+        if kayit and _SON_YEDEK_BY_USER.get(kayit["user_id"]) == yedek_id:
+            _SON_YEDEK_BY_USER.pop(kayit["user_id"], None)
+
+    if not kayit:
+        return "⚠️ Geri alınacak aktif bir işlem yedeği bulunamadı (veya zaten geri alındı)."
+
+    ws_harita = {
+        "toplar": ws_toplar,
+        "sevkiyat": ws_sevkiyat,
+        "kartela": ws_kartela,
+        "eslestirme": ws_eslestirme,
+        "musteriler": ws_musteriler,
+    }
+    try:
+        for ad, satirlar in kayit["tablolar"].items():
+            ws = ws_harita.get(ad)
+            if ws is None:
+                continue
+            ws.clear()
+            if satirlar:
+                ws.update("A1", satirlar, value_input_option="USER_ENTERED")
+        _cache_temizle()
+        return (
+            f"↩️ *İşlem Tek Seferde Geri Alındı!*\n"
+            f"• *Geri Alınan:* {kayit['aciklama']}\n"
+            f"• *Durum:* Veritabanı ({', '.join(kayit['tablolar'].keys())}) işlem öncesi haline döndürüldü."
+        )
+    except Exception as e:
+        return f"❌ Geri alma sırasında hata oluştu: `{e}`"
 
 
 def _hafiza_ws_getir():
@@ -304,7 +387,7 @@ def _sayim_oturumu_baslat(user_id, renk_no="", kalite_ad="", renk_adi="", renk_v
         f"────────────────────\n"
         f"Şimdi sadece top metrelerini peş peşe yazın veya sesle okuyun:\n"
         f"Örn: `52.4, 48, 55.2, 60.1, 49.5`\n\n"
-        f"• Hata olursa: `geri al`\n"
+        f"• Hata olursa: `geri al` veya alttaki Geri Al tuşu\n"
         f"• Raf/Renk değişince: `raf B2` veya `renk 5322`\n"
         f"• Bitince: `sayım kapat`"
     )
@@ -314,11 +397,18 @@ def _sayim_partisi_kaydet(user_id, metreler, kullanici_adi="Telegram Sayım"):
     with _ISLEM_KILIDI:
         oturum = _AKTIF_SAYIM_OTURUMLARI.get(user_id)
     if not oturum:
-        return "⚠️ Aktif sayım oturumu bulunamadı."
+        return "⚠️ Aktif sayım oturumu bulunamadı.", None
 
     gecerli = [round(float(m), 2) for m in metreler if float(m) > 0]
     if not gecerli:
-        return "⚠️ Geçerli metre bulunamadı."
+        return "⚠️ Geçerli metre bulunamadı.", None
+
+    parti_mt = round(sum(gecerli), 2)
+    yedek_id = _yedek_al(
+        user_id,
+        f"Seri Sayım ({oturum['renk_no']}: +{len(gecerli)} Top / {parti_mt:,.2f} mt)",
+        ["toplar"],
+    )
 
     zaman = _tr_damga()
     tarih_kisa = _tr_simdi().strftime("%d.%m.%Y")
@@ -346,7 +436,6 @@ def _sayim_partisi_kaydet(user_id, metreler, kullanici_adi="Telegram Sayım"):
     ws_toplar.append_rows(yeni_satirlar, value_input_option="USER_ENTERED")
     _cache_temizle("toplar")
 
-    parti_mt = round(sum(gecerli), 2)
     with _ISLEM_KILIDI:
         oturum["son_id"] = cur_id
         oturum["toplam_top"] += len(gecerli)
@@ -356,22 +445,24 @@ def _sayim_partisi_kaydet(user_id, metreler, kullanici_adi="Telegram Sayım"):
             "bitis_id": cur_id,
             "adet": len(gecerli),
             "metre": parti_mt,
+            "yedek_id": yedek_id,
         }
         ozet_top = oturum["toplam_top"]
         ozet_mt = oturum["toplam_mt"]
 
-    return (
+    metin = (
         f"✅ *+{len(gecerli)} Top ({parti_mt:,.2f} mt)* → `#{baslangic_id + 1}..#{cur_id}`\n"
         f"📦 `{oturum['renk_no']}` {oturum['kalite_ad']} {oturum['renk_adi']} | Raf: `{oturum['raf_no'] or '-'}`\n"
         f"📊 Oturum Toplamı: *{ozet_top} Top* • *{ozet_mt:,.2f} mt*"
     )
+    return metin, _geri_al_butonu_ekle(yedek_id)
 
 
 def _sayim_son_parti_geri_al(user_id):
     with _ISLEM_KILIDI:
         oturum = _AKTIF_SAYIM_OTURUMLARI.get(user_id)
         if not oturum or not oturum.get("son_parti"):
-            return "⚠️ Geri alınacak bir son parti bulunmuyor."
+            return None
         parti = oturum["son_parti"]
 
     silinecek_idler = {str(i) for i in range(parti["baslangic_id"], parti["bitis_id"] + 1)}
@@ -389,22 +480,24 @@ def _sayim_son_parti_geri_al(user_id):
         oturum["son_id"] = parti["baslangic_id"] - 1
         oturum["toplam_top"] = max(0, oturum["toplam_top"] - parti["adet"])
         oturum["toplam_mt"] = round(max(0.0, oturum["toplam_mt"] - parti["metre"]), 2)
+        if parti.get("yedek_id"):
+            _GERI_AL_YEDEKLERI.pop(parti["yedek_id"], None)
         oturum["son_parti"] = None
 
     return f"↩️ *Geri Alındı:* Son *{parti['adet']} Top* ({parti['metre']:,.2f} mt) silindi."
 
 
-def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram Dosya"):
+def _excel_csv_toplu_sayim_hazirla(dosya_bytes, dosya_adi):
     try:
         if dosya_adi.lower().endswith(".csv"):
             df = pd.read_csv(io.BytesIO(dosya_bytes))
         else:
             df = pd.read_excel(io.BytesIO(dosya_bytes))
     except Exception as e:
-        return f"❌ Dosya okunamadı: `{e}`"
+        return None, None, f"❌ Dosya okunamadı: `{e}`"
 
     if df.empty:
-        return "⚠️ Yüklenen dosya boş."
+        return None, None, "⚠️ Yüklenen dosya boş."
 
     kolon_map = {_metin_normalize_tr(c): c for c in df.columns}
     col_renk_no = next((kolon_map[k] for k in ("renk no", "renk kodu", "kod", "kartela", "renk_no") if k in kolon_map), None)
@@ -416,23 +509,15 @@ def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram
     col_durum = next((kolon_map[k] for k in ("durum", "havuz", "kalite durumu") if k in kolon_map), None)
 
     if not col_metre:
-        return "⚠️ Dosyada `metre` (veya `mt`) kolonu bulunamadı."
+        return None, None, "⚠️ Dosyada `metre` (veya `mt`) kolonu bulunamadı."
     if not col_renk_no and not col_kalite:
-        return "⚠️ Dosyada en azından `renk_no` veya `kalite_ad` kolonu bulunmalıdır."
-
-    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
-    toplar_baslik_kontrol()
+        return None, None, "⚠️ Dosyada en azından `renk_no` veya `kalite_ad` kolonu bulunmalıdır."
 
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
     mevcut_kodlar = set(df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk).tolist()) if not df_krt.empty else set()
 
-    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
-    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
-
     yeni_kartelalar = []
-    yeni_toplar = []
-    zaman = _tr_damga()
-    tarih_kisa = _tr_simdi().strftime("%d.%m.%Y")
+    hazir_satirlar = []
     toplam_mt = 0.0
     hatali_satir = 0
 
@@ -471,39 +556,115 @@ def _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi="Telegram
         durum_raw = str(row.get(col_durum, "Depoda")).strip() if col_durum else "Depoda"
         durum_v = "Hatalı" if durum_raw.lower().startswith("hat") else "Depoda"
 
-        son_id += 1
         toplam_mt += mt_v
-        yeni_toplar.append([
-            son_id,
-            r_no,
-            "Toplu Sayım",
-            "-",
-            tr_sayi_yaz(mt_v),
-            tr_sayi_yaz(kg_v),
-            durum_v,
-            "",
-            kullanici_adi,
-            zaman,
-            metin_hucre_temizle(raf_v),
-            f"[{tarih_kisa} Excel/CSV Sayım]",
-        ])
+        hazir_satirlar.append({
+            "renk_no": r_no,
+            "metre": round(mt_v, 2),
+            "kg": round(kg_v, 2),
+            "durum": durum_v,
+            "raf_no": raf_v,
+        })
 
-    if not yeni_toplar:
-        return "⚠️ Dosyada içe aktarılacak geçerli satır bulunamadı."
+    if not hazir_satirlar:
+        return None, None, "⚠️ Dosyada içe aktarılacak geçerli satır bulunamadı."
 
-    if yeni_kartelalar:
-        ws_kartela.append_rows(yeni_kartelalar, value_input_option="USER_ENTERED")
-    ws_toplar.append_rows(yeni_toplar, value_input_option="USER_ENTERED")
-    _cache_temizle()
+    islem_id = uuid.uuid4().hex[:10]
+    with _ISLEM_KILIDI:
+        _BEKLEYEN_ISLEMLER[islem_id] = {
+            "tip": "excel_toplu_sayim",
+            "dosya_adi": dosya_adi,
+            "yeni_kartelalar": yeni_kartelalar,
+            "satirlar": hazir_satirlar,
+            "toplam_mt": round(toplam_mt, 2),
+        }
 
     ek_uyari = f"\n• *Atlanan (Kodsuz) Satır:* {hatali_satir}" if hatali_satir else ""
-    return (
-        f"📥 *TOPLU SAYIM DOSYASI AKTARILDI*\n"
-        f"• *Eklenen Top:* *{len(yeni_toplar)} Top*\n"
+    ozet = (
+        f"📥 *TOPLU SAYIM DOSYASI ONAYI*\n"
+        f"• *Dosya:* `{dosya_adi}`\n"
+        f"• *Eklenecek Top:* *{len(hazir_satirlar)} Top*\n"
         f"• *Toplam Metraj:* *{toplam_mt:,.2f} mt*\n"
-        f"• *Yeni Açılan Kartela:* *{len(yeni_kartelalar)} Adet*"
-        f"{ek_uyari}"
+        f"• *Yeni Açılacak Kartela:* *{len(yeni_kartelalar)} Adet*"
+        f"{ek_uyari}\n\n"
+        f"Onayladığınızda bu toplar depoya kaydedilecektir:"
     )
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("✅ Onayla & Stoğa Aktar", callback_data=f"onay_{islem_id}"),
+        types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
+    )
+    return islem_id, markup, ozet
+
+
+def _manuel_stok_ekle_hazirla(renk_no, renk_veya_kalite, metreler, hedef_durum="Depoda", raf_no="", tedarikci="Depo Giriş", aciklama=""):
+    gecerli_mt = [round(float(sayi_temizle(m)), 2) for m in (metreler or []) if sayi_temizle(m) > 0]
+    if not gecerli_mt:
+        return None, None, "⚠️ Stoğa eklenecek top metrelerini belirtin (Örn: `5321 siyah 45.2, 50, 48.5`)."
+
+    df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
+    hedef_r_no = _tr_buyuk(renk_no)
+    k_ad, r_ad = "", ""
+
+    if hedef_r_no and not df_krt.empty:
+        esl = df_krt[df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk) == hedef_r_no]
+        if not esl.empty:
+            k_ad = str(esl.iloc[0].get("kalite_ad", "")).strip()
+            r_ad = str(esl.iloc[0].get("renk_adi", "")).strip()
+
+    if not k_ad:
+        adaylar = _akilli_kartela_adaylari_bul(renk_veya_kalite or hedef_r_no, df_krt, max_aday=4)
+        if not adaylar:
+            return None, None, f"⚠️ Kartelada '{renk_veya_kalite or hedef_r_no}' ile eşleşen kumaş bulunamadı."
+        if len(adaylar) > 1 and adaylar[0][0] < 0.92:
+            secim_id = uuid.uuid4().hex[:10]
+            with _ISLEM_KILIDI:
+                _BEKLEYEN_ISLEMLER[secim_id] = {
+                    "tip": "stok_ekle_renk_secim",
+                    "metreler": gecerli_mt,
+                    "hedef_durum": hedef_durum,
+                    "raf_no": raf_no,
+                    "tedarikci": tedarikci,
+                    "aciklama": aciklama,
+                }
+            markup = types.InlineKeyboardMarkup()
+            for _, r_no, ka, ra, _, _ in adaylar:
+                lbl = f"{r_no} • {ka} {ra}".strip()[:48]
+                markup.row(types.InlineKeyboardButton(lbl, callback_data=f"eklerenk_{secim_id}_{r_no}"))
+            markup.row(types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{secim_id}"))
+            return secim_id, markup, f"*'{renk_veya_kalite or hedef_r_no}'* için hangi kartelaya top eklenecek?"
+        _, hedef_r_no, k_ad, r_ad, _, _ = adaylar[0]
+
+    durum_temiz = "Hatalı" if str(hedef_durum).strip().lower().startswith("hat") else "Depoda"
+    toplam_mt = round(sum(gecerli_mt), 2)
+    islem_id = uuid.uuid4().hex[:10]
+
+    with _ISLEM_KILIDI:
+        _BEKLEYEN_ISLEMLER[islem_id] = {
+            "tip": "manuel_stok_ekle",
+            "renk_no": hedef_r_no,
+            "kalite_ad": k_ad,
+            "renk_adi": r_ad,
+            "metreler": gecerli_mt,
+            "durum": durum_temiz,
+            "raf_no": _tr_buyuk(raf_no),
+            "tedarikci": tedarikci or "Depo Giriş",
+            "aciklama": aciklama,
+        }
+
+    metre_detay = ", ".join(f"{m:.2f}m" for m in gecerli_mt)
+    ozet = (
+        f"➕ *STOĞA YENİ TOP EKLEME ONAYI*\n"
+        f"• *Kartela:* `{hedef_r_no}` — *{k_ad} {r_ad}*\n"
+        f"• *Havuz / Raf:* {durum_temiz} / `{_tr_buyuk(raf_no) or '-'}`\n"
+        f"• *Eklenecek:* *{len(gecerli_mt)} Top* • *{toplam_mt:,.2f} mt*\n"
+        f"• *Metreler:* `{metre_detay}`"
+    )
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("✅ Onayla & Stoğa Ekle", callback_data=f"onay_{islem_id}"),
+        types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
+    )
+    return islem_id, markup, ozet
 
 
 def _tum_musteri_kayitlarini_getir(taze=False):
@@ -671,7 +832,8 @@ def _akilli_kartela_adaylari_bul(sorgu_metni, df_kartela, df_depoda=None, max_ad
         "ne", "kadar", "var", "kac", "top", "metre", "mt", "stok", "durumu",
         "gonder", "ayir", "sevk", "et", "olacak", "kumas", "renk", "elimizde",
         "depoda", "kaldi", "teker", "liste", "listesi", "listesini", "toplarin",
-        "gormek", "istiyorum", "bugun", "dun", "gelen", "gelenler", "hepsi", "tumu"
+        "gormek", "istiyorum", "bugun", "dun", "gelen", "gelenler", "hepsi", "tumu",
+        "ekle", "ekleyelim", "giris", "yap", "alalim", "depoya"
     }
     q_kelimeler = [w for w in q_norm.split() if w and w not in stop_words]
 
@@ -922,7 +1084,10 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "SENİN DÜŞÜNME BİÇİMİN VE İŞLETME JARGONU:\n"
         "1. Patron (Emir Bey) seninle yazılım komutu gibi değil, sahadaki depo şefiyle konuşur gibi doğal, kısa ve eksiltili cümlelerle konuşur. Satır aralarını ve gerçek niyeti tıpkı tecrübeli bir insan gibi çıkar.\n"
         "2. SOHBET SÜREKLİLİĞİ: Eğer kullanıcı yarım veya zamirli bir takip cümlesi kurarsa ('peki bu ay?', 'iadeleri de düş', 'bunu PDF gönder', 'kimlere sevk etmişiz bu renkten', '2 top daha ekle', 'onu hatalıya ayır'), MUTLAKA '7. SON SOHBET GEÇMİŞİ' içindeki bir önceki konuyu, firmayı, fiş numarasını veya kumaşı/renk kodunu devralarak niyeti tamamla.\n"
-        "3. DEPO SAYIM KOMUTLARI: Kullanıcı depoda seri sayım başlatmak isterse ('sayım aç 5321 süper tafta siyah raf A1', '5321 sayımına başla'), aksiyon='sayim_baslat' seç ve renk_no, kalite_ad, renk_adi, renk_veya_kalite, raf_no alanlarını doldur.\n"
+        "3. DEPO SAYIM VE TOP EKLEME KOMUTLARI:\n"
+        "   - Kullanıcı seri sayım modu başlatmak isterse ('sayım aç 5321 süper tafta siyah raf A1', '5321 sayımına başla'), aksiyon='sayim_baslat' seç.\n"
+        "   - Kullanıcı doğrudan top metreleri vererek stoğa top eklemek isterse ('5321 siyaha 48.5, 52, 49.2 ekle', 'depoya 3 top 50 metre süper tafta siyah giriş yap'), aksiyon='stok_ekle' seç ve metreleri 'yeni_metreler' dizisine yaz.\n"
+        "   - Kullanıcı son yaptığı yanlış işlemi geri almak isterse ('son işlemi geri al', 'yanlış oldu geri al', 'iptal et yaptığımı'), aksiyon='son_islemi_geri_al' seç.\n"
         "4. TEKSTİL & DOKUMA SEKTÖRÜ SÖZLÜĞÜ:\n"
         "   - Kaliteler: Süper tafta, memory tafta, vera organze, turlu krep, aerobin crinkle saten, abraham saten, ipek şantuk vb.\n"
         "   - 'Top / Rulo': Tekstil rulosu (her birinin benzersiz ID numarası ve metresi vardır).\n"
@@ -944,7 +1109,7 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         "YALNIZCA aşağıdaki JSON nesnesini döndür:\n"
         "{\n"
         '  "transkript": "kullanıcının söylediklerinin veya yazdıklarının Türkçe metni",\n'
-        '  "aksiyon": "yanit_ver" | "sayim_baslat" | "hafiza_ogren" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "musteri_mutabakat" | "sevkiyat_hazirla" | "hatali_satis" | "iade_stok_ekle" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
+        '  "aksiyon": "yanit_ver" | "son_islemi_geri_al" | "stok_ekle" | "sayim_baslat" | "hafiza_ogren" | "hazir_stok_gorseli" | "top_listesi" | "musteri_listesi" | "musteri_mutabakat" | "sevkiyat_hazirla" | "hatali_satis" | "iade_stok_ekle" | "numune_dus" | "hatali_ayir" | "saglam_al" | "raf_guncelle" | "fis_pdf_gonder" | "musteri_ekle" | "kartela_ekle" | "sevkiyat_iptal",\n'
         '  "yanit_metni": "aksiyon yanit_ver ise insani, doğal, net ve yalnızca gerçek verilere dayalı Türkçe cevap",\n'
         '  "kural_notu": "aksiyon hafiza_ogren ise kalıcı kaydedilecek kural/jargon özeti",\n'
         '  "kategori": "aksiyon hafiza_ogren ise kategori",\n'
@@ -971,6 +1136,8 @@ def _dogaclama_komut_coz(user_id, ses_bytes=None, mime_tipi="audio/ogg", metin_k
         '  "fis_no": ""\n'
         "}\n\n"
         "AKSİYON YÖNLENDİRME İPUÇLARI:\n"
+        "- Son yapılan işlemi geri alma ('geri al', 'son işlemi geri al', 'yanlış oldu geri al') -> 'son_islemi_geri_al'.\n"
+        "- Doğrudan top metreleriyle stoğa top ekleme -> 'stok_ekle'.\n"
         "- Seri sayım başlatma ('sayım aç', 'sayıma başla') -> 'sayim_baslat'.\n"
         "- Müşteriye giden kumaşlar, 'kimlere sevk etmişiz', sevkiyat/iade raporu, cari mutabakat -> 'musteri_mutabakat' (dönem belirtilmediyse 'donem_ay'='tumu', kumaş/renk varsa 'arama_filtre' veya 'renk_no' içine yaz; müşteri belirtilmediyse 'firma' boş kalsın).\n"
         "- Görsel/katalog/WhatsApp'a atmalık stok resmi -> 'hazir_stok_gorseli'.\n"
@@ -1286,10 +1453,10 @@ def _hatali_satis_hazirla(firma_aranan, top_idleri, satilacak_mt=0.0, ambar_adi=
     return islem_id, markup, ozet
 
 
-def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hedef_durum="Depoda", raf_no="", kullanici_adi="Telegram"):
+def _iade_stok_ekle_hazirla(firma, renk_no, renk_veya_kalite, metreler, hedef_durum="Depoda", raf_no=""):
     gecerli_mt = [round(float(sayi_temizle(m)), 2) for m in (metreler or []) if sayi_temizle(m) > 0]
     if not gecerli_mt:
-        return "⚠️ İade girişi için geçerli metre listesi belirtilmedi."
+        return None, None, "⚠️ İade girişi için geçerli metre listesi belirtilmedi."
 
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela")
     hedef_r_no = _tr_buyuk(renk_no)
@@ -1304,7 +1471,7 @@ def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hede
     if not k_ad:
         adaylar = _akilli_kartela_adaylari_bul(renk_veya_kalite or hedef_r_no, df_krt, max_aday=1)
         if not adaylar:
-            return f"⚠️ Kartelada '{renk_veya_kalite or hedef_r_no}' ile eşleşen kumaş bulunamadı."
+            return None, None, f"⚠️ Kartelada '{renk_veya_kalite or hedef_r_no}' ile eşleşen kumaş bulunamadı."
         _, hedef_r_no, k_ad, r_ad, _, _ = adaylar[0]
 
     gercek_firma = firma.strip()
@@ -1314,74 +1481,36 @@ def _iade_yeni_paket_stoga_ekle(firma, renk_no, renk_veya_kalite, metreler, hede
             gercek_firma = m_adaylar[0][1]
 
     durum_temiz = "Hatalı" if str(hedef_durum).strip().lower().startswith("hat") else "Depoda"
-    toplar_baslik_kontrol()
-    sevkiyat_baslik_kontrol()
+    toplam_mt = round(sum(gecerli_mt), 2)
+    islem_id = uuid.uuid4().hex[:10]
 
-    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
-    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
+    with _ISLEM_KILIDI:
+        _BEKLEYEN_ISLEMLER[islem_id] = {
+            "tip": "iade_stok_ekle",
+            "firma": gercek_firma,
+            "renk_no": hedef_r_no,
+            "kalite_ad": k_ad,
+            "renk_adi": r_ad,
+            "metreler": gecerli_mt,
+            "durum": durum_temiz,
+            "raf_no": _tr_buyuk(raf_no),
+        }
 
-    df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI, cache_key="sevkiyat", taze=True)
-    son_svk_id = int(pd.to_numeric(df_svk["id"], errors="coerce").max()) if not df_svk.empty else 0
-
-    simdi_tr = _tr_simdi()
-    zaman = simdi_tr.strftime("%d.%m.%Y %H:%M")
-    tarih_kisa = simdi_tr.strftime("%d.%m.%Y")
-    iade_fis_no = f"IADE-{simdi_tr.strftime('%Y%m%d')}-{son_svk_id + 1}"
-    not_metni = f"[{tarih_kisa} İade Dönüşü ({gercek_firma or 'Müşteri'}) - Fiş:{iade_fis_no}]"
-
-    yeni_top_satirlar = []
-    iade_svk_satirlar = []
-    eklenen_idler = []
-
-    for mt_v in gecerli_mt:
-        son_id += 1
-        eklenen_idler.append(f"#{son_id} ({mt_v:.2f}m)")
-        yeni_top_satirlar.append([
-            son_id,
-            hedef_r_no,
-            f"İade ({gercek_firma})" if gercek_firma else "Müşteri İadesi",
-            "-",
-            tr_sayi_yaz(mt_v),
-            tr_sayi_yaz(0.0),
-            durum_temiz,
-            "",
-            kullanici_adi,
-            zaman,
-            metin_hucre_temizle(_tr_buyuk(raf_no)),
-            not_metni,
-        ])
-
-        if gercek_firma:
-            son_svk_id += 1
-            iade_svk_satirlar.append([
-                son_svk_id,
-                iade_fis_no,
-                tarih_kisa,
-                gercek_firma,
-                hedef_r_no,
-                tr_sayi_yaz(-mt_v),
-                tr_sayi_yaz(0.0),
-                son_id,
-                kullanici_adi,
-                zaman,
-            ])
-
-    ws_toplar.append_rows(yeni_top_satirlar, value_input_option="USER_ENTERED")
-    if iade_svk_satirlar:
-        ws_sevkiyat.append_rows(iade_svk_satirlar, value_input_option="USER_ENTERED")
-    _cache_temizle()
-
-    toplam_mt = sum(gecerli_mt)
-    cari_satiri = f"\n• *Cari Mutabakat:* `{iade_fis_no}` (-{toplam_mt:.2f} mt mahsup işlendi)" if iade_svk_satirlar else ""
-    return (
-        f"✅ *İade Toplar Yeni Paket Olarak Stoğa Alındı*\n"
+    metre_detay = ", ".join(f"{m:.2f}m" for m in gecerli_mt)
+    ozet = (
+        f"↩️ *MÜŞTERİ İADE GİRİŞ ONAYI*\n"
         f"• *Müşteri:* {gercek_firma or '-'}\n"
         f"• *Kartela:* `{hedef_r_no}` — *{k_ad} {r_ad}*\n"
-        f"• *Havuz:* {durum_temiz}\n"
-        f"• *Eklenen:* *{len(gecerli_mt)} Top* • *{toplam_mt:.2f} mt*\n"
-        f"• *Yeni Toplar:* {', '.join(eklenen_idler)}"
-        f"{cari_satiri}"
+        f"• *Alınacak Havuz:* {durum_temiz}\n"
+        f"• *Miktar:* *{len(gecerli_mt)} Top* • *{toplam_mt:,.2f} mt*\n"
+        f"• *Metreler:* `{metre_detay}`"
     )
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("✅ İadeyi Onayla & Kaydet", callback_data=f"onay_{islem_id}"),
+        types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
+    )
+    return islem_id, markup, ozet
 
 
 def _teker_teker_top_listesi_getir(renk_no="", renk_veya_kalite="", top_idleri=None, durum_filtre="Depoda"):
@@ -1672,6 +1801,67 @@ def _sevkiyat_hazirla_akilli(
     return islem_id, markup, ozet
 
 
+def _top_guncelleme_onay_hazirla(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", aciklama=""):
+    hedef_set = {str(int(x)) for x in (top_idleri or []) if str(x).strip().isdigit()}
+    if not hedef_set:
+        return None, None, "⚠️ İşlem yapılacak geçerli Top ID bulunamadı."
+
+    df_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
+    if df_toplar.empty:
+        return None, None, "Veritabanında top kaydı bulunamadı."
+
+    df_toplar["id_str"] = df_toplar["id"].astype(str).str.strip()
+    eslesen = df_toplar[df_toplar["id_str"].isin(hedef_set)].copy()
+    if eslesen.empty:
+        return None, None, f"Belirtilen Top ID ({', '.join(sorted(hedef_set))}) veritabanında bulunamadı."
+
+    baslik_harita = {
+        "numune_dus": "✂️ NUMUNE / FİRE DÜŞÜM ONAYI",
+        "hatali_ayir": "⚠️ HATALI HAVUZUNA AYIRMA ONAYI",
+        "saglam_al": "✅ SAĞLAM STOĞA ALMA ONAYI",
+        "raf_guncelle": "📍 RAF GÜNCELLEME ONAYI",
+    }
+
+    onizleme_satirlari = []
+    for _, r in eslesen.iterrows():
+        tid = str(r["id_str"])
+        eski_mt = sayi_temizle(r.get("metre", 0))
+        r_no = str(r.get("renk_no", "")).strip()
+        if aksiyon == "numune_dus":
+            if dusulecek_mt <= 0 or dusulecek_mt > eski_mt:
+                return None, None, f"⚠️ Top `#{tid}` mevcut metresi ({eski_mt:.2f} mt), düşülmek istenen metreden ({dusulecek_mt:.2f} mt) küçük veya geçersiz."
+            kalan_mt = round(max(0.0, eski_mt - dusulecek_mt), 2)
+            onizleme_satirlari.append(f"• Top `#{tid}` (`{r_no}`): {eski_mt:.2f} mt → *{kalan_mt:.2f} mt*")
+        elif aksiyon == "hatali_ayir":
+            onizleme_satirlari.append(f"• Top `#{tid}` (`{r_no}`, {eski_mt:.2f} mt) → *Hatalı Havuzu*")
+        elif aksiyon == "saglam_al":
+            onizleme_satirlari.append(f"• Top `#{tid}` (`{r_no}`, {eski_mt:.2f} mt) → *Depoda (Sağlam)*")
+        elif aksiyon == "raf_guncelle":
+            onizleme_satirlari.append(f"• Top `#{tid}` (`{r_no}`, {eski_mt:.2f} mt) → Raf: *{_tr_buyuk(raf_no)}*")
+
+    islem_id = uuid.uuid4().hex[:10]
+    with _ISLEM_KILIDI:
+        _BEKLEYEN_ISLEMLER[islem_id] = {
+            "tip": "top_guncelleme",
+            "alt_aksiyon": aksiyon,
+            "top_idleri": list(hedef_set),
+            "dusulecek_mt": dusulecek_mt,
+            "raf_no": raf_no,
+            "aciklama": aciklama,
+        }
+
+    ozet = (
+        f"*{baslik_harita.get(aksiyon, 'İŞLEM ONAYI')}*\n"
+        + "\n".join(onizleme_satirlari)
+    )
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("✅ Onayla & Uygula", callback_data=f"onay_{islem_id}"),
+        types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
+    )
+    return islem_id, markup, ozet
+
+
 def _top_guncelleme_islem_yap(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", aciklama="", kullanici_adi="Telegram"):
     hedef_set = {str(int(x)) for x in (top_idleri or []) if str(x).strip().isdigit()}
     if not hedef_set:
@@ -1754,37 +1944,104 @@ def _top_guncelleme_islem_yap(aksiyon, top_idleri, dusulecek_mt=0.0, raf_no="", 
     return "✅ *İşlem Tamamlandı:*\n" + "\n".join(f"• {b}" for b in islenen_bilgi)
 
 
-def _musteri_ekle_bot(firma, telefon="", eposta="", adres=""):
+def _musteri_ekle_onay_hazirla(firma, telefon="", eposta="", adres=""):
     if not firma.strip():
-        return "⚠️ Müşteri/Firma adı belirtilmedi."
-    kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+        return None, None, "⚠️ Müşteri/Firma adı belirtilmedi."
     mevcut = _tum_musteri_kayitlarini_getir(taze=True)
     if any(_metin_normalize_tr(m[0]) == _metin_normalize_tr(firma) for m in mevcut):
-        return f"ℹ️ *{firma.strip()}* sistemde zaten kayıtlı."
-    ws_musteriler.append_row(
-        [metin_hucre_temizle(firma.strip()), metin_hucre_temizle(telefon.strip()), metin_hucre_temizle(eposta.strip()), metin_hucre_temizle(adres.strip())],
-        value_input_option="USER_ENTERED",
+        return None, None, f"ℹ️ *{firma.strip()}* sistemde zaten kayıtlı."
+
+    islem_id = uuid.uuid4().hex[:10]
+    with _ISLEM_KILIDI:
+        _BEKLEYEN_ISLEMLER[islem_id] = {
+            "tip": "musteri_ekle",
+            "firma": firma.strip(),
+            "telefon": telefon.strip(),
+            "eposta": eposta.strip(),
+            "adres": adres.strip(),
+        }
+    ozet = (
+        f"🏢 *YENİ MÜŞTERİ / CARİ EKLEME ONAYI*\n"
+        f"• *Firma:* *{firma.strip()}*\n"
+        f"• *Telefon:* {telefon.strip() or '-'}\n"
+        f"• *E-Posta:* {eposta.strip() or '-'}\n"
+        f"• *Adres:* {adres.strip() or '-'}"
     )
-    _cache_temizle("musteriler")
-    return f"✅ *Yeni Cari Eklendi:* *{firma.strip()}*"
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("✅ Cariyi Kaydet", callback_data=f"onay_{islem_id}"),
+        types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
+    )
+    return islem_id, markup, ozet
 
 
-def _kartela_ekle_bot(renk_no, kalite_ad, renk_adi=""):
+def _kartela_ekle_onay_hazirla(renk_no, kalite_ad, renk_adi=""):
     r_no_b = _tr_buyuk(renk_no)
     k_ad_b = _tr_buyuk(kalite_ad)
     r_ad_b = _tr_buyuk(renk_adi)
     if not r_no_b or not k_ad_b:
-        return "⚠️ Renk No ve Kalite Adı gereklidir."
-    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+        return None, None, "⚠️ Renk No ve Kalite Adı gereklidir."
     df_krt = _ws_to_df_bot(ws_kartela, KARTELA_KOLONLARI, cache_key="kartela", taze=True)
     if not df_krt.empty and r_no_b in df_krt["renk_no"].astype(str).str.strip().apply(_tr_buyuk).values:
-        return f"ℹ️ `{r_no_b}` kartela kodu sistemde zaten kayıtlı."
-    ws_kartela.append_row(
-        [metin_hucre_temizle(r_no_b), metin_hucre_temizle(k_ad_b), metin_hucre_temizle(r_ad_b), ""],
-        value_input_option="USER_ENTERED",
+        return None, None, f"ℹ️ `{r_no_b}` kartela kodu sistemde zaten kayıtlı."
+
+    islem_id = uuid.uuid4().hex[:10]
+    with _ISLEM_KILIDI:
+        _BEKLEYEN_ISLEMLER[islem_id] = {
+            "tip": "kartela_ekle",
+            "renk_no": r_no_b,
+            "kalite_ad": k_ad_b,
+            "renk_adi": r_ad_b,
+        }
+    ozet = (
+        f"🎨 *YENİ KARTELA RENGİ ONAYI*\n"
+        f"• *Renk No:* `{r_no_b}`\n"
+        f"• *Kalite:* *{k_ad_b}*\n"
+        f"• *Renk Adı:* *{r_ad_b or '-'}*"
     )
-    _cache_temizle("kartela")
-    return f"✅ *Kartela Rengi Eklendi:* `{r_no_b}` — *{k_ad_b} {r_ad_b}*".strip()
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("✅ Kartelaya Ekle", callback_data=f"onay_{islem_id}"),
+        types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"),
+    )
+    return islem_id, markup, ozet
+
+
+def _sevkiyat_iptal_onay_hazirla(fis_no):
+    if not fis_no.strip():
+        return None, None, "⚠️ İptal edilecek Fiş No belirtilmedi."
+    hedef_fis = fis_no.strip().upper()
+    df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI, cache_key="sevkiyat", taze=True)
+    if df_svk.empty:
+        return None, None, "Sevkiyat kaydı bulunamadı."
+
+    eslesen = df_svk[df_svk["fis_no"].astype(str).str.strip().str.upper() == hedef_fis]
+    if eslesen.empty:
+        return None, None, f"`{fis_no}` numaralı sevkiyat fişi bulunamadı."
+
+    firma_kol = _svk_firma_kolonu_bul(eslesen)
+    firma_adi = str(eslesen.iloc[0].get(firma_kol, "")).strip()
+    toplam_mt = float(eslesen["metre"].apply(sayi_temizle).sum())
+
+    islem_id = uuid.uuid4().hex[:10]
+    with _ISLEM_KILIDI:
+        _BEKLEYEN_ISLEMLER[islem_id] = {
+            "tip": "sevkiyat_iptal",
+            "fis_no": hedef_fis,
+        }
+    ozet = (
+        f"🚨 *SEVKİYAT FİŞİ İPTAL ONAYI*\n"
+        f"• *Fiş No:* `{hedef_fis}`\n"
+        f"• *Müşteri:* {firma_adi}\n"
+        f"• *İade Alınacak:* *{len(eslesen)} Top* • *{toplam_mt:,.2f} mt*\n\n"
+        f"Onayladığınızda fiş silinecek ve toplar tekrar *Depoda* durumuna alınacaktır."
+    )
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("✅ İptali Onayla", callback_data=f"onay_{islem_id}"),
+        types.InlineKeyboardButton("❌ Vazgeç", callback_data=f"iptal_{islem_id}"),
+    )
+    return islem_id, markup, ozet
 
 
 def _sevkiyat_iptal_bot(fis_no):
@@ -1882,6 +2139,15 @@ def _fis_onay_mesaji_ve_butonlari_hazirla(islem_id, islem):
     toplam_mt = sum(sayi_temizle(t.get("metre", 0)) for t in islem["toplar"])
     toplam_kg = sum(sayi_temizle(t.get("kg", 0)) for t in islem["toplar"])
 
+    top_onizleme = []
+    for idx, t in enumerate(islem["toplar"][:12], start=1):
+        mt_v = sayi_temizle(t.get("metre", 0))
+        kg_v = sayi_temizle(t.get("kg", 0))
+        kg_ek = f" / {kg_v:.2f}kg" if kg_v > 0 else ""
+        top_onizleme.append(f"{idx}. `{mt_v:.2f}m{kg_ek}`")
+    if len(islem["toplar"]) > 12:
+        top_onizleme.append(f"_...ve +{len(islem['toplar']) - 12} top daha_")
+
     markup = types.InlineKeyboardMarkup()
     if islem.get("renk_no"):
         renk_etiket = f"{islem['renk_no']} — {islem.get('kartela_kalite', islem.get('kumas', ''))} {islem.get('kartela_renk_adi', '')}".strip()
@@ -1902,10 +2168,11 @@ def _fis_onay_mesaji_ve_butonlari_hazirla(islem_id, islem):
         markup.row(types.InlineKeyboardButton("❌ İptal", callback_data=f"iptal_{islem_id}"))
 
     ozet = (
-        f"📋 *BOYAHANE FİŞİ OKUNDU*\n"
+        f"📋 *BOYAHANE FİŞİ OKUNDU (ONAY BEKLİYOR)*\n"
         f"• *Boyahane:* {islem['boyahane']}\n"
         f"• *Kumaş / Kod:* {islem.get('kumas') or '-'} / `{islem.get('b_kod') or '-'}`\n"
-        f"• *Miktar:* *{len(islem['toplar'])} Top* • *{toplam_mt:.2f} mt* • *{toplam_kg:.2f} kg*\n\n"
+        f"• *Miktar:* *{len(islem['toplar'])} Top* • *{toplam_mt:.2f} mt* • *{toplam_kg:.2f} kg*\n"
+        f"• *Okunan Toplar:* {', '.join(top_onizleme)}\n\n"
         f"{durum_satiri}"
     )
     return ozet, markup
@@ -1953,17 +2220,26 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             return
         yardim = (
             "🧵 *Haccar Tekstil Akıllı ERP Depo & Sevkiyat Asistanı*\n\n"
-            "*1. Seri Depo Sayımı (1.500 Top Hızlı Giriş):*\n"
-            "• `sayım aç: 5321 SÜPER TAFTA SİYAH | RAF A1` (Yeni kartela ise: `sayım aç: 5321 | SÜPER TAFTA | SİYAH | A1`)\n"
-            "• Ardından metreleri peş peşe yazın veya sesle okuyun: `52.4, 48, 55.2, 60.1`\n"
-            "• Hatalı girişte `geri al` • Raf/Renk değişince `raf B2` / `renk 5322` • Bitince `sayım kapat`\n"
-            "• Hazır `.xlsx` veya `.csv` sayım dosyasını doğrudan sohbete sürükleyip atabilirsiniz.\n\n"
-            "*2. Doğal Dil Depo & Sevkiyat:*\n"
-            "• _\"Abraham kahverengi stokta ne kadar var\"_ → _\"kimlere sevk etmişiz bu renkten\"_\n"
+            "*1. Onaylı İşlem & Tek Tuşla Geri Alma:*\n"
+            "• Tüm stok ekleme, fiş okuma, sevkiyat ve güncelleme işlemlerinde önce *Onay Butonu* çıkar.\n"
+            "• Yanlış bir işlem yapıldığında mesaj altındaki *↩️ Son İşlemi Geri Al* tuşuna basabilir veya `/gerial` yazabilirsiniz.\n\n"
+            "*2. Seri Depo Sayımı:*\n"
+            "• `sayım aç: 5321 SÜPER TAFTA SİYAH | RAF A1`\n"
+            "• Ardından metreleri yazın/okuyun: `52.4, 48, 55.2, 60.1` • Bitince: `sayım kapat`\n\n"
+            "*3. Doğal Dil Depo & Sevkiyat:*\n"
+            "• _\"5321 siyaha 48.5, 52, 49.2 ekle\"_\n"
             "• _\"Genç Ümit'e 4 top siyah süper tafta çıkalım\"_\n"
             "• `/yenile` — Google Sheets önbelleğini sıfırlar"
         )
         bot.reply_to(message, yardim)
+
+    @bot.message_handler(commands=["gerial", "geri_al", "undo"])
+    def cmd_gerial(message):
+        if not yetkili_mi(message):
+            return
+        bekle = bot.reply_to(message, "⏳ Son işlem geri alınıyor...")
+        sonuc = _yedekten_geri_yukle(user_id=message.from_user.id)
+        bot.edit_message_text(sonuc, chat_id=message.chat.id, message_id=bekle.message_id)
 
     @bot.message_handler(commands=["yenile", "tazele"])
     def cmd_yenile(message):
@@ -1988,6 +2264,31 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         aksiyon = str(cozum.get("aksiyon", "yanit_ver")).strip().lower()
         baslik_prefix = f"🗣️ _\"{transkript}\"_\n\n" if (sesli_mi and transkript) else ""
         kullanici_adi = f"Telegram ({message.from_user.first_name or 'Emir'})"
+
+        if aksiyon == "son_islemi_geri_al":
+            sonuc = _yedekten_geri_yukle(user_id=uid)
+            _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
+            return
+
+        if aksiyon == "stok_ekle":
+            renk_no = str(cozum.get("renk_no", "")).strip()
+            renk_k = str(cozum.get("renk_veya_kalite") or f"{cozum.get('kalite_ad', '')} {cozum.get('renk_adi', '')}").strip()
+            metreler = cozum.get("yeni_metreler") or []
+            hedef_durum = str(cozum.get("hedef_durum", "Depoda")).strip()
+            raf_no = str(cozum.get("raf_no", "")).strip()
+            aciklama = str(cozum.get("aciklama", "")).strip()
+            _, markup, mesaj_metni = _manuel_stok_ekle_hazirla(
+                renk_no=renk_no,
+                renk_veya_kalite=renk_k,
+                metreler=metreler,
+                hedef_durum=hedef_durum,
+                raf_no=raf_no,
+                aciklama=aciklama,
+            )
+            _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
+            return
 
         if aksiyon == "sayim_baslat":
             sonuc = _sayim_oturumu_baslat(
@@ -2064,17 +2365,16 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             metreler = cozum.get("yeni_metreler") or []
             hedef_durum = str(cozum.get("hedef_durum", "Depoda")).strip()
             raf_no = str(cozum.get("raf_no", "")).strip()
-            sonuc = _iade_yeni_paket_stoga_ekle(
+            _, markup, mesaj_metni = _iade_stok_ekle_hazirla(
                 firma=firma,
                 renk_no=renk_no,
                 renk_veya_kalite=renk_k,
                 metreler=metreler,
                 hedef_durum=hedef_durum,
                 raf_no=raf_no,
-                kullanici_adi=kullanici_adi,
             )
-            _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
+            _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
             return
 
         if aksiyon == "musteri_listesi":
@@ -2085,30 +2385,30 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             return
 
         if aksiyon == "musteri_ekle":
-            sonuc = _musteri_ekle_bot(
+            _, markup, mesaj_metni = _musteri_ekle_onay_hazirla(
                 str(cozum.get("firma", "")),
                 str(cozum.get("telefon", "")),
                 str(cozum.get("eposta", "")),
                 str(cozum.get("adres", "")),
             )
-            _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
+            _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
             return
 
         if aksiyon == "kartela_ekle":
-            sonuc = _kartela_ekle_bot(
+            _, markup, mesaj_metni = _kartela_ekle_onay_hazirla(
                 str(cozum.get("renk_no", "")),
                 str(cozum.get("kalite_ad", "")),
                 str(cozum.get("renk_adi", "")),
             )
-            _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
+            _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
             return
 
         if aksiyon == "sevkiyat_iptal":
-            sonuc = _sevkiyat_iptal_bot(str(cozum.get("fis_no", "")))
-            _sohbet_gecmisi_ekle(uid, "Asistan", sonuc)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc, motor=motor)
+            _, markup, mesaj_metni = _sevkiyat_iptal_onay_hazirla(str(cozum.get("fis_no", "")))
+            _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
             return
 
         if aksiyon == "top_listesi":
@@ -2153,16 +2453,15 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             dusulecek_mt = float(cozum.get("dusulecek_metre") or 0.0)
             raf_no = str(cozum.get("raf_no", "")).strip()
             aciklama = str(cozum.get("aciklama", "")).strip()
-            sonuc_metni = _top_guncelleme_islem_yap(
+            _, markup, mesaj_metni = _top_guncelleme_onay_hazirla(
                 aksiyon,
                 top_idleri,
                 dusulecek_mt=dusulecek_mt,
                 raf_no=raf_no,
                 aciklama=aciklama,
-                kullanici_adi=kullanici_adi,
             )
-            _sohbet_gecmisi_ekle(uid, "Asistan", sonuc_metni)
-            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + sonuc_metni, motor=motor)
+            _sohbet_gecmisi_ekle(uid, "Asistan", mesaj_metni)
+            _uzun_mesaj_gonder(bot, message.chat.id, bekle_msg.message_id, baslik_prefix + mesaj_metni, reply_markup=markup, motor=motor)
             return
 
         if aksiyon == "fis_pdf_gonder":
@@ -2191,15 +2490,14 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             bot.reply_to(message, "⚠️ Toplu sayım aktarımı için `.xlsx` veya `.csv` dosyası gönderin.")
             return
 
-        bekle = bot.reply_to(message, f"📥 `{dosya_adi}` işleniyor...")
+        bekle = bot.reply_to(message, f"📥 `{dosya_adi}` okunuyor...")
         try:
             dosya_bilgi = bot.get_file(doc.file_id)
             dosya_bytes = bot.download_file(dosya_bilgi.file_path)
-            kullanici_adi = f"Telegram ({message.from_user.first_name or 'Emir'})"
-            sonuc = _excel_csv_toplu_sayim_yukle(dosya_bytes, dosya_adi, kullanici_adi=kullanici_adi)
-            bot.edit_message_text(sonuc, chat_id=message.chat.id, message_id=bekle.message_id)
+            _, markup, mesaj_metni = _excel_csv_toplu_sayim_hazirla(dosya_bytes, dosya_adi)
+            bot.edit_message_text(mesaj_metni, chat_id=message.chat.id, message_id=bekle.message_id, reply_markup=markup)
         except Exception as e:
-            bot.edit_message_text(f"❌ Dosya aktarım hatası: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
+            bot.edit_message_text(f"❌ Dosya okuma hatası: `{e}`", chat_id=message.chat.id, message_id=bekle.message_id)
 
     @bot.message_handler(content_types=["voice", "audio"])
     def handle_voice(message):
@@ -2231,14 +2529,19 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                     oz = f"🔴 *Sayım Oturumu Kapatıldı*\nToplam Girilen: *{ot['toplam_top']} Top* • *{ot['toplam_mt']:,.2f} mt*\n\n_✨ Gemini_"
                     bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{oz}", chat_id=message.chat.id, message_id=bekle.message_id)
                     return
-                if norm_t in ("geri al", "son partiyi sil", "iptal et"):
-                    sonuc = _sayim_son_parti_geri_al(uid)
+                if norm_t in ("geri al", "son partiyi sil", "iptal et", "son islemi geri al"):
+                    sonuc = _sayim_son_parti_geri_al(uid) or _yedekten_geri_yukle(user_id=uid)
                     bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}\n\n_✨ Gemini_", chat_id=message.chat.id, message_id=bekle.message_id)
                     return
                 metreler = _metre_listesi_cikar(transkript)
                 if metreler:
-                    sonuc = _sayim_partisi_kaydet(uid, metreler, kullanici_adi=kullanici_adi)
-                    bot.edit_message_text(f"🗣️ _\"{transkript}\"_\n\n{sonuc}\n\n_✨ Gemini_", chat_id=message.chat.id, message_id=bekle.message_id)
+                    sonuc, markup = _sayim_partisi_kaydet(uid, metreler, kullanici_adi=kullanici_adi)
+                    bot.edit_message_text(
+                        f"🗣️ _\"{transkript}\"_\n\n{sonuc}\n\n_✨ Gemini_",
+                        chat_id=message.chat.id,
+                        message_id=bekle.message_id,
+                        reply_markup=markup,
+                    )
                     return
 
             _dogaclama_yanit_isle(message, bekle, cozum, sesli_mi=True)
@@ -2335,13 +2638,46 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             return
 
         data = call.data or ""
+        uid = call.from_user.id
+        kullanici_etiket = f"Telegram ({call.from_user.first_name or 'Emir'})"
+
+        if data.startswith("gerial_"):
+            yedek_id = data.replace("gerial_", "", 1)
+            bot.answer_callback_query(call.id, "Geri alınıyor...")
+            sonuc = _yedekten_geri_yukle(yedek_id=yedek_id, user_id=uid)
+            bot.edit_message_text(sonuc, chat_id=call.message.chat.id, message_id=call.message.message_id)
+            return
+
         if data.startswith("iptal_"):
             islem_id = data.replace("iptal_", "", 1)
             with _ISLEM_KILIDI:
                 _BEKLEYEN_ISLEMLER.pop(islem_id, None)
-                _KULLANICI_ADIM_BEKLEYEN.pop(call.from_user.id, None)
-            bot.edit_message_text("❌ İşlem iptal edildi.", chat_id=call.message.chat.id, message_id=call.message.message_id)
+                _KULLANICI_ADIM_BEKLEYEN.pop(uid, None)
+            bot.edit_message_text("❌ İşlem iptal edildi (veritabanına yazılmadı).", chat_id=call.message.chat.id, message_id=call.message.message_id)
             bot.answer_callback_query(call.id, "İptal edildi.")
+            return
+
+        if data.startswith("eklerenk_"):
+            parcalar = data.split("_", 2)
+            if len(parcalar) < 3:
+                return
+            secim_id, secilen_r_no = parcalar[1], parcalar[2]
+            with _ISLEM_KILIDI:
+                secim_veri = _BEKLEYEN_ISLEMLER.pop(secim_id, None)
+            if not secim_veri:
+                bot.answer_callback_query(call.id, "İşlem süresi dolmuş.")
+                return
+            _, markup, mesaj_metni = _manuel_stok_ekle_hazirla(
+                renk_no=secilen_r_no,
+                renk_veya_kalite=secilen_r_no,
+                metreler=secim_veri["metreler"],
+                hedef_durum=secim_veri["hedef_durum"],
+                raf_no=secim_veri["raf_no"],
+                tedarikci=secim_veri["tedarikci"],
+                aciklama=secim_veri["aciklama"],
+            )
+            bot.edit_message_text(mesaj_metni, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup)
+            bot.answer_callback_query(call.id)
             return
 
         if data.startswith("hatmus_"):
@@ -2488,7 +2824,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             with _ISLEM_KILIDI:
                 islem = _BEKLEYEN_ISLEMLER.get(islem_id)
                 if islem:
-                    _KULLANICI_ADIM_BEKLEYEN[call.from_user.id] = {
+                    _KULLANICI_ADIM_BEKLEYEN[uid] = {
                         "islem_id": islem_id,
                         "chat_id": call.message.chat.id,
                         "message_id": call.message.message_id,
@@ -2515,7 +2851,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 bot.answer_callback_query(call.id, "İşlem süresi dolmuş veya tamamlanmış.")
                 return
 
-            bot.answer_callback_query(call.id, "İşleniyor...")
+            bot.answer_callback_query(call.id, "Kaydediliyor...")
 
             if islem["tip"] == "fis_al":
                 try:
@@ -2529,6 +2865,13 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
                     toplar_baslik_kontrol()
                     kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+
+                    yedek_id = _yedek_al(
+                        uid,
+                        f"Fiş Girişi ({r_no_buyuk}: {len(islem['toplar'])} Top)",
+                        ["toplar", "kartela", "eslestirme"],
+                    )
+
                     if not islem["kartela_var"]:
                         ws_kartela.append_row(
                             [metin_hucre_temizle(r_no_buyuk), metin_hucre_temizle(k_ad_buyuk), metin_hucre_temizle(r_ad_buyuk), ""],
@@ -2567,14 +2910,275 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                         f"• *Eklenen:* *{len(yeni_satirlar)} Top* • *{toplam_mt:.2f} mt*",
                         chat_id=call.message.chat.id,
                         message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
                     )
                 except Exception as e:
                     bot.edit_message_text(f"❌ Kayıt hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+            elif islem["tip"] == "manuel_stok_ekle":
+                try:
+                    toplar_baslik_kontrol()
+                    yedek_id = _yedek_al(
+                        uid,
+                        f"Manuel Top Girişi ({islem['renk_no']}: {len(islem['metreler'])} Top)",
+                        ["toplar"],
+                    )
+                    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
+                    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
+                    zaman = _tr_damga()
+                    tarih_kisa = _tr_simdi().strftime("%d.%m.%Y")
+                    yeni_satirlar = []
+                    bas_id = son_id + 1
+
+                    for mt_v in islem["metreler"]:
+                        son_id += 1
+                        yeni_satirlar.append([
+                            son_id,
+                            islem["renk_no"],
+                            islem["tedarikci"],
+                            "-",
+                            tr_sayi_yaz(mt_v),
+                            tr_sayi_yaz(0.0),
+                            islem["durum"],
+                            "",
+                            kullanici_etiket,
+                            zaman,
+                            metin_hucre_temizle(islem["raf_no"]),
+                            f"[{tarih_kisa} {islem['aciklama'] or 'Telegram Giriş'}]",
+                        ])
+
+                    ws_toplar.append_rows(yeni_satirlar, value_input_option="USER_ENTERED")
+                    _cache_temizle("toplar")
+                    toplam_mt = sum(islem["metreler"])
+                    bot.edit_message_text(
+                        f"✅ *Toplar Stoğa Eklendi*\n"
+                        f"• *Kartela:* `{islem['renk_no']}` — {islem['kalite_ad']} {islem['renk_adi']}\n"
+                        f"• *Eklenen:* *{len(yeni_satirlar)} Top* (`#{bas_id}..#{son_id}`) • *{toplam_mt:,.2f} mt*",
+                        chat_id=call.message.chat.id,
+                        message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
+                    )
+                except Exception as e:
+                    bot.edit_message_text(f"❌ Stok ekleme hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+            elif islem["tip"] == "excel_toplu_sayim":
+                try:
+                    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+                    toplar_baslik_kontrol()
+                    yedek_id = _yedek_al(
+                        uid,
+                        f"Excel/CSV Sayım ({islem['dosya_adi']}: {len(islem['satirlar'])} Top)",
+                        ["toplar", "kartela"],
+                    )
+                    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
+                    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
+                    zaman = _tr_damga()
+                    tarih_kisa = _tr_simdi().strftime("%d.%m.%Y")
+
+                    yeni_toplar = []
+                    for s in islem["satirlar"]:
+                        son_id += 1
+                        yeni_toplar.append([
+                            son_id,
+                            s["renk_no"],
+                            "Toplu Sayım",
+                            "-",
+                            tr_sayi_yaz(s["metre"]),
+                            tr_sayi_yaz(s["kg"]),
+                            s["durum"],
+                            "",
+                            kullanici_etiket,
+                            zaman,
+                            metin_hucre_temizle(s["raf_no"]),
+                            f"[{tarih_kisa} Excel/CSV Sayım]",
+                        ])
+
+                    if islem["yeni_kartelalar"]:
+                        ws_kartela.append_rows(islem["yeni_kartelalar"], value_input_option="USER_ENTERED")
+                    ws_toplar.append_rows(yeni_toplar, value_input_option="USER_ENTERED")
+                    _cache_temizle()
+                    bot.edit_message_text(
+                        f"✅ *Toplu Sayım Dosyası Aktarıldı*\n"
+                        f"• *Eklenen Top:* *{len(yeni_toplar)} Top* • *{islem['toplam_mt']:,.2f} mt*\n"
+                        f"• *Yeni Açılan Kartela:* *{len(islem['yeni_kartelalar'])} Adet*",
+                        chat_id=call.message.chat.id,
+                        message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
+                    )
+                except Exception as e:
+                    bot.edit_message_text(f"❌ Aktarım hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+            elif islem["tip"] == "iade_stok_ekle":
+                try:
+                    toplar_baslik_kontrol()
+                    sevkiyat_baslik_kontrol()
+                    yedek_id = _yedek_al(
+                        uid,
+                        f"Müşteri İade Girişi ({islem['renk_no']}: {len(islem['metreler'])} Top)",
+                        ["toplar", "sevkiyat"],
+                    )
+                    mevcut_toplar = _ws_to_df_bot(ws_toplar, TOPLAR_KOLONLARI, cache_key="toplar", taze=True)
+                    son_id = int(pd.to_numeric(mevcut_toplar["id"], errors="coerce").max()) if not mevcut_toplar.empty else 0
+
+                    df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI, cache_key="sevkiyat", taze=True)
+                    son_svk_id = int(pd.to_numeric(df_svk["id"], errors="coerce").max()) if not df_svk.empty else 0
+
+                    simdi_tr = _tr_simdi()
+                    zaman = simdi_tr.strftime("%d.%m.%Y %H:%M")
+                    tarih_kisa = simdi_tr.strftime("%d.%m.%Y")
+                    gercek_firma = islem["firma"]
+                    iade_fis_no = f"IADE-{simdi_tr.strftime('%Y%m%d')}-{son_svk_id + 1}"
+                    not_metni = f"[{tarih_kisa} İade Dönüşü ({gercek_firma or 'Müşteri'}) - Fiş:{iade_fis_no}]"
+
+                    yeni_top_satirlar = []
+                    iade_svk_satirlar = []
+                    eklenen_idler = []
+
+                    for mt_v in islem["metreler"]:
+                        son_id += 1
+                        eklenen_idler.append(f"#{son_id} ({mt_v:.2f}m)")
+                        yeni_top_satirlar.append([
+                            son_id,
+                            islem["renk_no"],
+                            f"İade ({gercek_firma})" if gercek_firma else "Müşteri İadesi",
+                            "-",
+                            tr_sayi_yaz(mt_v),
+                            tr_sayi_yaz(0.0),
+                            islem["durum"],
+                            "",
+                            kullanici_etiket,
+                            zaman,
+                            metin_hucre_temizle(islem["raf_no"]),
+                            not_metni,
+                        ])
+
+                        if gercek_firma:
+                            son_svk_id += 1
+                            iade_svk_satirlar.append([
+                                son_svk_id,
+                                iade_fis_no,
+                                tarih_kisa,
+                                gercek_firma,
+                                islem["renk_no"],
+                                tr_sayi_yaz(-mt_v),
+                                tr_sayi_yaz(0.0),
+                                son_id,
+                                kullanici_etiket,
+                                zaman,
+                            ])
+
+                    ws_toplar.append_rows(yeni_top_satirlar, value_input_option="USER_ENTERED")
+                    if iade_svk_satirlar:
+                        ws_sevkiyat.append_rows(iade_svk_satirlar, value_input_option="USER_ENTERED")
+                    _cache_temizle()
+
+                    toplam_mt = sum(islem["metreler"])
+                    cari_satiri = f"\n• *Cari Mutabakat:* `{iade_fis_no}` (-{toplam_mt:.2f} mt mahsup işlendi)" if iade_svk_satirlar else ""
+                    bot.edit_message_text(
+                        f"✅ *İade Toplar Stoğa Alındı*\n"
+                        f"• *Müşteri:* {gercek_firma or '-'}\n"
+                        f"• *Kartela:* `{islem['renk_no']}` — *{islem['kalite_ad']} {islem['renk_adi']}*\n"
+                        f"• *Eklenen:* *{len(islem['metreler'])} Top* • *{toplam_mt:.2f} mt*\n"
+                        f"• *Yeni Toplar:* {', '.join(eklenen_idler)}{cari_satiri}",
+                        chat_id=call.message.chat.id,
+                        message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
+                    )
+                except Exception as e:
+                    bot.edit_message_text(f"❌ İade kayıt hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+            elif islem["tip"] == "top_guncelleme":
+                try:
+                    yedek_id = _yedek_al(
+                        uid,
+                        f"Top Güncelleme ({islem['alt_aksiyon']}: {', '.join(islem['top_idleri'])})",
+                        ["toplar"],
+                    )
+                    sonuc_metni = _top_guncelleme_islem_yap(
+                        islem["alt_aksiyon"],
+                        islem["top_idleri"],
+                        dusulecek_mt=islem["dusulecek_mt"],
+                        raf_no=islem["raf_no"],
+                        aciklama=islem["aciklama"],
+                        kullanici_adi=kullanici_etiket,
+                    )
+                    bot.edit_message_text(
+                        sonuc_metni,
+                        chat_id=call.message.chat.id,
+                        message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
+                    )
+                except Exception as e:
+                    bot.edit_message_text(f"❌ Güncelleme hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+            elif islem["tip"] == "musteri_ekle":
+                try:
+                    kolonlari_tamamla(ws_musteriler, MUSTERI_KOLONLARI)
+                    yedek_id = _yedek_al(uid, f"Yeni Cari Ekleme ({islem['firma']})", ["musteriler"])
+                    ws_musteriler.append_row(
+                        [
+                            metin_hucre_temizle(islem["firma"]),
+                            metin_hucre_temizle(islem["telefon"]),
+                            metin_hucre_temizle(islem["eposta"]),
+                            metin_hucre_temizle(islem["adres"]),
+                        ],
+                        value_input_option="USER_ENTERED",
+                    )
+                    _cache_temizle("musteriler")
+                    bot.edit_message_text(
+                        f"✅ *Yeni Cari Eklendi:* *{islem['firma']}*",
+                        chat_id=call.message.chat.id,
+                        message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
+                    )
+                except Exception as e:
+                    bot.edit_message_text(f"❌ Cari ekleme hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+            elif islem["tip"] == "kartela_ekle":
+                try:
+                    kolonlari_tamamla(ws_kartela, KARTELA_KOLONLARI)
+                    yedek_id = _yedek_al(uid, f"Yeni Kartela ({islem['renk_no']})", ["kartela"])
+                    ws_kartela.append_row(
+                        [
+                            metin_hucre_temizle(islem["renk_no"]),
+                            metin_hucre_temizle(islem["kalite_ad"]),
+                            metin_hucre_temizle(islem["renk_adi"]),
+                            "",
+                        ],
+                        value_input_option="USER_ENTERED",
+                    )
+                    _cache_temizle("kartela")
+                    bot.edit_message_text(
+                        f"✅ *Kartela Rengi Eklendi:* `{islem['renk_no']}` — *{islem['kalite_ad']} {islem['renk_adi']}*".strip(),
+                        chat_id=call.message.chat.id,
+                        message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
+                    )
+                except Exception as e:
+                    bot.edit_message_text(f"❌ Kartela ekleme hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+            elif islem["tip"] == "sevkiyat_iptal":
+                try:
+                    yedek_id = _yedek_al(uid, f"Fiş İptali ({islem['fis_no']})", ["toplar", "sevkiyat"])
+                    sonuc = _sevkiyat_iptal_bot(islem["fis_no"])
+                    bot.edit_message_text(
+                        sonuc,
+                        chat_id=call.message.chat.id,
+                        message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
+                    )
+                except Exception as e:
+                    bot.edit_message_text(f"❌ Fiş iptal hatası: `{e}`", chat_id=call.message.chat.id, message_id=call.message.message_id)
 
             elif islem["tip"] == "hatali_satis":
                 try:
                     toplar_baslik_kontrol()
                     sevkiyat_baslik_kontrol()
+                    yedek_id = _yedek_al(
+                        uid,
+                        f"Hatalı Satış ({islem['firma']} - {islem['fis_no']})",
+                        ["toplar", "sevkiyat"],
+                    )
                     tum_satirlar = ws_toplar.get_all_values()
                     baslik = tum_satirlar[0]
                     for k in TOPLAR_KOLONLARI:
@@ -2591,7 +3195,6 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                     simdi_tr = _tr_simdi()
                     tarih = simdi_tr.strftime("%d.%m.%Y")
                     zaman = simdi_tr.strftime("%d.%m.%Y %H:%M")
-                    kullanici_etiket = f"Telegram ({call.from_user.first_name or 'Emir'})"
 
                     guncel_satirlar = [baslik]
                     for r in tum_satirlar[1:]:
@@ -2675,6 +3278,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                         f"• *E-Posta:* {mail_not}",
                         chat_id=call.message.chat.id,
                         message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
                     )
                     bot.send_document(
                         chat_id=call.message.chat.id,
@@ -2687,6 +3291,11 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
             elif islem["tip"] == "sevkiyat":
                 try:
                     sevkiyat_baslik_kontrol()
+                    yedek_id = _yedek_al(
+                        uid,
+                        f"Sevkiyat ({islem['firma']} - {islem['fis_no']})",
+                        ["toplar", "sevkiyat"],
+                    )
                     df_svk = _ws_to_df_bot(ws_sevkiyat, SEVKIYAT_KOLONLARI, cache_key="sevkiyat", taze=True)
                     son_svk_id = int(pd.to_numeric(df_svk["id"], errors="coerce").max()) if not df_svk.empty else 0
                     tum_idler = ws_toplar.col_values(1)
@@ -2711,7 +3320,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                             son_svk_id, islem["fis_no"], tarih, islem["firma"], str(s["renk_no"]),
                             tr_sayi_yaz(mt_v), tr_sayi_yaz(kg_v),
                             int(tid_str) if tid_str.isdigit() else tid_str,
-                            f"Telegram ({call.from_user.first_name or 'Emir'})", zaman,
+                            kullanici_etiket, zaman,
                         ])
                         pdf_satirlari.append({
                             "Barkod": barkod_temizle(s.get("barkod", "")),
@@ -2756,6 +3365,7 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                         f"• *E-Posta:* {mail_not}",
                         chat_id=call.message.chat.id,
                         message_id=call.message.message_id,
+                        reply_markup=_geri_al_butonu_ekle(yedek_id),
                     )
                     bot.send_document(
                         chat_id=call.message.chat.id,
@@ -2780,6 +3390,15 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
         if norm_metin in ("yenile", "tazele", "verileri yenile", "verileri tazele", "cache temizle"):
             _cache_temizle()
             bot.reply_to(message, "🔄 Veritabanı önbelleği sıfırlandı; canlı veriler çekilecek.")
+            return
+
+        if norm_metin in ("geri al", "son islemi geri al", "yanlis oldu geri al"):
+            with _ISLEM_KILIDI:
+                sayim_var_mi = uid in _AKTIF_SAYIM_OTURUMLARI and bool(_AKTIF_SAYIM_OTURUMLARI[uid].get("son_parti"))
+            if sayim_var_mi:
+                bot.reply_to(message, _sayim_son_parti_geri_al(uid))
+            else:
+                bot.reply_to(message, _yedekten_geri_yukle(user_id=uid))
             return
 
         if norm_metin.startswith("sayim ac") or norm_metin.startswith("sayim baslat"):
@@ -2811,8 +3430,8 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
                 )
                 return
 
-            if norm_metin in ("geri al", "son partiyi sil", "son partiyi geri al"):
-                bot.reply_to(message, _sayim_son_parti_geri_al(uid))
+            if norm_metin in ("son partiyi sil", "son partiyi geri al"):
+                bot.reply_to(message, _sayim_son_parti_geri_al(uid) or "⚠️ Geri alınacak bir son parti bulunmuyor.")
                 return
 
             if norm_metin.startswith("raf "):
@@ -2835,8 +3454,8 @@ def _bot_dongusu_calistir(bot_token, yetkili_idler):
 
             metreler = _metre_listesi_cikar(metin)
             if metreler:
-                sonuc = _sayim_partisi_kaydet(uid, metreler, kullanici_adi=kullanici_adi)
-                bot.reply_to(message, sonuc)
+                sonuc, markup = _sayim_partisi_kaydet(uid, metreler, kullanici_adi=kullanici_adi)
+                bot.reply_to(message, sonuc, reply_markup=markup)
                 return
 
         with _ISLEM_KILIDI:
